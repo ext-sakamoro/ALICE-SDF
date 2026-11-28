@@ -387,7 +387,7 @@ if [[ $quick -eq 1 ]]; then
   cargo test --lib
   # the scip job (reach ledger and L0 ratchet) whenever one of its inputs differs from origin/main;
   # scripts/scip_scope.sh decides and says why when it skips
-  if scope=$(scripts/scip_scope.sh); then
+  if scope=$(scripts/scip_scope.sh); then  # local-only: decides from the local tree whether the scip step is needed
     step "scip: $scope"
     scip_reach_step 1
   else
