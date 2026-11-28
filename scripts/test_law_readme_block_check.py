@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import law_readme_block_check as chk  # noqa: E402
 
 FAKE_GEN = r'''
+# 生成器の写し: 非 ASCII の行 (a Windows locale cannot decode this source)
 import sys
 from pathlib import Path
 args = sys.argv[1:]
@@ -34,6 +35,8 @@ if "MARK:SILENT" in text:
 if "MARK:STALE" in text:
     print("law-readme-block: README.md: the block differs")
     print("law-readme-block: 2 blocks compared, 1 problems"); sys.exit(1)
+if "MARK:JA" in text:
+    print("law-readme-block: README_JP.md: 欄は最新")
 print("law-readme-block: 2 blocks compared, 0 problems")
 '''
 
@@ -54,7 +57,8 @@ def run(*args: str, cwd: Path) -> str:
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t",
                GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
-    return subprocess.run(list(args), cwd=cwd, env=env, check=True, capture_output=True, text=True).stdout.strip()
+    return subprocess.run(list(args), cwd=cwd, env=env, check=True, capture_output=True, text=True,
+                          encoding="utf-8").stdout.strip()
 
 
 class Check(unittest.TestCase):
@@ -221,6 +225,23 @@ class Check(unittest.TestCase):
         rc, out = self.check()
         self.assertEqual(rc, 1, out)
         self.assertIn("cannot fetch", out)
+
+    def test_a_non_utf8_locale_reads_the_generator_and_its_output(self):
+        # (ALICE-DB 11-28, windows-latest: git show of the generator and the generator's output decoded with
+        # cp1252 and failed on 0x81) the check runs in a child whose locale codec is ASCII: C locale, no UTF-8
+        # mode, no locale coercion; the generator's source and its output both carry non-ASCII text
+        self.crate(self.block("MARK:JA"))
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("LC_", "LANG", "PYTHONUTF8", "PYTHONIOENCODING"))}
+        env.update(LC_ALL="C", LANG="C", PYTHONCOERCECLOCALE="0", PYTHONUTF8="0", ALICE_LAW_DIR=str(self.law))
+        probe = subprocess.run([sys.executable, "-X", "utf8=0", "-c", "import locale; print(locale.getpreferredencoding(False))"],
+                               env=env, capture_output=True, text=True, encoding="utf-8")
+        self.assertNotIn("utf", probe.stdout.lower().replace("-", ""), "the child's locale must not be UTF-8")
+        script = Path(__file__).resolve().parent / "law_readme_block_check.py"
+        r = subprocess.run([sys.executable, "-X", "utf8=0", str(script), "--root", str(self.repo)], env=env,
+                           capture_output=True)
+        out = r.stdout.decode("utf-8", "replace") + r.stderr.decode("utf-8", "replace")
+        self.assertEqual(r.returncode, 0, out)
+        self.assertIn("2 block(s) compared, ok", out)
 
     def test_the_workflow_pattern_reads_every_repository_s_job(self):
         # the job text of this repository is what the script mirrors

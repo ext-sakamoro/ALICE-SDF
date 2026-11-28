@@ -65,7 +65,9 @@ def fail(msg: str, code: int = 1) -> int:
 
 def git(*args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    return subprocess.run(["git", *args], cwd=cwd, env=env, capture_output=True, text=True)
+    # UTF-8, strict: the locale's codec (cp1252 on a Windows runner) cannot read the generator's source, and a
+    # replaced byte would compare the wrong text
+    return subprocess.run(["git", *args], cwd=cwd, env=env, capture_output=True, text=True, encoding="utf-8")
 
 
 def law_clone() -> tuple[Path | None, str]:
@@ -92,6 +94,9 @@ def uncommitted(root: Path) -> list[str]:
 
 
 def main(argv: list[str]) -> int:
+    for stream in (sys.stdout, sys.stderr):  # shown text only: a locale that cannot print a character escapes it
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="backslashreplace")
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--root", default=".", help="the repository (default: the current directory)")
     a = ap.parse_args(argv)
@@ -139,7 +144,8 @@ def main(argv: list[str]) -> int:
         r = subprocess.run(
             [sys.executable, str(script), "check", "--law", str(law), "--crate", m["crate"],
              "--crate-repo", str(root), "--law-main", m["law_main"], "--lint", m["lint"]],
-            cwd=root, capture_output=True, text=True,
+            cwd=root, capture_output=True, text=True, encoding="utf-8",
+            env={**os.environ, "PYTHONIOENCODING": "utf-8"},  # the generator writes UTF-8 whatever the locale
         )
     out = r.stdout + r.stderr
     sys.stdout.write(out)
