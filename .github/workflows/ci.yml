@@ -631,6 +631,10 @@ jobs:
     # every push; not the weekly run, which covers only the lavapipe lane
     if: github.event_name != 'schedule'
     runs-on: ${{ matrix.os }}
+    # measured on main at the previous ALICE-Law pin: windows 5.2-7.8 min, macos 3.2-4.9, ubuntu 3.1-4.4;
+    # the G11 self-check's shared tests add about 5 min on windows, so about twice that, and a hang
+    # stops here instead of holding a runner for the 6 h default
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
