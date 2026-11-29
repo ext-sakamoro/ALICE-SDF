@@ -447,6 +447,7 @@ function Assert-NoBrowser([string] $Path, [switch] $RequireComplete) {
 }
 
 $EditorLog = Join-Path $Logs "editor.log"
+$EditorStdout = Join-Path $Logs "editor-stdout.log"
 # DDC: an installed (Launcher) engine's writable local cache is ZenLocal, and
 # its `Local` FileSystem node is DeleteOnly — so when zenserver.exe fails to
 # start there is no writable backend and the editor exits with a fatal
@@ -469,10 +470,17 @@ $EditorCmd = Join-Path $EngineRoot "Engine\Binaries\Win64\UnrealEditor-Cmd.exe"
     -ExecCmds="Automation RunTests AliceSDF.Unreal;Quit" `
     -ReportExportPath="$Report" -abslog="$EditorLog" `
     -unattended -nop4 -nosplash -NoSound -NoCrashReporter -stdout -FullStdOutLogOutput 2>&1 |
+    Tee-Object -FilePath $EditorStdout |
     Select-String -Pattern "LogAutomation|AliceSDF|Shader.*(error|failed)|Fatal|Error:" | ForEach-Object { $_.Line }
 $EditorExit = $LASTEXITCODE
 if ($EditorExit -ne 0) { Fail "UnrealEditor-Cmd exited $EditorExit (see $EditorLog)" }
-Assert-NoBrowser $EditorLog -RequireComplete
+# The -abslog file is written by the editor's log thread, and a fast Quit can end the process before its
+# last lines reach the file (run 46226306234: stdout had "TEST COMPLETE. EXIT CODE: 0", editor.log did not).
+# stdout (-FullStdOutLogOutput carries every log line) is written in order before the process exits, so the
+# completion line and the CEF / HTTP checks are taken from that capture; the abslog keeps the same checks
+# for whatever it holds.
+Assert-NoBrowser $EditorStdout -RequireComplete
+Assert-NoBrowser $EditorLog
 
 # ── 6. the report ──────────────────────────────────────────────────────────
 Step "automation report"
