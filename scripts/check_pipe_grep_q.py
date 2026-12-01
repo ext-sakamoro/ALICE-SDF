@@ -14,6 +14,7 @@ Fails when it reads no file, so it never passes vacuously.
 
 from __future__ import annotations
 
+import os
 import pathlib
 import re
 import subprocess
@@ -34,14 +35,16 @@ def offending(text: str) -> list[tuple[int, str]]:
 
 
 def tracked() -> list[pathlib.Path]:
+    # the names as bytes, NUL-separated (-z prints them unquoted), each decoded as the file system names it: a name with
+    # a space or a non-ASCII letter opens as it is under any locale (text mode decoded with the locale's codec, cp1252 on
+    # Windows, and under a C locale on Linux a decoded non-ASCII name could not be opened)
     names = subprocess.run(
-        ["git", "ls-files", "--", "*.sh", ".github/workflows/*.yml", ".github/workflows/*.yaml"],
+        ["git", "ls-files", "-z", "--", "*.sh", ".github/workflows/*.yml", ".github/workflows/*.yaml"],
         cwd=ROOT,
         check=True,
         capture_output=True,
-        text=True,
-    ).stdout.split()
-    return [ROOT / n for n in names]
+    ).stdout.split(b"\0")
+    return [ROOT / os.fsdecode(n) for n in names if n]
 
 
 def main() -> int:
