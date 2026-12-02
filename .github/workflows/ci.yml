@@ -1498,6 +1498,7 @@ jobs:
           --test test_texture_shader_gpu_parity
           --test test_npr_bytecode_gpu_parity
           --test test_instanced_wgsl_gpu_parity
+          --test sdf2d_wgsl_oracle
           --test test_gpu_eval_api_oracle
           --test test_glsl_export_oracle
           --test test_soft_shadow_glsl_parity
