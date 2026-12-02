@@ -8,9 +8,9 @@ References are resolved to one definition each, so items that share a name are t
 | Level | Meaning | Count |
 |-------|---------|------:|
 | L0 | not reached by any non-test code, examples included | 13 |
-| L1 | reached only from `examples/` / `benches/` / `fuzz/` (or another crate's examples) | 1632 |
+| L1 | reached only from `examples/` / `benches/` / `fuzz/` (or another crate's examples) | 1634 |
 | live | reached without examples (crate-internal roots, a binding, the CLI, or a crate of this repository) | 1300 |
-| | **total** | **2945** |
+| | **total** | **2947** |
 
 L1 is a label, not a defect: a module users call directly is example-only inside this crate.
 It does mean the item is not reached from another module or a binding.
@@ -77,7 +77,7 @@ The guard lists these as unwired; a resolved reference reaches them (level in br
 - Items in the bindings (`src/ffi/`, `src/python/`, `src/godot/`, `src/wasm.rs`) and the CLI (`src/bin/`) are roots and are not listed.
 - The crates of this repository that depend on this one are indexed on their own: `fuzz/` (example-level), `server/` (root), `mobile/uniffi-wrapper/` (root), `bindings/openxr/` (root). A `src/` file of a binding crate is a root; its tests are not.
 
-## L1 — example-only (1632)
+## L1 — example-only (1634)
 
 - `src/animation.rs`: `AnimatedSdf`, `AnimatedSdf::evaluate_at`, `AnimatedSdf::evaluate_params`, `AnimatedSdf::new`, `Interpolation`, `Keyframe`, `Keyframe::cubic`, `Keyframe::new`, `Keyframe::step`, `LoopMode`, `Timeline`, `Timeline::add_track`, `Timeline::duration`, `Timeline::evaluate`, `Timeline::get_value`, `Timeline::new`, `Track`, `Track::add_keyframe`, `Track::duration`, `Track::evaluate`, `Track::new`, `Track::with_loop`, `morph`
 - `src/asp_bridge.rs`: `create_sdf_d_packet`, `create_sdf_i_packet`, `create_sdf_i_packet_with_provenance`, `decode_sdf_i_packet`, `decode_sdf_i_packet_unverified`, `estimate_packet_size`
@@ -256,6 +256,7 @@ The guard lists these as unwired; a resolved reference reaches them (level in br
 - `src/transforms/translate.rs`: `transform_translate_inverse`
 - `src/types/constructors.rs`: `SdfNode::box3d_half_extents`, `SdfNode::loft`, `SdfNode::loft_capped`, `SdfNode::loft_curves`, `SdfNode::loft_curves_capped`, `SdfNode::loft_curves_knots`, `SdfNode::loft_curves_knots_capped`, `SdfNode::metric_ball`, `SdfNode::metric_blend`, `SdfNode::polygon_2d_closed_spline`, `SdfNode::section_stack`, `SdfNode::smooth_section_stack`
 - `src/types/containers.rs`: `Aabb::center`, `Aabb::contains`, `Aabb::empty`, `Aabb::expand_aabb`, `Aabb::expand_point`, `Aabb::from_center_extents`, `Aabb::half_extents`, `Aabb::longest_axis`, `Aabb::signed_distance`, `Aabb::size`, `Aabb::surface_area`, `Aabb::union`, `Hit`, `Ray`, `Ray::at`, `Ray::new`, `SdfTree::with_metadata`
+- `src/types/drop.rs`: `SdfNode::children`, `SdfNode::nesting_depth`
 - `src/types/mod.rs`: `SdfNode::category`
 - `src/types/modifiers.rs`: `SdfNode::repeat_cells`, `SdfNode::sine_displacement`, `SdfNode::sine_displacement_aniso`
 - `src/types/operations.rs`: `SdfNode::smooth_blend`
