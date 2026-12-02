@@ -204,9 +204,9 @@ impl SdfNode {
 
     /// The direct children of this node, in field order (`a` before `b`, `inner` before
     /// `outer`); none for a leaf. It walks the same list of child fields as the drop.
-    pub fn children(&self) -> impl Iterator<Item = &Self> {
-        let mut out: Vec<&Self> = Vec::with_capacity(2);
-        for_each_child!(self, |c| out.push(&**c));
+    pub fn children<'a>(&'a self) -> impl Iterator<Item = &'a Self> {
+        let mut out: Vec<&'a Self> = Vec::with_capacity(2);
+        for_each_child!(self, |c: &'a Arc<Self>| out.push(&**c));
         out.into_iter()
     }
 
