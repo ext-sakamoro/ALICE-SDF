@@ -14,6 +14,7 @@
 //! Author: Moroya Sakamoto
 
 use super::SdfNode;
+use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
 /// 子 field を抜き取った跡に置く leaf `Arc` は refcount の増減だけで
@@ -23,14 +24,18 @@ fn leaf_sentinel() -> Arc<SdfNode> {
     Arc::clone(LEAF.get_or_init(|| Arc::new(SdfNode::Sphere { radius: 0.0 })))
 }
 
-impl SdfNode {
-    /// 子 `Arc` を全て `out` に移し、自身は leaf 相当の状態にする
-    ///
-    /// 子を持たない variant では何もしない 子を持つ variant を追加した時は
-    /// ここにも arm を足す (`tests` の `take_children_covers_every_family`
-    /// が代表 variant で検知する)
-    pub(crate) fn take_children_into(&mut self, out: &mut Vec<Arc<Self>>) {
-        match self {
+/// Call `$visit` on each child slot of `$node`, in field order. `$node` is `&SdfNode` or
+/// `&mut SdfNode`, and the slots are `&Arc<SdfNode>` or `&mut Arc<SdfNode>` to match. The one
+/// list of child fields: the iterative drop ([`SdfNode::take_children_into`]), the child
+/// iterator ([`SdfNode::children`]) and the depth ([`SdfNode::nesting_depth`]) all walk it, so
+/// they cannot disagree. A variant with a child field added to the enum must be added here
+/// (the match has no catch-all; `tests/sdf_node_children.rs` checks the fields against the
+/// enum's source).
+macro_rules! for_each_child {
+    ($node:expr, $visit:expr) => {{
+        #[allow(unused_mut)]
+        let mut visit = $visit;
+        match $node {
             // 二項 operation (24)
             Self::Union { a, b, .. }
             | Self::Intersection { a, b, .. }
@@ -57,12 +62,12 @@ impl SdfNode {
             | Self::Groove { a, b, .. }
             | Self::Tongue { a, b, .. }
             | Self::Morph { a, b, .. } => {
-                out.push(std::mem::replace(a, leaf_sentinel()));
-                out.push(std::mem::replace(b, leaf_sentinel()));
+                visit(a);
+                visit(b);
             }
             Self::MetricBlend { inner, outer, .. } => {
-                out.push(std::mem::replace(inner, leaf_sentinel()));
-                out.push(std::mem::replace(outer, leaf_sentinel()));
+                visit(inner);
+                visit(outer);
             }
 
             // 単項 transform (7) + modifier (23) + Animated
@@ -101,7 +106,7 @@ impl SdfNode {
             | Self::WithMaterial { child, .. }
             | Self::Pose { child }
             | Self::Animated { child, .. } => {
-                out.push(std::mem::replace(child, leaf_sentinel()));
+                visit(child);
             }
 
             // 葉は子を持たない
@@ -184,6 +189,45 @@ impl SdfNode {
             | Self::SectionStack { .. }
             | Self::SmoothSectionStack { .. } => {}
         }
+    }};
+}
+impl SdfNode {
+    /// 子 `Arc` を全て `out` に移し、自身は leaf 相当の状態にする
+    ///
+    /// 子を持たない variant では何もしない 子を持つ variant を追加した時は
+    /// ここにも arm を足す (`tests` の `take_children_covers_every_family`
+    /// が代表 variant で検知する)
+    pub(crate) fn take_children_into(&mut self, out: &mut Vec<Arc<Self>>) {
+        for_each_child!(self, |slot: &mut Arc<Self>| out
+            .push(std::mem::replace(slot, leaf_sentinel())));
+    }
+
+    /// The direct children of this node, in field order (`a` before `b`, `inner` before
+    /// `outer`); none for a leaf. It walks the same list of child fields as the drop.
+    pub fn children(&self) -> impl Iterator<Item = &Self> {
+        let mut out: Vec<&Self> = Vec::with_capacity(2);
+        for_each_child!(self, |c| out.push(&**c));
+        out.into_iter()
+    }
+
+    /// The number of nodes on the longest path from this node down to a leaf (a leaf is 1).
+    /// Counted with an explicit stack, so the native stack does not grow with the depth; a
+    /// subtree shared by several parents is walked again only when it is reached deeper.
+    pub fn nesting_depth(&self) -> usize {
+        let mut deepest = 0;
+        let mut reached: HashMap<*const Self, usize> = HashMap::new();
+        let mut stack: Vec<(&Self, usize)> = vec![(self, 1)];
+        while let Some((node, depth)) = stack.pop() {
+            deepest = deepest.max(depth);
+            for child in node.children() {
+                let at: *const Self = child;
+                if reached.get(&at).is_none_or(|&seen| seen < depth + 1) {
+                    reached.insert(at, depth + 1);
+                    stack.push((child, depth + 1));
+                }
+            }
+        }
+        deepest
     }
 }
 
