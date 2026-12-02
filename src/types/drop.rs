@@ -14,7 +14,7 @@
 //! Author: Moroya Sakamoto
 
 use super::SdfNode;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
 /// 子 field を抜き取った跡に置く leaf `Arc` は refcount の増減だけで
@@ -215,7 +215,7 @@ impl SdfNode {
     /// subtree shared by several parents is walked again only when it is reached deeper.
     pub fn nesting_depth(&self) -> usize {
         let mut deepest = 0;
-        let mut reached: HashMap<*const Self, usize> = HashMap::new();
+        let mut reached: BTreeMap<*const Self, usize> = BTreeMap::new();
         let mut stack: Vec<(&Self, usize)> = vec![(self, 1)];
         while let Some((node, depth)) = stack.pop() {
             deepest = deepest.max(depth);
