@@ -7,7 +7,8 @@
 # that exits while a detached grandchild still holds both redirected files returns normally and
 # the logs stay readable. Every line is in the times file with its stream and a non-decreasing
 # elapsed time that shows a silent stretch; OnSnapshot runs at its interval while the command
-# runs and not at all when no interval is given. Fails when nothing was compared.
+# runs and not at all when no interval is given. The lines a hang prints for each process report
+# one with no process-table row or one that has exited, without losing the others. Fails when nothing was compared.
 #
 #   pwsh -NoProfile -File scripts/test-ci-log-stall-watch.ps1
 
@@ -140,6 +141,39 @@ try {
     $noSnap = Join-Path $dir "nosnaps.txt"
     $i = Run 'no-snapshots' "1..4 | ForEach-Object { 'tick' + `$_; Start-Sleep -Seconds 1 }" 30 $null 0 { Add-Content -LiteralPath $noSnap x }
     Check ($i.R.Snapshots -eq 0 -and -not (Test-Path $noSnap)) "no interval: OnSnapshot ran $($i.R.Snapshots) times"
+
+    # 9. the process lines a hang prints (OnHang): a process with no row in the process table
+    #    (it exited between Get-Process and the table's snapshot) and one that has exited are each
+    #    reported, without an error, and do not stop the line of a process that has a row (under
+    #    Set-StrictMode -Version Latest a field of a missing row threw, and the hang's whole
+    #    report was lost: "OnHang failed: ... 'CommandLine' ...")
+    $alive = Start-Process -FilePath $pwshExe -ArgumentList '-NoProfile', '-Command', 'Start-Sleep -Seconds 30' -PassThru
+    $norow = Start-Process -FilePath $pwshExe -ArgumentList '-NoProfile', '-Command', 'Start-Sleep -Seconds 30' -PassThru
+    $gone = Start-Process -FilePath $pwshExe -ArgumentList '-NoProfile', '-Command', 'exit 0' -PassThru
+    $gone.WaitForExit()
+    try {
+        $rows = @([pscustomobject]@{ ProcessId = $alive.Id; ParentProcessId = 7; CommandLine = 'alive-cmd x.rsp-free' })
+        $lines = @(Get-ProcessDetailLines 'test' @($gone, $norow, $alive) $rows)
+        $text = $lines -join "`n"
+        Check ($lines[0] -eq '== processes test (3)') "detail: header '$($lines[0])'"
+        Check ($text -match "pid=$($alive.Id) .*`n    cmd: alive-cmd x\.rsp-free") "detail: the live process's command line is missing:`n$text"
+        Check ($text -match "pid=$($gone.Id)\b[^`n]*(exited|not readable)") "detail: the exited process is not reported:`n$text"
+        Check ($text -match "pid=$($norow.Id) [^`n]*`n    cmd: \(no row in the process table") "detail: a live process with no row is not reported as such:`n$text"
+        Check (Get-ProcessRowField $rows $alive.Id 'ParentProcessId') -eq 7 "row field: parent of a listed process"
+        Check ($null -eq (Get-ProcessRowField $rows $gone.Id 'CommandLine')) "row field: a process with no row gives a value"
+        # a process that throws while it is read (here: it has no ProcessName) is reported and does
+        # not stop the next one
+        $odd = [pscustomobject]@{ Id = 424242; HasExited = $false }
+        $odd | Add-Member -MemberType ScriptProperty -Name Threads -Value { throw 'threads gone' }
+        $two = @(Get-ProcessDetailLines 'odd' @($odd, $alive) $rows)
+        Check (($two -join "`n") -match "pid=424242 not readable: ") "detail: a process that throws is not reported:`n$($two -join "`n")"
+        Check (($two -join "`n") -match "pid=$($alive.Id) ") "detail: the process after one that throws is missing"
+        $none = @(Get-ProcessDetailLines 'none' @() $rows)
+        Check ($none.Count -eq 1 -and $none[0] -eq '== processes none (0)') "detail: no process gives '$($none -join '|')'"
+    }
+    finally {
+        foreach ($p in $alive, $norow) { if (-not $p.HasExited) { $p.Kill() } }
+    }
 }
 finally {
     Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue

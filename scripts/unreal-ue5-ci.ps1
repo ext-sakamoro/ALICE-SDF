@@ -192,6 +192,9 @@ $ProcsLog = Join-Path $Logs "buildplugin.procs.log"
 $BuildStart = Get-Date
 $BuildProcs = "cl", "link", "mspdbsrv", "UbaHost", "UnrealBuildTool", "ShaderCompileWorker", "ispc", "dotnet", "MSBuild", "UnrealEditor-Cmd"
 
+# the stall watch, and the process-table helpers the functions below use (before their first call)
+Import-Module (Join-Path $PSScriptRoot "ci-log-stall-watch.psm1") -Force
+
 # name, pid, parent, start time and CPU seconds of the build processes, and whether each one is
 # inside the tree of $Root (when given)
 function Get-BuildProcessLines([string] $Title, $Root = $null) {
@@ -213,9 +216,13 @@ function Get-BuildProcessLines([string] $Title, $Root = $null) {
     $rows = @(Get-Process -Name $BuildProcs -ErrorAction SilentlyContinue)
     "== processes: $Title ($($rows.Count)) at {0:HH:mm:ss}, {1:N0} s into BuildPlugin" -f (Get-Date), ((Get-Date) - $BuildStart).TotalSeconds
     foreach ($r in $rows) {
-        $parent = ($all | Where-Object { $_.ProcessId -eq $r.Id } | Select-Object -First 1).ParentProcessId
-        $where = if (-not $Root) { "" } elseif ($inTree.ContainsKey([int]$r.Id)) { " in-tree" } else { " OUTSIDE-tree" }
-        "  {0} pid={1} parent={2} start={3:HH:mm:ss} cpu={4:N1}s{5}" -f $r.ProcessName, $r.Id, $parent, $r.StartTime, $r.CPU, $where
+        # one row at a time: a process that exits while it is read is reported, not the end of the table
+        try {
+            $parent = Get-ProcessRowField $all $r.Id 'ParentProcessId'
+            $where = if (-not $Root) { "" } elseif ($inTree.ContainsKey([int]$r.Id)) { " in-tree" } else { " OUTSIDE-tree" }
+            "  {0} pid={1} parent={2} start={3:HH:mm:ss} cpu={4:N1}s{5}" -f $r.ProcessName, $r.Id, $parent, $r.StartTime, $r.CPU, $where
+        }
+        catch { "  pid={0} not readable: {1}" -f $r.Id, $_.Exception.Message }
     }
 }
 
@@ -228,22 +235,11 @@ function Show-BuildProcesses([string] $Title, $Root = $null) {
 # at a hang: what each compiler is doing (its command line names the source file, the handle
 # count and the thread states tell a waiting process from a working one); the full lines go to
 # the retained log, the job log gets them through the sanitizer like everything else
+# (Get-ProcessDetailLines, in ci-log-stall-watch.psm1, reports a compiler that exited or has no
+# process-table row instead of failing the whole report)
 function Get-CompilerDetailLines([string] $Title, $Cls) {
     $all = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)
-    $cls = @($Cls)
-    $lines = @("== compilers $Title ($($cls.Count))")
-    foreach ($c in $cls) {
-        $cmd = ($all | Where-Object { $_.ProcessId -eq $c.Id } | Select-Object -First 1).CommandLine
-        $states = @($c.Threads | Group-Object { if ("$($_.ThreadState)" -eq "Wait") { "Wait:$($_.WaitReason)" } else { "$($_.ThreadState)" } } |
-            ForEach-Object { "$($_.Name)x$($_.Count)" }) -join " "
-        $lines += ("  {0} pid={1} cpu={2:N1}s handles={3} threads=[{4}]" -f $c.ProcessName, $c.Id, $c.CPU, $c.HandleCount, $states)
-        $lines += "    cmd: $cmd"
-        # cl.exe reads its options from a response file (@file.rsp): its first lines name the source
-        foreach ($rsp in @([regex]::Matches("$cmd", '@"?([^"\s]+\.rsp)"?') | ForEach-Object { $_.Groups[1].Value })) {
-            if (Test-Path -LiteralPath $rsp) { Get-Content -LiteralPath $rsp -TotalCount 40 | ForEach-Object { $lines += "    rsp: $_" } }
-        }
-    }
-    return $lines
+    return @(Get-ProcessDetailLines "(compilers) $Title" $Cls $all)
 }
 
 function Show-CompilerDetail {
@@ -309,7 +305,6 @@ foreach ($p in @($Staged, $Packaged)) {
     if ($p -match '\s') { Fail "the BuildPlugin paths must not contain spaces (RunUAT.bat re-parses its arguments through cmd): $p" }
 }
 Show-BuildProcesses "already running before BuildPlugin"
-Import-Module (Join-Path $PSScriptRoot "ci-log-stall-watch.psm1") -Force
 $Uat = Invoke-StallWatched -FilePath (Join-Path $EngineRoot "Engine\Build\BatchFiles\RunUAT.bat") `
     -ArgumentList @("BuildPlugin", "-Plugin=$Staged\AliceSDF.uplugin", "-Package=$Packaged", "-TargetPlatforms=Win64", "-Rocket") `
     -LogPath $UatLog -StallSeconds ($StallMinutes * 60) -PollSeconds 15 `

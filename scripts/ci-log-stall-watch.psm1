@@ -25,7 +25,14 @@
 # -OnSnapshot (with -SnapshotSeconds > 0) runs every SnapshotSeconds while the command runs, with
 # the process object, so the caller can record what the tree is doing before any hang.
 #
+# Get-ProcessDetailLines gives the lines an OnHang / OnSnapshot handler prints for the compilers
+# (command line and response file from a Win32_Process row, thread states), tolerating a process
+# that exited or has no row.
+#
 # Tests: scripts/test-ci-log-stall-watch.ps1
+
+# the callers run under Latest; the module's own scope does not inherit it, so it is set here too
+Set-StrictMode -Version Latest
 
 if (-not ('AliceCi.StallRunner' -as [type])) {
     Add-Type -TypeDefinition @'
@@ -198,4 +205,50 @@ function Invoke-StallWatched {
     }
 }
 
-Export-ModuleMember -Function Invoke-StallWatched, Read-Shared
+# The value of field $Name of the row of process $Id in $Rows (Win32_Process rows, or any objects
+# with a ProcessId), or $null when no row has that id. A process that exits between Get-Process
+# and the process-table snapshot has no row, and reading a field of $null under
+# Set-StrictMode -Version Latest throws.
+function Get-ProcessRowField($Rows, [int] $Id, [string] $Name) {
+    foreach ($r in @($Rows)) {
+        if ($null -ne $r -and [int] $r.ProcessId -eq $Id) { return $r.$Name }
+    }
+    return $null
+}
+
+# What each process in $Procs is doing, for the log of a hang: CPU, handles, thread states and,
+# from its row in $Rows (Win32_Process), the command line, with the first lines of each response
+# file (@file.rsp) it names (cl.exe reads its options and the source from one). A process with no
+# row, or one that has exited, is reported as such; each process is read on its own, so one that
+# cannot be read does not lose the lines of the others.
+function Get-ProcessDetailLines([string] $Title, $Procs, $Rows) {
+    $procs = @($Procs)
+    $lines = @("== processes $Title ($($procs.Count))")
+    foreach ($c in $procs) {
+        $id = $c.Id
+        try {
+            if ($c.HasExited) {
+                $lines += "  pid=$id exited before it was read"
+                continue
+            }
+            $states = @($c.Threads | Group-Object { if ("$($_.ThreadState)" -eq "Wait") { "Wait:$($_.WaitReason)" } else { "$($_.ThreadState)" } } |
+                ForEach-Object { "$($_.Name)x$($_.Count)" }) -join " "
+            $lines += ("  {0} pid={1} cpu={2:N1}s handles={3} threads=[{4}]" -f $c.ProcessName, $id, $c.CPU, $c.HandleCount, $states)
+            $cmd = Get-ProcessRowField $Rows $id 'CommandLine'
+            if ($null -eq $cmd) {
+                $lines += "    cmd: (no row in the process table: it exited, or the table was not read)"
+                continue
+            }
+            $lines += "    cmd: $cmd"
+            foreach ($rsp in @([regex]::Matches("$cmd", '@"?([^"\s]+\.rsp)"?') | ForEach-Object { $_.Groups[1].Value })) {
+                if (Test-Path -LiteralPath $rsp) { Get-Content -LiteralPath $rsp -TotalCount 40 | ForEach-Object { $lines += "    rsp: $_" } }
+            }
+        }
+        catch {
+            $lines += "  pid=$id not readable: $($_.Exception.Message)"
+        }
+    }
+    return $lines
+}
+
+Export-ModuleMember -Function Invoke-StallWatched, Read-Shared, Get-ProcessRowField, Get-ProcessDetailLines
