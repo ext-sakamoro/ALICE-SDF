@@ -113,9 +113,11 @@ config: scripts/id_move.toml
     probe-dependencies = ["alice-det-math"]   # crates a path below names besides the package (the
                                           # probe takes the version the package resolves)
     base-package = "alice-zip"            # (optional) the package name the release tags and the
-                                          # registry carry, when the package was renamed since; the
-                                          # probe names both under the current lib name, so a path
-                                          # below resolves in the base and in the working tree
+                                          # registry carry, when the package was renamed since; a
+                                          # base is read under the name its own manifest has (this
+                                          # one or `package`, nothing else), and the probe names
+                                          # both under the current lib name, so a path below
+                                          # resolves in the base and in the working tree
     [exempt]                              # [u8; 32] constants that are not identifiers
     SOME_KEY = "why it is not an identifier"
     [[id]]
@@ -439,6 +441,18 @@ def package_version(manifest_text: str, package: str) -> str:
     return v
 
 
+def base_package_version(manifest_text: str, cfg: Config) -> tuple[str, str]:
+    """(package name, version) of a base's manifest. A base names the package itself or, from
+    before a rename, `base-package`: which one is read from the manifest and not assumed (a tag
+    from before the rename has the old name, a commit of main after it the new one), and a
+    manifest of any other name is not this crate"""
+    names = [cfg.package] + ([cfg.base_package] if cfg.base_package not in (None, cfg.package) else [])
+    name = tomllib.loads(manifest_text).get("package", {}).get("name")
+    if name not in names:
+        raise CheckError(f"base manifest names package {name!r}, the config {' or '.join(repr(n) for n in names)}")
+    return name, package_version(manifest_text, name)
+
+
 def git(root: Path, *args: str) -> str:
     r = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True)
     if r.returncode != 0:
@@ -463,11 +477,12 @@ def release_base(root: Path, cfg: Config) -> tuple[str, str]:
         if r.returncode != 0:
             continue
         try:
-            if package_version(r.stdout, cfg.base_pkg) == v:
+            if base_package_version(r.stdout, cfg)[1] == v:
                 return tag, v
         except (CheckError, tomllib.TOMLDecodeError):
             continue
-    raise CheckError(f"no release tag reachable from HEAD matches {list(cfg.tags)} with {cfg.base_pkg} "
+    names = cfg.package if cfg.base_pkg == cfg.package else f"{cfg.package} or {cfg.base_pkg}"
+    raise CheckError(f"no release tag reachable from HEAD matches {list(cfg.tags)} with {names} "
                      f"at that version in {cfg.manifest} (nothing published to compare with; pass --base to name one)")
 
 
@@ -640,15 +655,17 @@ def canonical_url(url: str) -> str:
 
 
 def read_ids(source: Path | str, cfg: Config, target_dir: Path, with_previous: bool = True,
-             is_base: bool = False, patches: str = "", lock: Path | None = None) -> dict[str, dict | None]:
+             is_base: bool = False, patches: str = "", lock: Path | None = None,
+             base_name: str | None = None) -> dict[str, dict | None]:
     """{path: {"id": hex, "previous": [hex] | None} or None when the crate does not have it}, of the
     crate in the tree `source` (a Path) or of the published version `source` (a str) from the
     registry; the previous lists are read only where they are judged (the working tree): the base
-    may predate them; `is_base`: `source` is the base (its package is `base-package`); `patches`:
+    may predate them; `is_base`: `source` is the base, its package `base_name` (what the base's
+    manifest names, `base_package_version`; `base-package` when not given); `patches`:
     `[patch]` sections appended to the probe's manifest (the probe is the workspace root, the only
     manifest whose patches cargo reads); `lock`: a Cargo.lock the probe starts from (the probe's
     own lock is the one cargo uses, so a base tree's lock reaches the build only this way)"""
-    package = cfg.base_pkg if is_base else cfg.package
+    package = (base_name or cfg.base_pkg) if is_base else cfg.package
     out: dict[str, dict | None] = {}
     for i, spec in enumerate(cfg.ids):
         probe = Path(tempfile.mkdtemp(prefix="id-move-probe-"))
@@ -1110,7 +1127,7 @@ def pin_lockless_git_main(tree: Path, manifest: str, work: Path, as_of: str) -> 
                 if url not in trees:
                     if url not in clones:
                         dst = work / f"git-pin-{len(clones)}"
-                        r = subprocess.run(["git", "clone", "--quiet", "--filter=blob:none", "--no-checkout",
+                        r = subprocess.run(["git", *OWN_CLONE, "clone", "--quiet", "--filter=blob:none", "--no-checkout",
                                             "--single-branch", "--branch", "main", url, str(dst)],
                                            capture_output=True, text=True)
                         if r.returncode != 0:
@@ -1216,16 +1233,22 @@ def materialize_pinned_siblings(tree: Path, real_parent: Path, work: Path,
 
 
 FETCH_TIMEOUT = 300  # seconds for one git command against a sibling's remote (a fetch, or a lazy blob fetch)
+# the checker's own throwaway clones (a git-pin clone, a sibling clone under the work directory, the fetch cache)
+# run no hooks: a host core.hooksPath would otherwise run on each of their clones and fetches. The user's own
+# repositories (the checked repository, a sibling checked out next to it or in the home directory) never get this.
+OWN_CLONE = ("-c", f"core.hooksPath={os.devnull}")
 GIT_BASE_DEFAULT = "https://github.com/ext-sakamoro"
 PRIVATE_FILE = ".github/alice-siblings-private"
 
 
-def _git_timed(repo: Path, *args: str) -> str:
-    """git in `repo`, failing (CheckError) instead of waiting longer than FETCH_TIMEOUT or prompting"""
+def _git_timed(repo: Path, *args: str, own: bool = False) -> str:
+    """git in `repo`, failing (CheckError) instead of waiting longer than FETCH_TIMEOUT or prompting; `own`: a
+    throwaway clone of the checker's, run without hooks (OWN_CLONE)"""
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
     try:
-        r = subprocess.run(["git", "-C", str(repo), "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=60",
-                            *args], capture_output=True, text=True, env=env, timeout=FETCH_TIMEOUT)
+        r = subprocess.run(["git", "-C", str(repo), *(OWN_CLONE if own else ()), "-c", "http.lowSpeedLimit=1000",
+                            "-c", "http.lowSpeedTime=60", *args], capture_output=True, text=True, env=env,
+                           timeout=FETCH_TIMEOUT)
     except subprocess.TimeoutExpired:
         raise CheckError(f"git {' '.join(args[:2])} in {repo.name}: no answer within {FETCH_TIMEOUT} s") from None
     if r.returncode != 0:
@@ -1290,10 +1313,11 @@ def _siblings_as_of(root: Path, ref: str, reached: list[str], as_of: str) -> lis
                                  f"{PRIVATE_FILE} lists: its main as of {as_of} cannot be read without its key")
             repo = work / name
             repo.mkdir()
-            _git_timed(repo, "init", "-q", "--bare")
-            _git_timed(repo, "remote", "add", "origin", f"{base_url}/{name}")
+            _git_timed(repo, "init", "-q", "--bare", own=True)
+            _git_timed(repo, "remote", "add", "origin", f"{base_url}/{name}", own=True)
             try:
-                _git_timed(repo, "fetch", "-q", "--filter=blob:none", "origin", "+refs/heads/main:refs/remotes/origin/main")
+                _git_timed(repo, "fetch", "-q", "--filter=blob:none", "origin", "+refs/heads/main:refs/remotes/origin/main",
+                           own=True)
             except CheckError as e:
                 raise CheckError(f"base {ref} predates {SIBLINGS_FILE} and reaches ../{name}, whose main cannot be "
                                  f"fetched from {base_url}/{name} ({e})") from None
@@ -1416,10 +1440,12 @@ def checked_rev_clone(root: Path, source: dict, cache: Path | None = None) -> tu
     `cache` whose origin is the source's url; the rev is fetched from its origin and must be on an
     origin branch; a clone's HEAD and working tree are neither read nor moved"""
     name = Path(urlparse(source["url"]).path).name.removesuffix(".git")
+    own: tuple[str, ...] = ()   # the user's clone next to the repository or at home keeps its hooks
     for clone in (root.resolve().parent / name, Path.home() / name):
         if (clone / ".git").exists():
             break
     else:
+        own = OWN_CLONE   # the checker's own cache clone runs none
         if cache is None:
             raise CheckError(f"{source['url']} rev {source['rev'][:12]}: no clone of {name} next to the "
                              f"repository or in the home directory to read it from")
@@ -1429,16 +1455,16 @@ def checked_rev_clone(root: Path, source: dict, cache: Path | None = None) -> tu
             for args in (["init", "-q", "--bare"], ["remote", "add", "origin", source["url"]],
                          ["config", "remote.origin.promisor", "true"],
                          ["config", "remote.origin.partialclonefilter", "blob:none"]):
-                r = subprocess.run(["git", "-C", str(clone), *args], capture_output=True, text=True)
+                r = subprocess.run(["git", "-C", str(clone), *own, *args], capture_output=True, text=True)
                 if r.returncode != 0:
                     raise CheckError(f"{source['url']}: preparing a fetch of {name} failed: {r.stderr.strip()[-300:]}")
         # no credential prompt: a url that needs credentials fails here instead of waiting
-        r = subprocess.run(["git", "-C", str(clone), "fetch", "-q", "--filter=blob:none", "origin",
+        r = subprocess.run(["git", "-C", str(clone), *own, "fetch", "-q", "--filter=blob:none", "origin",
                             "+refs/heads/*:refs/remotes/origin/*"], capture_output=True, text=True,
                            env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
         if r.returncode != 0:
             raise CheckError(f"{source['url']}: fetching {name} failed: {r.stderr.strip()[-300:]}")
-    subprocess.run(["git", "-C", str(clone), "fetch", "-q", "origin"], capture_output=True,
+    subprocess.run(["git", "-C", str(clone), *own, "fetch", "-q", "origin"], capture_output=True,
                    env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
     rev = source["rev"]
     if subprocess.run(["git", "-C", str(clone), "cat-file", "-e", f"{rev}^{{commit}}"],
@@ -1744,6 +1770,9 @@ def check_against(root: Path, base_ref: str | None, kind: str, base_from: str = 
     if not changelog_path.exists():
         changelog_path = root / "CHANGELOG.md"
     changelog = changelog_path.read_text(encoding="utf-8") if changelog_path.exists() else ""
+    # read before anything is created: a base that is not this crate leaves nothing behind
+    base_name, base_version = (None, None) if kind == "introduced" else base_package_version(
+        git(root, "show", f"{base_ref}:{cfg.manifest}"), cfg)
     work = Path(tempfile.mkdtemp(prefix="id-move-"))
     target = Path(os.environ.get("ID_MOVE_TARGET_DIR") or (work / "target"))
     if kind == "introduced":
@@ -1755,16 +1784,15 @@ def check_against(root: Path, base_ref: str | None, kind: str, base_from: str = 
         report.insert(0, f"no base: {cfg.package} has no version on {main_ref} before its first, working tree "
                          f"{head_version}")
         return problems, report
-    base_version = package_version(git(root, "show", f"{base_ref}:{cfg.manifest}"), cfg.base_pkg)
     if kind == "bump":
         # the move goes out in HEAD's version: it is named where that release is described
         changelog = changelog_sections(changelog, head_version)
     source = base_ref
     if kind == "tag" and base_from in ("registry", "auto"):
         try:
-            base = read_ids(base_version, cfg, target, with_previous=False, is_base=True)
+            base = read_ids(base_version, cfg, target, with_previous=False, is_base=True, base_name=base_name)
             head = read_ids(root, cfg, target)
-            source = f"{cfg.base_pkg} {base_version} from the registry"
+            source = f"{base_name} {base_version} from the registry"
         except NotPublished:
             if base_from == "registry":
                 shutil.rmtree(work, ignore_errors=True)
@@ -1803,7 +1831,8 @@ def check_against(root: Path, base_ref: str | None, kind: str, base_from: str = 
         base_lock = base_workspace_lock(wt, cfg.manifest)
         patches, pinned = pin_lockless_git_main(wt, cfg.manifest, work,
                                                 git(root, "show", "-s", "--format=%cI", base_ref).strip())
-        base = read_ids(wt, cfg, target, with_previous=False, is_base=True, patches=patches, lock=base_lock)
+        base = read_ids(wt, cfg, target, with_previous=False, is_base=True, patches=patches, lock=base_lock,
+                        base_name=base_name)
         shutil.rmtree(fresh, ignore_errors=True)
         head = read_ids(root, cfg, target)
         problems, report = judge(base_version, head_version, base, head, changelog, cfg,
@@ -1842,7 +1871,7 @@ def main(argv: list[str] | None = None) -> int:
             if kind == "introduced":
                 print(f"{cfg.base_pkg}-none")
             else:
-                print(f"{cfg.base_pkg}-{package_version(git(Path(a.root), 'show', f'{ref}:{cfg.manifest}'), cfg.base_pkg)}")
+                print("-".join(base_package_version(git(Path(a.root), "show", f"{ref}:{cfg.manifest}"), cfg)))
             return 0
         problems, report = check(Path(a.root), a.base, a.base_from, a.main)
     except RegistryUnreachable as e:

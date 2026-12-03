@@ -13,10 +13,17 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import id_move_check as imc  # noqa: E402
+
+# Every git run here (the fixtures' and the checker's own) reads no host or system git configuration: a host
+# core.hooksPath otherwise runs its hooks on each fixture commit, checkout and push (measured 2026-12-03: 1.6 s
+# against 0.06 s per commit and checkout), and a host's signing or safe.directory settings change what git does.
+os.environ["GIT_CONFIG_GLOBAL"] = os.devnull
+os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
 
 A, B, C = "a1" * 32, "b2" * 32, "c3" * 32
 CFG = imc.Config("probe-crate", "Cargo.toml", (), True, ("v{version}",),
@@ -25,6 +32,67 @@ CFG = imc.Config("probe-crate", "Cargo.toml", (), True, ("v{version}",),
 
 def ids(value, previous=()):
     return {"probe_crate::SEMANTICS_ID": None if value is None else {"id": value, "previous": list(previous)}}
+
+
+class GitIsolation(unittest.TestCase):
+    def test_git_reads_no_host_configuration(self):
+        self.assertEqual(os.environ.get("GIT_CONFIG_GLOBAL"), os.devnull)
+        self.assertEqual(os.environ.get("GIT_CONFIG_NOSYSTEM"), "1")
+
+    def test_a_fixture_repository_sees_no_hooks_path(self):
+        d = Path(tempfile.mkdtemp(prefix="id-move-isolation-"))
+        try:
+            subprocess.run(["git", "init", "-q", str(d)], check=True, capture_output=True)
+            r = subprocess.run(["git", "-C", str(d), "config", "--show-origin", "--get", "core.hooksPath"],
+                               capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 0, r.stdout)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+
+@unittest.skipIf(os.name == "nt", "a shell hook script")
+class OwnCloneRunsNoHooks(unittest.TestCase):
+    """the checker's own throwaway clones run no hooks (a host core.hooksPath ran its gates on each clone and fetch
+    of a real gate run); the user's repositories keep theirs"""
+
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp(prefix="id-move-own-clone-"))
+        hooks, self.mark = self.d / "hooks", self.d / "ran"
+        hooks.mkdir()
+        hook = hooks / "reference-transaction"
+        hook.write_text(f"#!/bin/sh\necho x >> '{self.mark}'\n", encoding="utf-8")
+        hook.chmod(0o755)
+        cfg = self.d / "gitconfig"
+        cfg.write_text(f"[core]\n\thooksPath = {hooks}\n[user]\n\tname = t\n\temail = t@t\n", encoding="utf-8")
+        self.env = {"GIT_CONFIG_GLOBAL": str(cfg)}
+        origin = self.d / "origin"
+        with unittest.mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": os.devnull}):
+            subprocess.run(["git", "init", "-q", "-b", "main", str(origin)], check=True, capture_output=True)
+            (origin / "f").write_text("1", encoding="utf-8")
+            subprocess.run(["git", "-C", str(origin), "add", "f"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(origin), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "c"],
+                           check=True, capture_output=True)
+        self.origin = origin
+
+    def tearDown(self):
+        shutil.rmtree(self.d, ignore_errors=True)
+
+    def fetch(self, own: bool) -> bool:
+        repo = self.d / ("own" if own else "users")
+        repo.mkdir()
+        with unittest.mock.patch.dict(os.environ, self.env):
+            imc._git_timed(repo, "init", "-q", "--bare", own=own)
+            imc._git_timed(repo, "remote", "add", "origin", str(self.origin), own=own)
+            imc._git_timed(repo, "fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main", own=own)
+        ran = self.mark.exists()
+        if ran:
+            self.mark.unlink()
+        return ran
+
+    def test_an_own_clone_runs_no_hook_and_a_user_repository_keeps_its_hooks(self):
+        self.assertFalse(self.fetch(own=True))
+        # the same fetch without `own` runs the host hook: the fixture's hook is live, so the first assertion counts
+        self.assertTrue(self.fetch(own=False))
 
 
 class Rules(unittest.TestCase):
@@ -570,6 +638,116 @@ class EndToEnd(unittest.TestCase):
             else:
                 os.environ["CARGO_HOME"] = old
             shutil.rmtree(reg, ignore_errors=True)
+
+    def renamed_on_main(self, byte: str = "0x11") -> Path:
+        """released as probe-crate 0.3.0, the rename to probe-crate-core 1.0.0 committed and `main` at it"""
+        d = self.renamed(byte)
+        self.commit(d, "rename")
+        for args in (["checkout", "-q", "-B", "ci/x"], ["branch", "-f", "main", "HEAD"]):
+            subprocess.run(["git", "-C", str(d), *args], check=True, capture_output=True)
+        return d
+
+    def test_a_bump_after_the_rename_reads_the_base_under_the_name_its_manifest_has(self):
+        # the rename is on main (its manifest names the new package); a later bump moves the
+        # identifier: the base is the commit before the bump, and its package is the new name, not
+        # base-package (2026-12-02: read under base-package, the check stopped at the manifest)
+        d = self.renamed_on_main()
+        (d / "Cargo.toml").write_text('[package]\nname = "probe-crate-core"\nversion = "2.0.0"\nedition = "2021"\n\n[workspace]\n')
+        (d / "src" / "lib.rs").write_text(LIB.format(b="0x22", prev="[0x11; 32]"))
+        (d / "CHANGELOG.md").write_text("# Changelog\n\n## [Unreleased]\n\n- 11111111 -> 22222222\n")
+        self.commit(d, "bump")
+        problems, report = imc.check(d, None, "bump", "main")
+        self.assertEqual(problems, [], report)
+        self.assertIn("(1.0.0)", report[0])
+        self.assertTrue(any("moved 11111111 -> 22222222" in r for r in report), report)
+        # both bases: the tag from before the rename (the old name) and the bump base (the new one)
+        cfg = imc.load_config(d)
+        self.assertEqual([b[1] for b in imc.choose_bases(d, cfg, "auto", "main")], ["tag", "bump"])
+        problems, report = imc.check(d, None, "auto", "main")
+        self.assertEqual(problems, [], report)
+        self.assertEqual(sum(1 for r in report if "moved 11111111 -> 22222222" in r), 2, report)
+        # the move left out of the section of HEAD's release is still red against that base
+        (d / "CHANGELOG.md").write_text("# Changelog\n\n## [Unreleased]\n\n- the version moves\n")
+        problems = imc.check(d, None, "bump", "main")[0]
+        self.assertTrue(any("does not name 11111111, 22222222" in p for p in problems), problems)
+
+    def test_print_base_after_the_rename_names_the_package_of_the_base(self):
+        d = self.renamed_on_main()
+        (d / "Cargo.toml").write_text('[package]\nname = "probe-crate-core"\nversion = "2.0.0"\nedition = "2021"\n\n[workspace]\n')
+        self.commit(d, "bump")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(imc.main(["--root", str(d), "--print-base", "--base-from", "bump", "--main", "main"]), 0)
+        self.assertEqual(out.getvalue().strip(), "probe-crate-core-1.0.0")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(imc.main(["--root", str(d), "--print-base", "--base-from", "tag"]), 0)
+        self.assertEqual(out.getvalue().strip(), "probe-crate-0.3.0")
+
+    def test_a_tag_after_the_rename_is_the_release_base(self):
+        # v1.0.0 carries the new name: it is the newest release, not passed over for v0.3.0 (the
+        # last tag of the old name), against which a move since v1.0.0 would read as one since 0.3.0
+        d = self.renamed_on_main("0x22")
+        subprocess.run(["git", "-C", str(d), "tag", "v1.0.0"], check=True, capture_output=True)
+        cfg = imc.load_config(d)
+        self.assertEqual(imc.release_base(d, cfg), ("v1.0.0", "1.0.0"))
+        (d / "Cargo.toml").write_text('[package]\nname = "probe-crate-core"\nversion = "1.0.1"\nedition = "2021"\n\n[workspace]\n')
+        problems, report = imc.check(d, None, "tag")
+        self.assertEqual(problems, [], report)
+        self.assertIn("base v1.0.0", report[0])
+        self.assertIn("unchanged (22222222)", report[1])
+        # the tag from before the rename is still found when it is the newest
+        subprocess.run(["git", "-C", str(d), "tag", "-d", "v1.0.0"], check=True, capture_output=True)
+        self.assertEqual(imc.release_base(d, cfg), ("v0.3.0", "0.3.0"))
+
+    def test_a_tag_after_the_rename_reads_the_registry_under_the_new_name(self):
+        # a registry that holds only probe-crate-core 1.0.0: the release v1.0.0 is asked for under
+        # the name its manifest has, not under base-package (which the registry does not have)
+        d = self.renamed_on_main("0x22")
+        subprocess.run(["git", "-C", str(d), "tag", "v1.0.0"], check=True, capture_output=True)
+        reg = Path(tempfile.mkdtemp(prefix="id-move-registry-"))
+        crate = reg / "vendor" / "probe-crate-core"
+        (crate / "src").mkdir(parents=True)
+        manifest = subprocess.run(["git", "-C", str(d), "show", "v1.0.0:Cargo.toml"], check=True,
+                                  capture_output=True, text=True).stdout
+        (crate / "Cargo.toml").write_text(manifest.replace("\n[workspace]\n", "\n"))
+        lib = subprocess.run(["git", "-C", str(d), "show", "v1.0.0:src/lib.rs"], check=True,
+                             capture_output=True, text=True).stdout
+        (crate / "src" / "lib.rs").write_text(lib)
+        (crate / ".cargo-checksum.json").write_text('{"files": {}, "package": null}')
+        home = reg / "cargo-home"
+        home.mkdir()
+        (home / "config.toml").write_text('[source.crates-io]\nreplace-with = "fixture"\n\n'
+                                          f'[source.fixture]\ndirectory = {json.dumps(str(reg / "vendor"))}\n')
+        old = os.environ.get("CARGO_HOME")
+        os.environ["CARGO_HOME"] = str(home)
+        try:
+            problems, report = imc.check(d, None, "registry")
+            self.assertEqual(problems, [], report)
+            self.assertIn("probe-crate-core 1.0.0 from the registry", report[0])
+            self.assertIn("unchanged (22222222)", report[1])
+        finally:
+            if old is None:
+                os.environ.pop("CARGO_HOME", None)
+            else:
+                os.environ["CARGO_HOME"] = old
+            shutil.rmtree(reg, ignore_errors=True)
+
+    def test_a_base_whose_manifest_names_neither_package_is_an_error(self):
+        # a base named outright whose manifest is neither the package nor base-package: not read
+        # under a third name (the two names are the only ones the config vouches for)
+        d = self.renamed("0x11")
+        cfg = d / "scripts" / "id_move.toml"
+        cfg.write_text(cfg.read_text().replace('base-package = "probe-crate"', 'base-package = "probe-crate-old"'))
+        with self.assertRaisesRegex(imc.CheckError, r"names package 'probe-crate', the config 'probe-crate-core' or 'probe-crate-old'"):
+            imc.check(d, "v0.3.0", "tag")
+        with self.assertRaisesRegex(imc.CheckError, "no release tag"):
+            imc.check(d, None, "tag")
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = imc.main(["--root", str(d), "--print-base", "--base", "v0.3.0"])
+        self.assertNotEqual(code, 0)
+        self.assertEqual(out.getvalue(), "")
 
     def test_a_renamed_package_without_base_package_finds_no_release(self):
         with self.assertRaisesRegex(imc.CheckError, "no release tag"):
