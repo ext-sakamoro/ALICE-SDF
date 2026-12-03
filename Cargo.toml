@@ -169,8 +169,8 @@ sha2 = "0.10"
 
 # Bridge deps (optional, crates.io since 1.12.0; alice-font pending publish)
 # pinned to a git commit of ALICE-Physics (the facade crate in that repository); the version
-# requirement keeps the resolved package at 4.x
-alice-physics = { git = "https://github.com/ext-sakamoro/ALICE-Physics", branch = "main", version = "4", optional = true }
+# requirement accepts 4.x and 5.x (none of the API that changed in 5.0 is used here)
+alice-physics = { git = "https://github.com/ext-sakamoro/ALICE-Physics", branch = "main", version = ">=4, <6", optional = true }
 alice-codec = { git = "https://github.com/ext-sakamoro/ALICE-Codec", branch = "main", version = "0.2", optional = true }
 libasp = { git = "https://github.com/ext-sakamoro/ALICE-Streaming-Protocol", branch = "main", version = "1", optional = true }
 alice-cache = { git = "https://github.com/ext-sakamoro/ALICE-Cache", branch = "main", version = "0.2", optional = true }
