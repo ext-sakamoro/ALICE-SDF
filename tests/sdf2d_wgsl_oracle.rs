@@ -36,6 +36,7 @@ const fn variant(n: &Sdf2dNode) -> &'static str {
         Sdf2dNode::UnevenCapsule { .. } => "UnevenCapsule",
         Sdf2dNode::Bezier { .. } => "Bezier",
         Sdf2dNode::FontGlyph { .. } => "FontGlyph",
+        Sdf2dNode::FilledOutline { .. } => "FilledOutline",
         Sdf2dNode::Union(..) => "Union",
         Sdf2dNode::Subtract(..) => "Subtract",
         Sdf2dNode::Intersect(..) => "Intersect",
@@ -52,7 +53,7 @@ const fn variant(n: &Sdf2dNode) -> &'static str {
 }
 
 /// The number of variants `variant` names
-const VARIANTS: usize = 19;
+const VARIANTS: usize = 20;
 
 /// A 64x64 grid: the distance to a circle of radius 0.3 at the box's centre, in box units
 fn glyph_grid() -> Box<[f32; 4096]> {
@@ -152,6 +153,56 @@ fn cases() -> Vec<(&'static str, Sdf2dNode)> {
         ("star", Sdf2dNode::star(1.2, 0.5, 5)),
         ("ellipse", Sdf2dNode::ellipse(1.3, 0.6)),
         ("ellipse with a zero axis", Sdf2dNode::ellipse(0.0, 0.6)),
+        (
+            "filled outline with a hole and a repeated point",
+            Sdf2dNode::FilledOutline {
+                contours: vec![
+                    vec![
+                        [-1.2, -0.9],
+                        [1.1, -1.0],
+                        [1.1, -1.0],
+                        [0.9, 1.3],
+                        [-1.0, 1.0],
+                    ],
+                    vec![[-0.4, -0.3], [-0.2, 0.5], [0.5, 0.4], [0.3, -0.4]],
+                    vec![[1.5, 1.5], [1.8, 1.5]],
+                ],
+            },
+        ),
+        (
+            "filled outline, overlapping contours",
+            Sdf2dNode::FilledOutline {
+                contours: vec![
+                    vec![[-1.0, -1.0], [0.6, -1.0], [0.6, 0.6], [-1.0, 0.6]],
+                    vec![[-0.3, -0.3], [1.3, -0.2], [1.2, 1.4], [-0.2, 1.2]],
+                ],
+            },
+        ),
+        (
+            // winding -1 inside: an implementation that keeps only positive winding misses this ink
+            "filled outline walked clockwise",
+            Sdf2dNode::FilledOutline {
+                contours: vec![vec![[-0.8, -0.7], [-0.9, 0.9], [1.0, 0.8], [0.9, -0.8]]],
+            },
+        ),
+        (
+            // every edge has length 0, so the distance comes only from the zero-length branch
+            // The branch is there for the spec: WGSL leaves clamp() of a NaN undefined, and
+            // without the branch t = clamp(0 / 0, 0, 1). Two NVIDIA Vulkan drivers (a discrete
+            // data-centre GPU and an integrated ARM64 GPU) return 0 for it, which is the distance
+            // to the point, so removing the branch passes this case on both. Neither device can
+            // catch that change; a driver that keeps the NaN would
+            "filled outline of one repeated point",
+            Sdf2dNode::FilledOutline {
+                contours: vec![vec![[0.3, -0.2], [0.3, -0.2], [0.3, -0.2]]],
+            },
+        ),
+        (
+            "filled outline with no edge",
+            Sdf2dNode::FilledOutline {
+                contours: vec![vec![[0.0, 0.0], [1.0, 0.0]], vec![]],
+            },
+        ),
         (
             "onion",
             Sdf2dNode::Onion {

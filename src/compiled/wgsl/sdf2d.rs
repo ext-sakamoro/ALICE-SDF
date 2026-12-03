@@ -177,6 +177,7 @@ impl Emit2d {
                 bbox_max,
                 ..
             } => self.glyph(p, data, *bbox_min, *bbox_max),
+            Sdf2dNode::FilledOutline { contours } => self.filled(p, contours),
             Sdf2dNode::Ring {
                 center,
                 outer_radius,
@@ -315,6 +316,59 @@ impl Emit2d {
             Some(r) => self.bind(&format!("{outside} + {inside} - {}", lit(r))),
             None => self.bind(&format!("{outside} + {inside}")),
         }
+    }
+
+    /// A fresh variable name (for a `var` or a loop index)
+    fn fresh(&mut self) -> String {
+        let name = format!("v{}", self.next);
+        self.next += 1;
+        name
+    }
+
+    /// [`Sdf2dNode::FilledOutline`]: the points go to the node data (`x`, `y` per point, contour
+    /// after contour) and one loop per contour walks its edges in the CPU's order (the closing edge
+    /// from the last point first), keeping the winding number and the nearest edge
+    fn filled(&mut self, p: &str, contours: &[Vec<[f32; 2]>]) -> String {
+        let winding = self.fresh();
+        let nearest = self.fresh();
+        self.body
+            .push_str(&format!("    var {winding}: i32 = 0;\n"));
+        self.body
+            .push_str(&format!("    var {nearest}: f32 = {};\n", lit(1e10)));
+        let tiny = lit(1e-12);
+        for contour in contours.iter().filter(|c| c.len() >= 3) {
+            let offset = self.data.len();
+            let n = contour.len();
+            self.data.reserve(2 * n);
+            for point in contour {
+                self.data.extend_from_slice(point);
+            }
+            let [i, j, pr, cu, ex, ey, rx, ry, turn, len2, t, dx, dy] =
+                std::array::from_fn(|_| self.fresh());
+            self.body.push_str(&format!(
+                "    for (var {i}: u32 = 0u; {i} < {n}u; {i} = {i} + 1u) {{
+        let {j} = select({i} - 1u, {last}u, {i} == 0u);
+        let {pr} = vec2<f32>(alice_node_data[{offset}u + 2u * {j}], alice_node_data[{offset}u + 2u * {j} + 1u]);
+        let {cu} = vec2<f32>(alice_node_data[{offset}u + 2u * {i}], alice_node_data[{offset}u + 2u * {i} + 1u]);
+        let {ex} = {cu}.x - {pr}.x;
+        let {ey} = {cu}.y - {pr}.y;
+        let {rx} = {p}.x - {pr}.x;
+        let {ry} = {p}.y - {pr}.y;
+        let {turn} = {ex} * {ry} - {ey} * {rx};
+        if ({pr}.y <= {p}.y) {{
+            if ({cu}.y > {p}.y && {turn} > 0.0) {{ {winding} = {winding} + 1; }}
+        }} else if ({cu}.y <= {p}.y && {turn} < 0.0) {{ {winding} = {winding} - 1; }}
+        let {len2} = {ex} * {ex} + {ey} * {ey};
+        let {t} = clamp(({rx} * {ex} + {ry} * {ey}) / {len2}, 0.0, 1.0);
+        let {dx} = {rx} - {ex} * {t};
+        let {dy} = {ry} - {ey} * {t};
+        {nearest} = min({nearest}, select(sqrt({dx} * {dx} + {dy} * {dy}), sqrt({rx} * {rx} + {ry} * {ry}), {len2} < {tiny}));
+    }}
+",
+                last = n - 1,
+            ));
+        }
+        self.bind(&format!("select({nearest}, -{nearest}, {winding} != 0)"))
     }
 
     /// [`Sdf2dNode::FontGlyph`]: the grid goes to the node data, read bilinearly
