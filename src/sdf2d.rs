@@ -90,6 +90,17 @@ pub enum Sdf2dNode {
         bbox_max: [f32; 2],
     },
 
+    /// A filled outline: closed contours of straight edges, ink where the non-zero winding number
+    /// holds. The distance is to the nearest edge, negative on ink; a contour with fewer than 3
+    /// points is skipped, and with no edge the distance is `1e10`. These are the rules of
+    /// a glyph outline shader (the even-odd rule would differ on overlapping contours): the edge
+    /// order and the arithmetic are fixed so that a CPU reference written the same way agrees bit
+    /// for bit.
+    FilledOutline {
+        /// Each contour's points, closed from the last point back to the first
+        contours: Vec<Vec<[f32; 2]>>,
+    },
+
     /// Boolean union of two 2D SDFs.
     Union(Box<Self>, Box<Self>),
     /// Boolean subtraction (a - b).
@@ -374,6 +385,8 @@ pub fn eval_2d(node: &Sdf2dNode, point: [f32; 2]) -> f32 {
 
         Sdf2dNode::Onion { child, thickness } => eval_2d(child, point).abs() - thickness,
 
+        Sdf2dNode::FilledOutline { contours } => filled_outline_distance(contours, point),
+
         Sdf2dNode::Union(a, b) => eval_2d(a, point).law_min(eval_2d(b, point)),
         Sdf2dNode::Subtract(a, b) => eval_2d(a, point).law_max(-eval_2d(b, point)),
         Sdf2dNode::Intersect(a, b) => eval_2d(a, point).law_max(eval_2d(b, point)),
@@ -457,6 +470,55 @@ fn bilinear_sample(data: &[f32; 4096], u: f32, v: f32) -> f32 {
 }
 
 /// Approximate distance to a cubic Bezier curve via uniform sampling.
+/// The signed distance of a filled outline at `p` ([`Sdf2dNode::FilledOutline`]): the nearest edge,
+/// negative where the winding number is not 0. Each contour is walked from its first point and
+/// closed back to it (the edge into the first point is taken first, as in the outline shader)
+fn filled_outline_distance(contours: &[Vec<[f32; 2]>], p: [f32; 2]) -> f32 {
+    let mut winding = 0i32;
+    let mut nearest = 1e10f32;
+    for contour in contours {
+        let Some(&last) = contour.last() else {
+            continue;
+        };
+        if contour.len() < 3 {
+            continue;
+        }
+        let mut prev = last;
+        for &curr in contour {
+            let edge = [curr[0] - prev[0], curr[1] - prev[1]];
+            let rel = [p[0] - prev[0], p[1] - prev[1]];
+            let turn = edge[0] * rel[1] - edge[1] * rel[0];
+            if prev[1] <= p[1] {
+                if curr[1] > p[1] && turn > 0.0 {
+                    winding += 1;
+                }
+            } else if curr[1] <= p[1] && turn < 0.0 {
+                winding -= 1;
+            }
+            nearest = nearest.law_min(edge_distance(p, prev, curr));
+            prev = curr;
+        }
+    }
+    if winding != 0 {
+        -nearest
+    } else {
+        nearest
+    }
+}
+
+/// The distance from `p` to the segment `a`-`b` (to `a` when the segment is shorter than 1e-6)
+fn edge_distance(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
+    let (bx, by) = (b[0] - a[0], b[1] - a[1]);
+    let (px, py) = (p[0] - a[0], p[1] - a[1]);
+    let len2 = bx * bx + by * by;
+    if len2 < 1e-12 {
+        return (px * px + py * py).sqrt();
+    }
+    let t = ((px * bx + py * by) / len2).clamp(0.0, 1.0);
+    let (dx, dy) = (px - bx * t, py - by * t);
+    (dx * dx + dy * dy).sqrt()
+}
+
 fn eval_bezier_distance(
     point: [f32; 2],
     p0: [f32; 2],
