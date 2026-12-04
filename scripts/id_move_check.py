@@ -128,6 +128,7 @@ config: scripts/id_move.toml
 from __future__ import annotations
 
 import argparse
+import hashlib
 import io
 import json
 import os
@@ -1438,7 +1439,11 @@ def checked_rev_clone(root: Path, source: dict, cache: Path | None = None) -> tu
     """(repository name, local clone) for a git + rev source: the clone next to the repository, or
     in the home directory, or (with neither, as on a CI runner) a partial bare repository under
     `cache` whose origin is the source's url; the rev is fetched from its origin and must be on an
-    origin branch; a clone's HEAD and working tree are neither read nor moved"""
+    origin branch; a clone's HEAD and working tree are neither read nor moved
+    The cache clone is keyed by the name and the url (the same repository name reached through another url,
+    a fork or a move, gets its own clone), and a cache clone whose origin is not the source's url is refused
+    (2026-12-04: keyed by the name only, a clone made for one url was reused for another and its fetch read the
+    first url)"""
     name = Path(urlparse(source["url"]).path).name.removesuffix(".git")
     own: tuple[str, ...] = ()   # the user's clone next to the repository or at home keeps its hooks
     for clone in (root.resolve().parent / name, Path.home() / name):
@@ -1449,8 +1454,14 @@ def checked_rev_clone(root: Path, source: dict, cache: Path | None = None) -> tu
         if cache is None:
             raise CheckError(f"{source['url']} rev {source['rev'][:12]}: no clone of {name} next to the "
                              f"repository or in the home directory to read it from")
-        clone = cache / f"{name}.git"
-        if not (clone / "HEAD").is_file():
+        clone = cache / f"{name}-{hashlib.sha256(source['url'].encode('utf-8')).hexdigest()[:12]}.git"
+        if (clone / "HEAD").is_file():
+            got = subprocess.run(["git", "-C", str(clone), *own, "config", "--get", "remote.origin.url"],
+                                 capture_output=True, text=True).stdout.strip()
+            if got != source["url"]:
+                raise CheckError(f"{source['url']}: the cached clone {clone} fetches from {got or '(no origin)'}, "
+                                 "not from this url")
+        else:
             clone.mkdir(parents=True, exist_ok=True)
             for args in (["init", "-q", "--bare"], ["remote", "add", "origin", source["url"]],
                          ["config", "remote.origin.promisor", "true"],

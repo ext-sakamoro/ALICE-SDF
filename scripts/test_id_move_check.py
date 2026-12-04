@@ -42,7 +42,7 @@ class GitIsolation(unittest.TestCase):
     def test_a_fixture_repository_sees_no_hooks_path(self):
         d = Path(tempfile.mkdtemp(prefix="id-move-isolation-"))
         try:
-            subprocess.run(["git", "init", "-q", str(d)], check=True, capture_output=True)
+            subprocess.run(["git", "init", "-q", "-b", "main", str(d)], check=True, capture_output=True)
             r = subprocess.run(["git", "-C", str(d), "config", "--show-origin", "--get", "core.hooksPath"],
                                capture_output=True, text=True)
             self.assertNotEqual(r.returncode, 0, r.stdout)
@@ -81,7 +81,7 @@ class OwnCloneRunsNoHooks(unittest.TestCase):
         repo = self.d / ("own" if own else "users")
         repo.mkdir()
         with unittest.mock.patch.dict(os.environ, self.env):
-            imc._git_timed(repo, "init", "-q", "--bare", own=own)
+            imc._git_timed(repo, "init", "-q", "-b", "main", "--bare", own=own)
             imc._git_timed(repo, "remote", "add", "origin", str(self.origin), own=own)
             imc._git_timed(repo, "fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main", own=own)
         ran = self.mark.exists()
@@ -349,7 +349,7 @@ class EndToEnd(unittest.TestCase):
         (d / "CHANGELOG.md").write_text("# Changelog\n")
         env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t",
                    GIT_COMMITTER_EMAIL="t@t")
-        for args in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "release"], ["tag", "v0.3.0"]):
+        for args in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-qm", "release"], ["tag", "v0.3.0"]):
             subprocess.run(["git", "-C", str(d), *args], check=True, env=env, capture_output=True)
         return d
 
@@ -939,7 +939,7 @@ class ReExportedPreviousList(unittest.TestCase):
         (self.up / "src").mkdir(parents=True)
         (self.up / "Cargo.toml").write_text('[package]\nname = "alice-upstream"\nversion = "0.11.0"\nedition = "2021"\n\n[workspace]\n')
         self.upstream_list("[0x11; 32]")
-        self.git(self.up, "init", "-q")
+        self.git(self.up, "init", "-q", "-b", "main")
         self.git(self.up, "config", "maintenance.auto", "false")
         self.git(self.up, "add", "-A")
         self.git(self.up, "commit", "-qm", "one")
@@ -957,7 +957,7 @@ class ReExportedPreviousList(unittest.TestCase):
         (self.d / "src" / "lib.rs").write_text("pub use alice_upstream::{PREVIOUS_SEMANTICS_IDS, SEMANTICS_ID};\n")
         self.previous_test("[0x11; 32]")
         self.pin(self.git(self.up, "rev-parse", "HEAD"))
-        self.git(self.d, "init", "-q")
+        self.git(self.d, "init", "-q", "-b", "main")
         self.git(self.d, "add", "-A")
         self.git(self.d, "commit", "-qm", "probe")
         self.cfg = imc.Config("probe-crate", "Cargo.toml", (), True, ("v{version}",),
@@ -1023,7 +1023,7 @@ class ReExportedPreviousList(unittest.TestCase):
         (other / "src").mkdir(parents=True)
         (other / "Cargo.toml").write_text('[package]\nname = "alice-other"\nversion = "0.1.0"\nedition = "2021"\n\n[workspace]\n')
         (other / "src" / "lib.rs").write_text("pub const PREVIOUS_SEMANTICS_IDS: &[[u8; 32]] = &[[0x11; 32]];\n")
-        self.git(other, "init", "-q")
+        self.git(other, "init", "-q", "-b", "main")
         self.git(other, "add", "-A")
         self.git(other, "commit", "-qm", "other")
         (self.d / ".github" / "alice-siblings").write_text(f"ALICE-Other {self.git(other, 'rev-parse', 'HEAD')}\n")
@@ -1066,7 +1066,7 @@ class SiblingPointsBack(unittest.TestCase):
             '[package]\nname = "alice-back"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\n'
             'probe-crate = { path = "../ALICE-Probe/probe" }\n\n[workspace]\n')
         (self.back / "src" / "lib.rs").write_text("pub use probe_crate::SEMANTICS_ID;\n")
-        self.git(self.back, "init", "-q")
+        self.git(self.back, "init", "-q", "-b", "main")
         self.git(self.back, "add", "-A")
         self.git(self.back, "commit", "-qm", "back")
         self.d = self.parent / "ALICE-Probe"
@@ -1089,7 +1089,7 @@ class SiblingPointsBack(unittest.TestCase):
             '[[id]]\npath = "probe_crate::SEMANTICS_ID"\nprevious = "probe_crate::PREVIOUS_SEMANTICS_IDS"\n'
             f'previous-tests = ["{self.REF}"]\n')
         (self.d / "CHANGELOG.md").write_text("# Changelog\n")
-        self.git(self.d, "init", "-q")
+        self.git(self.d, "init", "-q", "-b", "main")
         self.git(self.d, "add", "-A")
         self.git(self.d, "commit", "-qm", "release")
         self.git(self.d, "tag", "v0.3.0")
@@ -1452,7 +1452,7 @@ class BaseTreeAtItsPins(unittest.TestCase):
         self.up = self.parent / "ALICE-Up"
         (self.up / "src").mkdir(parents=True)
         (self.up / "src" / "lib.rs").write_text("pub fn f() {}\n")
-        self.git(self.up, "init", "-q")
+        self.git(self.up, "init", "-q", "-b", "main")
         self.git(self.up, "config", "maintenance.auto", "false")
         self.v1 = self.up_version("1.0.0")
         self.d = self.parent / "ALICE-Probe"
@@ -1465,7 +1465,7 @@ class BaseTreeAtItsPins(unittest.TestCase):
         (self.d / "src" / "lib.rs").write_text("pub const SEMANTICS_ID: [u8; 32] = [0x11; 32];\n")
         (self.d / "CHANGELOG.md").write_text("# Changelog\n")
         self.probe("0.3.0", "^1", self.v1)
-        self.git(self.d, "init", "-q")
+        self.git(self.d, "init", "-q", "-b", "main")
         self.git(self.d, "add", "-A")
         self.git(self.d, "commit", "-qm", "release")
         self.git(self.d, "tag", "v0.3.0")
@@ -1810,13 +1810,13 @@ class GitRevPreviousList(unittest.TestCase):
         self.parent = Path(tempfile.mkdtemp(prefix="id-move-gitrev-"))
         bare = self.parent / "remote" / "ALICE-Zz.git"
         bare.mkdir(parents=True)
-        self.git(bare, "init", "-q", "--bare")
+        self.git(bare, "init", "-q", "-b", "main", "--bare")
         self.up = self.parent / "ALICE-Zz"
         (self.up / "src").mkdir(parents=True)
         (self.up / "Cargo.toml").write_text(
             '[package]\nname = "alice-zz"\nversion = "0.11.0"\nedition = "2021"\n\n[workspace]\n')
         self.upstream_list("[0x11; 32]")
-        self.git(self.up, "init", "-q")
+        self.git(self.up, "init", "-q", "-b", "main")
         self.git(self.up, "config", "maintenance.auto", "false")
         self.git(self.up, "add", "-A")
         self.git(self.up, "commit", "-qm", "one")
@@ -1835,7 +1835,7 @@ class GitRevPreviousList(unittest.TestCase):
         (self.d / "tests").mkdir()
         (self.d / "src" / "lib.rs").write_text("pub use alice_zz::{PREVIOUS_SEMANTICS_IDS, SEMANTICS_ID};\n")
         self.consumer(self.rev)
-        self.git(self.d, "init", "-q")
+        self.git(self.d, "init", "-q", "-b", "main")
         self.git(self.d, "add", "-A")
         self.git(self.d, "commit", "-qm", "probe")
         self.cfg = imc.Config("probe-crate", "Cargo.toml", (), True, ("v{version}",),
@@ -1898,7 +1898,42 @@ class GitRevPreviousList(unittest.TestCase):
         self.git(self.d, "commit", "-qm", "remote only, weak test")
         passed, problems = self.verify()
         self.assertEqual(passed, [])
-        self.assertTrue(problems, "a test that passes without the old value is refused")
+        # refused for the weak test itself, not for anything on the way (a fetch failure would also give a problem)
+        self.assertTrue(any("still passes with" in p and "taken out of" in p for p in problems), problems)
+        self.assertFalse([p for p in problems if "fetching" in p and "failed" in p], problems)
+
+    def test_the_cache_keeps_one_clone_per_url_and_refuses_a_foreign_origin(self):
+        # the same repository name behind two urls (a fork, a move): each url gets its own cache clone, and a
+        # cache clone whose origin is another url is refused instead of fetching from that url
+        shutil.rmtree(self.up)
+        first = self.parent / "remote" / "ALICE-Zz.git"
+        second = self.parent / "fork" / "ALICE-Zz.git"
+        second.parent.mkdir()
+        self.git(self.parent, "clone", "-q", "--bare", str(first), str(second))
+        cache = self.parent / "cache"
+        a = imc.checked_rev_clone(self.d, {"url": first.as_uri(), "rev": self.rev, "package": "alice-zz"}, cache)
+        b = imc.checked_rev_clone(self.d, {"url": second.as_uri(), "rev": self.rev, "package": "alice-zz"}, cache)
+        self.assertNotEqual(a[1], b[1])
+        for clone, url in ((a[1], first.as_uri()), (b[1], second.as_uri())):
+            self.assertEqual(self.git(clone, "config", "--get", "remote.origin.url"), url)
+        self.git(a[1], "remote", "set-url", "origin", second.as_uri())
+        with self.assertRaises(imc.CheckError) as e:
+            imc.checked_rev_clone(self.d, {"url": first.as_uri(), "rev": self.rev, "package": "alice-zz"}, cache)
+        self.assertIn("not from this url", str(e.exception))
+
+    def test_the_remote_s_head_resolves(self):
+        # cargo's git CLI (CARGO_NET_GIT_FETCH_WITH_CLI, which a receipt sets for private git dependencies) fetches
+        # +HEAD: a bare whose HEAD names a branch it does not have fails there and not with libgit2 (2026-12-04)
+        bare = self.parent / "remote" / "ALICE-Zz.git"
+        self.assertEqual(self.git(bare, "rev-parse", "--verify", "HEAD"), self.rev)
+
+    def test_a_dependency_only_in_its_remote_is_fetched_through_cargos_git_cli(self):
+        with unittest.mock.patch.dict(os.environ, {"CARGO_NET_GIT_FETCH_WITH_CLI": "true"}):
+            self.test_a_dependency_only_in_its_remote_is_fetched_from_its_url()
+
+    def test_a_dependency_only_in_its_remote_through_cargos_git_cli_still_needs_a_test(self):
+        with unittest.mock.patch.dict(os.environ, {"CARGO_NET_GIT_FETCH_WITH_CLI": "true"}):
+            self.test_a_dependency_only_in_its_remote_still_needs_a_test_that_depends_on_the_old_value()
 
     def test_a_dependency_whose_url_cannot_be_fetched_fails_closed(self):
         # no clone anywhere and a url that does not answer (as a private repository without
