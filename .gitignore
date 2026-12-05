@@ -59,9 +59,17 @@ vrchat-package/*.userprefs
 # Rust
 # the root Cargo.lock is tracked: the golden tests pin the arithmetic identifier of
 # the resolved alice-det-math, so CI must build with the recorded versions
-# (nested crates such as fuzz/ and scripts/clippy-lib-canary/ keep theirs untracked)
+# the nested crates track theirs too: without a lock they resolve the alice-* git
+# dependencies at the tip of main and break on an upstream major
 Cargo.lock
 !/Cargo.lock
+!/bindings/bevy/alice-sdf-bevy/Cargo.lock
+!/bindings/openxr/Cargo.lock
+!/ci/gpu-slot-guard-consumer/Cargo.lock
+!/fuzz/Cargo.lock
+!/mobile/uniffi-wrapper/Cargo.lock
+!/scripts/clippy-lib-canary/Cargo.lock
+!/server/Cargo.lock
 
 # Wasm demo build artifacts
 examples/wasm-demo/target/
