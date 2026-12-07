@@ -196,6 +196,8 @@ $StallMinutes = 20
 $SnapshotMinutes = 2
 $ProcsLog = Join-Path $Logs "buildplugin.procs.log"
 $BuildStart = Get-Date
+# set by the progress probe when it sees an object file under the package dir
+$ProbeSawObject = $false
 $BuildProcs = "cl", "link", "mspdbsrv", "UbaHost", "UnrealBuildTool", "ShaderCompileWorker", "ispc", "dotnet", "MSBuild", "UnrealEditor-Cmd"
 
 # the stall watch, and the process-table helpers the functions below use (before their first call)
@@ -205,20 +207,7 @@ Import-Module (Join-Path $PSScriptRoot "ci-log-stall-watch.psm1") -Force
 # inside the tree of $Root (when given)
 function Get-BuildProcessLines([string] $Title, $Root = $null) {
     $all = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)
-    $inTree = @{}
-    if ($Root) {
-        $inTree[[int]$Root.Id] = $true
-        $grew = $true
-        while ($grew) {
-            $grew = $false
-            foreach ($q in $all) {
-                if ($inTree.ContainsKey([int]$q.ParentProcessId) -and -not $inTree.ContainsKey([int]$q.ProcessId)) {
-                    $inTree[[int]$q.ProcessId] = $true
-                    $grew = $true
-                }
-            }
-        }
-    }
+    $inTree = if ($Root) { Get-TreeProcessIds $all ([int]$Root.Id) } else { @{} }
     $rows = @(Get-Process -Name $BuildProcs -ErrorAction SilentlyContinue)
     "== processes: $Title ($($rows.Count)) at {0:HH:mm:ss}, {1:N0} s into BuildPlugin" -f (Get-Date), ((Get-Date) - $BuildStart).TotalSeconds
     foreach ($r in $rows) {
@@ -317,7 +306,15 @@ $Uat = Invoke-StallWatched -FilePath (Join-Path $EngineRoot "Engine\Build\BatchF
     -SnapshotSeconds ($SnapshotMinutes * 60) `
     -OnSnapshot { param($root) Write-BuildSnapshot $root } `
     -OnHang { param($root) Show-BuildProcesses "at the hang, before the kill" $root; Show-CompilerDetail } `
-    -ProgressProbe { param($root) Get-CompileProgressToken $Packaged @(Get-Process -Name "cl", "link" -ErrorAction SilentlyContinue) }
+    -ProgressProbe {
+        param($root)
+        # only the compilers of this BuildPlugin's tree: one of another job must not keep it alive
+        $tree = Get-TreeProcessIds @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue) ([int]$root.Id)
+        $mine = @(Get-Process -Name "cl", "link" -ErrorAction SilentlyContinue | Where-Object { $tree.ContainsKey([int]$_.Id) })
+        $t = Get-CompileProgressToken $Packaged $mine
+        if ($t -match '^objs=[1-9]') { $script:ProbeSawObject = $true }
+        $t
+    }
 Write-Host ("BuildPlugin progress: {0} probe sample(s), {1} move(s), {2} probe error(s)" -f $Uat.ProgressSamples, $Uat.ProgressMoves, $Uat.ProgressErrors)
 Write-Host ("BuildPlugin: {0} line(s) timed in buildplugin.log.times, {1} process snapshot(s) in buildplugin.procs.log" -f `
     @(Get-Content -LiteralPath $Uat.TimesPath -ErrorAction SilentlyContinue).Count, $Uat.Snapshots)
@@ -333,6 +330,9 @@ foreach ($q in $OwnPdb) {
 }
 $UatText = (Read-Shared $UatLog) + "`n" + (Read-Shared $Uat.StderrPath)
 $UatText -split "`r?`n" | Where-Object { $_ -match "error|warning C|Result:|BUILD |\[\d+/\d+\]|executor" } | ForEach-Object { $_ }
+if ($Uat.ExitCode -eq 0 -and -not $ProbeSawObject) {
+    Fail "the BuildPlugin progress probe never saw an object file under $Packaged (a probe that watches the wrong directory sees no compile)"
+}
 if ($Uat.ProgressSamples -eq 0) {
     Fail "the BuildPlugin progress probe read nothing (0 samples): the stall watch saw no compile progress at all"
 }
