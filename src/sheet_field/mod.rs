@@ -65,6 +65,7 @@ pub const BRICK: usize = 8;
 pub const NODES: usize = BRICK + 1;
 /// Nodes per brick.
 pub const BRICK_NODES: usize = NODES * NODES * NODES;
+pub const Q_MAX: f32 = 255.0;
 pub(crate) const HALF_DIAG: f32 = 0.866_025_4;
 const SQRT3: f32 = 1.732_050_8;
 /// The smallest step of the march (mm): a fold of one sheet thinner than this along the ray can be skipped.
@@ -90,7 +91,12 @@ pub fn decided_steps(tmax: f32) -> u32 {
     n as u32
 }
 /// A bisected sign change with `|s|` above this is a sign jump of `s`, not a crossing of the sheet.
-pub(crate) const JUMP_S: f32 = 0.02;
+pub const JUMP_S: f32 = 0.02;
+
+/// How far a hit may lie from the fixed-step reference's ([`RootMode::FixedFloor`]) and still be the same crossing by
+/// `t` alone: the reference's sub-step (`MIN_STEP / 20`) plus its bisection (`MIN_STEP / 2^30`). Past it, see
+/// [`SheetField::hit_agrees_with_reference`].
+pub const REFERENCE_T_TOL: f32 = MIN_STEP / 20.0 + MIN_STEP / 1_073_741_824.0;
 
 /// The floor of a masked cell's lower bound (the field's length unit, mm). It is a valid lower bound only where a
 /// masked cell's true distance is at least it: masking needs `min |s_c| > HALF_DIAG h + q0`, so the true distance is
@@ -835,6 +841,28 @@ impl SheetField {
         let mut rec = Vec::new();
         let m = self.march_with(origin, dir, tmax, decided_steps(tmax), true, Some(&mut rec));
         (m, rec)
+    }
+
+    /// Whether a hit at `t` of sheet `k` along `origin + dir t` is the same crossing as the reference's hit at
+    /// `t_ref` ([`RootMode::FixedFloor`]): `|t - t_ref| <= REFERENCE_T_TOL`, or else the sheet's stored `|s|` stays
+    /// within [`JUMP_S`] all along between the two, sampled every `REFERENCE_T_TOL / 10` (both are crossings by the
+    /// march's own acceptance rule, within the field's quantisation: bricks are quantised apart, so `s` can jump at a
+    /// face, and the two can then differ by the jump over the slope of `s` along the ray, which grows without bound
+    /// as the ray grazes). A hit on another surface (through the near one) leaves `|s|` far above `JUMP_S` between.
+    #[must_use]
+    pub fn hit_agrees_with_reference(&self, k: usize, origin: Vec3, dir: Vec3, t: f32, t_ref: f32) -> bool {
+        if (t - t_ref).abs() <= REFERENCE_T_TOL {
+            return true;
+        }
+        let Some(sh) = self.sheets.get(k) else {
+            return false;
+        };
+        let (a, b) = (t.min(t_ref), t.max(t_ref));
+        let n = ((b - a) / (REFERENCE_T_TOL / 10.0)).ceil() as usize;
+        (0..=n).all(|i| {
+            let p = origin + dir * (a + (b - a) * i as f32 / n as f32);
+            sh.sample(p, self.rule).s.abs() <= JUMP_S
+        })
     }
 
     /// [`Self::march`] with the budget from [`decided_steps`]: the result is a hit or a miss, never undecided.
