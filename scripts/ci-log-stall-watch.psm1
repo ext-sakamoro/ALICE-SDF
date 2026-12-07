@@ -32,7 +32,11 @@
 # of a green build, while its compilers keep starting and writing object files) is not stopped.
 # The result's ProgressSamples counts the readable samples: a caller that passes a probe fails the
 # step when it is 0 (a probe that never read anything watched nothing). Get-CompileProgressToken
-# builds such a token from object files and compiler processes.
+# builds such a token from object files and compiler processes, and gives $null (no sample) while it
+# sees neither, so a probe pointed at the wrong directory with no compiler counts nothing.
+# Get-TreeProcessIds gives the ids of a process and its descendants from a process table, so the
+# caller can give the token only the compilers of its own command (a compiler of another job on
+# the same machine must not keep a stuck command alive).
 #
 # Get-ProcessDetailLines gives the lines an OnHang / OnSnapshot handler prints for the compilers
 # (command line and response file from a Win32_Process row, thread states), tolerating a process
@@ -287,7 +291,9 @@ function Get-ProcessDetailLines([string] $Title, $Procs, $Rows) {
 # and the total size), the ids of the compiler processes in $Processes (objects with Id and CPU,
 # such as Get-Process cl, link) and their summed CPU seconds in whole steps of $CpuStepSeconds. Any
 # new or rewritten object, any compiler that starts or ends, or a CPU gain of a whole step changes
-# it; a compiler that waits without CPU leaves it as it is.
+# it; a compiler that waits without CPU leaves it as it is. The CPU is summed over the compilers
+# present now, so one that ends lowers the sum: its id leaving the list moves the token anyway.
+# $null when there is no object file and no compiler (nothing seen, not a sample).
 function Get-CompileProgressToken([string] $ObjRoot, $Processes, [double] $CpuStepSeconds = 1.0) {
     $objs = @(Get-ChildItem -LiteralPath $ObjRoot -Recurse -Filter *.obj -File -ErrorAction SilentlyContinue)
     $newest = 0L
@@ -297,6 +303,7 @@ function Get-CompileProgressToken([string] $ObjRoot, $Processes, [double] $CpuSt
         if ($o.LastWriteTimeUtc.Ticks -gt $newest) { $newest = $o.LastWriteTimeUtc.Ticks }
     }
     $procs = @($Processes | Where-Object { $null -ne $_ })
+    if ($objs.Count -eq 0 -and $procs.Count -eq 0) { return $null }
     $ids = @($procs | ForEach-Object { [int] $_.Id } | Sort-Object) -join ","
     $cpu = 0.0
     foreach ($p in $procs) { if ($null -ne $p.CPU) { $cpu += [double] $p.CPU } }
@@ -304,4 +311,24 @@ function Get-CompileProgressToken([string] $ObjRoot, $Processes, [double] $CpuSt
     return "objs=$($objs.Count):${newest}:$bytes|compilers=$ids|cpu-steps=$steps"
 }
 
-Export-ModuleMember -Function Invoke-StallWatched, Read-Shared, Get-ProcessRowField, Get-ProcessDetailLines, Get-CompileProgressToken
+# The ids of process $RootId and of every descendant in $Rows (Win32_Process rows, or any objects
+# with ProcessId and ParentProcessId), as a hashtable of id -> $true. A row whose parent is itself
+# or a cycle does not loop; a process outside the tree is not included.
+function Get-TreeProcessIds($Rows, [int] $RootId) {
+    $inTree = @{ $RootId = $true }
+    $rows = @($Rows | Where-Object { $null -ne $_ })
+    $grew = $true
+    while ($grew) {
+        $grew = $false
+        foreach ($q in $rows) {
+            $id = [int] $q.ProcessId
+            if ($inTree.ContainsKey([int] $q.ParentProcessId) -and -not $inTree.ContainsKey($id)) {
+                $inTree[$id] = $true
+                $grew = $true
+            }
+        }
+    }
+    return $inTree
+}
+
+Export-ModuleMember -Function Invoke-StallWatched, Read-Shared, Get-ProcessRowField, Get-ProcessDetailLines, Get-CompileProgressToken, Get-TreeProcessIds
