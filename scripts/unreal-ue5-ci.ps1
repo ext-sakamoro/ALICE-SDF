@@ -174,9 +174,15 @@ $UatLog = Join-Path $Logs "buildplugin.log"
 #  - the build processes already running before the build, the process tree at a hang and any
 #    process still holding the output after BuildPlugin exits are printed: the evidence for the
 #    cause.
-#  - a build that goes silent for $StallMinutes min is stopped and fails with a HANG line and the
-#    last line it printed, well before timeout-minutes (no single silent stretch of a good build
-#    is near 20 minutes; the whole 21-action compile is ~13).
+#  - a build that makes no progress for $StallMinutes min is stopped and fails with a HANG line and
+#    the last line it printed, well before timeout-minutes (the job's timeout stays the outer
+#    bound). Progress is a new output line, or a change of the compile token: a new or rewritten
+#    object file under the package dir, a compiler (cl / link) that starts or ends, or a whole
+#    second of compiler CPU. Output alone is not enough: UE 5.8's executor prints every action
+#    line only when the build ends (a green 5.8 build: 1,164 s without a line after the
+#    [Adaptive Build] line, then [1/20]..[20/20] at once), and a cl waiting on the 2.4 GB shared
+#    PCH can take 6-15 min with a few seconds of CPU. The step fails when the probe read nothing
+#    (0 samples): a watch that saw nothing proves nothing.
 #  - what the tree does before a hang is kept for the next one (the logs dir is retained on the
 #    runner by ci-log-retain.ps1): every BuildPlugin line with its seconds since the start
 #    (buildplugin.log.times), and a snapshot of the build processes with their CPU seconds every
@@ -310,7 +316,9 @@ $Uat = Invoke-StallWatched -FilePath (Join-Path $EngineRoot "Engine\Build\BatchF
     -LogPath $UatLog -StallSeconds ($StallMinutes * 60) -PollSeconds 15 `
     -SnapshotSeconds ($SnapshotMinutes * 60) `
     -OnSnapshot { param($root) Write-BuildSnapshot $root } `
-    -OnHang { param($root) Show-BuildProcesses "at the hang, before the kill" $root; Show-CompilerDetail }
+    -OnHang { param($root) Show-BuildProcesses "at the hang, before the kill" $root; Show-CompilerDetail } `
+    -ProgressProbe { param($root) Get-CompileProgressToken $Packaged @(Get-Process -Name "cl", "link" -ErrorAction SilentlyContinue) }
+Write-Host ("BuildPlugin progress: {0} probe sample(s), {1} move(s), {2} probe error(s)" -f $Uat.ProgressSamples, $Uat.ProgressMoves, $Uat.ProgressErrors)
 Write-Host ("BuildPlugin: {0} line(s) timed in buildplugin.log.times, {1} process snapshot(s) in buildplugin.procs.log" -f `
     @(Get-Content -LiteralPath $Uat.TimesPath -ErrorAction SilentlyContinue).Count, $Uat.Snapshots)
 if (-not $Uat.Drained) {
@@ -325,8 +333,11 @@ foreach ($q in $OwnPdb) {
 }
 $UatText = (Read-Shared $UatLog) + "`n" + (Read-Shared $Uat.StderrPath)
 $UatText -split "`r?`n" | Where-Object { $_ -match "error|warning C|Result:|BUILD |\[\d+/\d+\]|executor" } | ForEach-Object { $_ }
+if ($Uat.ProgressSamples -eq 0) {
+    Fail "the BuildPlugin progress probe read nothing (0 samples): the stall watch saw no compile progress at all"
+}
 if ($Uat.Hung) {
-    Fail "HANG: BuildPlugin printed nothing for $StallMinutes min and was stopped; last line: $($Uat.LastLine)"
+    Fail "HANG: BuildPlugin made no progress for $StallMinutes min (no output line, no new object file, no compiler started or ended, no compiler CPU) and was stopped; last line: $($Uat.LastLine)"
 }
 if ($Uat.ExitCode -ne 0) { Fail "BuildPlugin failed with exit code $($Uat.ExitCode) (see $UatLog)" }
 # UBT writes its environment config under the writable engine directory, which for an installed

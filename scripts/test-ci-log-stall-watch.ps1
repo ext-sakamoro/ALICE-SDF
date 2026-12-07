@@ -8,7 +8,11 @@
 # the logs stay readable. Every line is in the times file with its stream and a non-decreasing
 # elapsed time that shows a silent stretch; OnSnapshot runs at its interval while the command
 # runs and not at all when no interval is given. The lines a hang prints for each process report
-# one with no process-table row or one that has exited, without losing the others. Fails when nothing was compared.
+# one with no process-table row or one that has exited, without losing the others. A silent command
+# whose progress probe keeps moving runs to its own exit code; one whose probe stays put, or reads
+# nothing, is stopped as a hang (ProgressSamples counts the readable samples, 0 when the probe never
+# read anything). The compile token moves on a new object file, a new compiler or a whole CPU step,
+# and not on a CPU gain under the step. Fails when nothing was compared.
 #
 #   pwsh -NoProfile -File scripts/test-ci-log-stall-watch.ps1
 
@@ -31,11 +35,11 @@ New-Item -ItemType Directory -Path $dir | Out-Null
 # OS (quotes and ';' inside a -Command argument are re-split differently on Windows and Unix)
 function Encode([string] $script) { [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script)) }
 
-function Run([string] $name, [string] $script, [int] $stall, [scriptblock] $onHang = $null, [int] $snapEvery = 0, [scriptblock] $onSnap = $null) {
+function Run([string] $name, [string] $script, [int] $stall, [scriptblock] $onHang = $null, [int] $snapEvery = 0, [scriptblock] $onSnap = $null, [scriptblock] $probe = $null) {
     $log = Join-Path $dir "$name.log"
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $r = Invoke-StallWatched -FilePath $pwshExe -ArgumentList @('-NoProfile', '-NonInteractive', '-EncodedCommand', (Encode $script)) `
-        -LogPath $log -StallSeconds $stall -PollSeconds 1 -OnHang $onHang -SnapshotSeconds $snapEvery -OnSnapshot $onSnap
+        -LogPath $log -StallSeconds $stall -PollSeconds 1 -OnHang $onHang -SnapshotSeconds $snapEvery -OnSnapshot $onSnap -ProgressProbe $probe
     $sw.Stop()
     $text = Read-Shared $log
     if ($null -eq $text) { $text = '' }
@@ -174,6 +178,56 @@ try {
     finally {
         foreach ($p in $alive, $norow) { if (-not $p.HasExited) { $p.Kill() } }
     }
+
+    # 10. silent for ~6 s with a 2 s stall window, but the probe moves at every poll (a build whose
+    #     executor prints nothing until the end while its compilers keep working): not a hang, its
+    #     own exit code, the samples counted
+    $script:tick10 = 0
+    $j = Run 'silent-progress' "'start'; Start-Sleep -Seconds 6; 'end'; exit 4" 2 $null 0 $null { $script:tick10++; "t$script:tick10" }
+    Check (-not $j.R.Hung) "silent with progress: stopped as a hang"
+    Check ($j.R.ExitCode -eq 4) "silent with progress: exit code $($j.R.ExitCode), want 4"
+    Check ($j.Text -match 'end') "silent with progress: the command did not reach its end"
+    Check ($j.R.ProgressSamples -ge 3) "silent with progress: $($j.R.ProgressSamples) samples, want >= 3"
+    Check ($j.R.ProgressMoves -ge 2) "silent with progress: $($j.R.ProgressMoves) moves, want >= 2"
+
+    # 11. the same silence, the probe readable but never moving (a compiler that waits forever):
+    #     a hang, with every sample counted and none moving
+    $k = Run 'silent-still' "'start'; Start-Sleep -Seconds 60; 'never printed'" 2 $null 0 $null { 'same' }
+    Check ($k.R.Hung) "silent and still: not stopped"
+    Check ($k.R.ProgressSamples -ge 1 -and $k.R.ProgressMoves -eq 0) "silent and still: samples $($k.R.ProgressSamples) moves $($k.R.ProgressMoves)"
+    Check ($k.Seconds -lt 30) "silent and still: took $([int]$k.Seconds) s"
+
+    # 12. a probe that reads nothing ($null, or a throw) is no progress and counts no sample: the
+    #     caller fails on ProgressSamples 0
+    $l = Run 'probe-blind' "'start'; Start-Sleep -Seconds 60" 2 $null 0 $null { $null }
+    Check ($l.R.Hung) "blind probe: not stopped"
+    Check ($l.R.ProgressSamples -eq 0) "blind probe: $($l.R.ProgressSamples) samples, want 0"
+    $m = Run 'probe-throws' "'start'; Start-Sleep -Seconds 60" 2 $null 0 $null { throw 'cannot read' }
+    Check ($m.R.Hung -and $m.R.ProgressSamples -eq 0 -and $m.R.ProgressErrors -ge 1) "throwing probe: hung $($m.R.Hung) samples $($m.R.ProgressSamples) errors $($m.R.ProgressErrors)"
+    # without a probe, nothing is sampled (the result says so; a caller without a probe does not check)
+    Check ($a.R.ProgressSamples -eq 0) "no probe: $($a.R.ProgressSamples) samples"
+
+    # 13. the compile token: unchanged for the same files and compilers, moved by a new object file,
+    #     a rewritten one, a compiler that starts, or a CPU gain of a whole step; not by a gain under it
+    $objDir = Join-Path $dir "objs"
+    New-Item -ItemType Directory -Path (Join-Path $objDir "sub") | Out-Null
+    Set-Content -LiteralPath (Join-Path $objDir "sub\a.obj") "aa"
+    Set-Content -LiteralPath (Join-Path $objDir "note.txt") "not an object"
+    $p1 = @([pscustomobject]@{ Id = 11; CPU = 3.2 })
+    $t0 = Get-CompileProgressToken $objDir $p1
+    Check ($t0 -eq (Get-CompileProgressToken $objDir $p1)) "token: the same inputs give '$t0' and another"
+    Check ($t0 -match '^objs=1:') "token: counts '$t0', want 1 object (the .txt is not one)"
+    Check ($t0 -ne (Get-CompileProgressToken $objDir @([pscustomobject]@{ Id = 11; CPU = 3.9 }) 0.5)) "token: a 0.7 s gain with a 0.5 s step did not move it"
+    Check ($t0 -eq (Get-CompileProgressToken $objDir @([pscustomobject]@{ Id = 11; CPU = 3.9 }))) "token: a 0.7 s gain under a 1 s step moved it"
+    Check ($t0 -ne (Get-CompileProgressToken $objDir @([pscustomobject]@{ Id = 11; CPU = 4.2 }))) "token: a whole 1 s step did not move it"
+    Check ($t0 -ne (Get-CompileProgressToken $objDir @($p1[0], [pscustomobject]@{ Id = 12; CPU = 0.0 }))) "token: a new compiler did not move it"
+    Check ($t0 -ne (Get-CompileProgressToken $objDir @())) "token: a compiler that ended did not move it"
+    Set-Content -LiteralPath (Join-Path $objDir "b.obj") "b"
+    $t1 = Get-CompileProgressToken $objDir $p1
+    Check ($t1 -ne $t0 -and $t1 -match '^objs=2:') "token: a new object file gives '$t1'"
+    (Get-Item -LiteralPath (Join-Path $objDir "b.obj")).LastWriteTimeUtc = [DateTime]::UtcNow.AddMinutes(5)
+    Check ((Get-CompileProgressToken $objDir $p1) -ne $t1) "token: a rewritten object file did not move it"
+    Check ((Get-CompileProgressToken (Join-Path $dir "no-such-dir") @()) -match '^objs=0:0:0\|compilers=\|cpu-steps=0$') "token: a missing dir and no compilers give '$(Get-CompileProgressToken (Join-Path $dir 'no-such-dir') @())'"
 }
 finally {
     Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue
