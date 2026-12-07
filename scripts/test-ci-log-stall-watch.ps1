@@ -12,7 +12,9 @@
 # whose progress probe keeps moving runs to its own exit code; one whose probe stays put, or reads
 # nothing, is stopped as a hang (ProgressSamples counts the readable samples, 0 when the probe never
 # read anything). The compile token moves on a new object file, a new compiler or a whole CPU step,
-# and not on a CPU gain under the step. Fails when nothing was compared.
+# and not on a CPU gain under the step, and is $null (no sample) when it sees no object file and no
+# compiler. The tree of a process holds its descendants only, and a compiler outside the command's
+# tree does not keep a still command alive. Fails when nothing was compared.
 #
 #   pwsh -NoProfile -File scripts/test-ci-log-stall-watch.ps1
 
@@ -227,7 +229,51 @@ try {
     Check ($t1 -ne $t0 -and $t1 -match '^objs=2:') "token: a new object file gives '$t1'"
     (Get-Item -LiteralPath (Join-Path $objDir "b.obj")).LastWriteTimeUtc = [DateTime]::UtcNow.AddMinutes(5)
     Check ((Get-CompileProgressToken $objDir $p1) -ne $t1) "token: a rewritten object file did not move it"
-    Check ((Get-CompileProgressToken (Join-Path $dir "no-such-dir") @()) -match '^objs=0:0:0\|compilers=\|cpu-steps=0$') "token: a missing dir and no compilers give '$(Get-CompileProgressToken (Join-Path $dir 'no-such-dir') @())'"
+    # nothing seen (a wrong directory and no compiler) is no sample: $null, so ProgressSamples stays 0
+    Check ($null -eq (Get-CompileProgressToken (Join-Path $dir "no-such-dir") @())) "token: a missing dir and no compilers give '$(Get-CompileProgressToken (Join-Path $dir 'no-such-dir') @())', want `$null"
+    Check ((Get-CompileProgressToken (Join-Path $dir "no-such-dir") $p1) -match '^objs=0:0:0\|compilers=11\|') "token: a missing dir with a compiler is not a sample"
+
+    # 14. the tree of a process: itself and its descendants, not a process outside it, and a row that
+    #     is its own parent or a cycle does not loop
+    $rows14 = @(
+        [pscustomobject]@{ ProcessId = 10; ParentProcessId = 1 },
+        [pscustomobject]@{ ProcessId = 11; ParentProcessId = 10 },
+        [pscustomobject]@{ ProcessId = 12; ParentProcessId = 11 },
+        [pscustomobject]@{ ProcessId = 20; ParentProcessId = 99 },
+        [pscustomobject]@{ ProcessId = 30; ParentProcessId = 30 },
+        [pscustomobject]@{ ProcessId = 40; ParentProcessId = 41 },
+        [pscustomobject]@{ ProcessId = 41; ParentProcessId = 40 }
+    )
+    $tree = Get-TreeProcessIds $rows14 10
+    Check (($tree.Keys | Sort-Object) -join ',' -eq '10,11,12') "tree: '$(($tree.Keys | Sort-Object) -join ',')', want 10,11,12"
+    Check ((Get-TreeProcessIds @() 7).Keys -join ',' -eq '7') "tree: an empty table gives '$((Get-TreeProcessIds @() 7).Keys -join ',')', want the root"
+    Check (((Get-TreeProcessIds $rows14 40).Keys | Sort-Object) -join ',' -eq '40,41') "tree: a cycle gives '$(((Get-TreeProcessIds $rows14 40).Keys | Sort-Object) -join ',')'"
+
+    # 15. a compiler outside the command's tree that keeps gaining CPU does not keep a still command
+    #     alive when the probe gives the token only the tree's compilers; the same compiler inside the
+    #     tree does (else the first half compares nothing)
+    $script:cpu15 = 0.0
+    $fakeRows = @([pscustomobject]@{ ProcessId = 500; ParentProcessId = 77 })
+    $outside = {
+        param($p)
+        $script:cpu15 += 2.0
+        $tree = Get-TreeProcessIds $fakeRows ([int]$p.Id)
+        $all = @([pscustomobject]@{ Id = 500; CPU = $script:cpu15 })
+        Get-CompileProgressToken $objDir @($all | Where-Object { $tree.ContainsKey([int]$_.Id) })
+    }
+    $n = Run 'outside-compiler' "'start'; Start-Sleep -Seconds 60" 2 $null 0 $null $outside
+    Check ($n.R.Hung) "outside compiler: a moving compiler outside the tree kept a still command alive"
+    Check ($n.R.ProgressMoves -eq 0) "outside compiler: $($n.R.ProgressMoves) moves, want 0"
+    $script:cpu15 = 0.0
+    $inside = {
+        param($p)
+        $script:cpu15 += 2.0
+        $tree = Get-TreeProcessIds @([pscustomobject]@{ ProcessId = 500; ParentProcessId = [int]$p.Id }) ([int]$p.Id)
+        $all = @([pscustomobject]@{ Id = 500; CPU = $script:cpu15 })
+        Get-CompileProgressToken $objDir @($all | Where-Object { $tree.ContainsKey([int]$_.Id) })
+    }
+    $o = Run 'inside-compiler' "'start'; Start-Sleep -Seconds 6; exit 5" 2 $null 0 $null $inside
+    Check (-not $o.R.Hung -and $o.R.ExitCode -eq 5) "inside compiler (control): hung $($o.R.Hung) exit $($o.R.ExitCode), want a run to exit 5"
 }
 finally {
     Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue
