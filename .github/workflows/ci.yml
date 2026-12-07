@@ -682,9 +682,10 @@ jobs:
       - name: Self-hosted log sanitizer + retention (tests)
         shell: pwsh
         run: pwsh -NoProfile -File scripts/test-ci-log-retain.ps1
-      # the ue5 job's BuildPlugin runs under this watch: a command gone silent is killed with its
-      # whole process tree and reported as a hang with its last line, steady output (stdout or
-      # stderr) runs to its own exit code
+      # the ue5 job's BuildPlugin runs under this watch: a command that makes no progress (no line,
+      # and a progress probe that does not move) is killed with its whole process tree and reported
+      # as a hang with its last line; steady output (stdout or stderr), or a silent command whose
+      # probe moves, runs to its own exit code; a probe that reads nothing counts 0 samples
       - name: Self-hosted build stall watch (tests)
         shell: pwsh
         run: pwsh -NoProfile -File scripts/test-ci-log-stall-watch.ps1
