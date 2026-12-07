@@ -1,4 +1,4 @@
-# Runs a command with its output in log files and stops it when the output stops.
+# Runs a command with its output in log files and stops it when it stops making progress.
 # Author: Moroya Sakamoto
 #
 # A build that hangs without output otherwise holds the self-hosted runner until the job's
@@ -24,6 +24,15 @@
 # so a silent stretch can be read afterwards (the two logs keep the command's own text).
 # -OnSnapshot (with -SnapshotSeconds > 0) runs every SnapshotSeconds while the command runs, with
 # the process object, so the caller can record what the tree is doing before any hang.
+#
+# -ProgressProbe (optional) is read at every poll with the process object and returns a token (any
+# value; $null or a throw is an unreadable sample). A token that differs from the previous readable
+# one is progress, like a new line: a command that is silent but whose probe moves (UE 5.8's build
+# executor prints every action line only when the whole build ends, 19-20 min after the last line
+# of a green build, while its compilers keep starting and writing object files) is not stopped.
+# The result's ProgressSamples counts the readable samples: a caller that passes a probe fails the
+# step when it is 0 (a probe that never read anything watched nothing). Get-CompileProgressToken
+# builds such a token from object files and compiler processes.
 #
 # Get-ProcessDetailLines gives the lines an OnHang / OnSnapshot handler prints for the compilers
 # (command line and response file from a Win32_Process row, thread states), tolerating a process
@@ -143,7 +152,9 @@ function Invoke-StallWatched {
         [scriptblock] $OnHang = $null,
         # 0: no snapshots; otherwise OnSnapshot runs every SnapshotSeconds (checked at each poll)
         [ValidateRange(0, 86400)] [int] $SnapshotSeconds = 0,
-        [scriptblock] $OnSnapshot = $null
+        [scriptblock] $OnSnapshot = $null,
+        # read at every poll; a changed token is progress (see the header)
+        [scriptblock] $ProgressProbe = $null
     )
     $errPath = "$LogPath.stderr"
     $timesPath = "$LogPath.times"
@@ -156,10 +167,27 @@ function Invoke-StallWatched {
         $stalled = 0
         $snapshots = 0
         $lastSnap = [DateTime]::UtcNow
+        $samples = 0
+        $probeMoves = 0
+        $probeErrors = 0
+        $token = $null
         while (-not $proc.WaitForExit($PollSeconds * 1000)) {
             if ($OnSnapshot -and $SnapshotSeconds -gt 0 -and ([DateTime]::UtcNow - $lastSnap).TotalSeconds -ge $SnapshotSeconds) {
                 $lastSnap = [DateTime]::UtcNow
                 try { & $OnSnapshot $proc | Out-Host; $snapshots++ } catch { Write-Host "stall watch: OnSnapshot failed: $($_.Exception.Message)" }
+            }
+            if ($ProgressProbe) {
+                $t = $null
+                try { $t = & $ProgressProbe $proc } catch { $probeErrors++; $t = $null }
+                if ($null -ne $t) {
+                    $samples++
+                    $ts = [string] $t
+                    if ($null -ne $token -and $ts -ne $token) {
+                        $probeMoves++
+                        $lastGrowth = [DateTime]::UtcNow
+                    }
+                    $token = $ts
+                }
             }
             $now = $runner.Lines
             if ($now -ne $seen) {
@@ -202,6 +230,10 @@ function Invoke-StallWatched {
         # false when a process outside the command still held its output after it exited
         Drained        = $drained
         DroppedLines   = $runner.Dropped
+        # readable probe samples, how many of them moved the token, and the probe's throws
+        ProgressSamples = $samples
+        ProgressMoves  = $probeMoves
+        ProgressErrors = $probeErrors
     }
 }
 
@@ -251,4 +283,25 @@ function Get-ProcessDetailLines([string] $Title, $Procs, $Rows) {
     return $lines
 }
 
-Export-ModuleMember -Function Invoke-StallWatched, Read-Shared, Get-ProcessRowField, Get-ProcessDetailLines
+# A progress token for a compile: the object files under $ObjRoot (count, the newest write time
+# and the total size), the ids of the compiler processes in $Processes (objects with Id and CPU,
+# such as Get-Process cl, link) and their summed CPU seconds in whole steps of $CpuStepSeconds. Any
+# new or rewritten object, any compiler that starts or ends, or a CPU gain of a whole step changes
+# it; a compiler that waits without CPU leaves it as it is.
+function Get-CompileProgressToken([string] $ObjRoot, $Processes, [double] $CpuStepSeconds = 1.0) {
+    $objs = @(Get-ChildItem -LiteralPath $ObjRoot -Recurse -Filter *.obj -File -ErrorAction SilentlyContinue)
+    $newest = 0L
+    $bytes = 0L
+    foreach ($o in $objs) {
+        $bytes += $o.Length
+        if ($o.LastWriteTimeUtc.Ticks -gt $newest) { $newest = $o.LastWriteTimeUtc.Ticks }
+    }
+    $procs = @($Processes | Where-Object { $null -ne $_ })
+    $ids = @($procs | ForEach-Object { [int] $_.Id } | Sort-Object) -join ","
+    $cpu = 0.0
+    foreach ($p in $procs) { if ($null -ne $p.CPU) { $cpu += [double] $p.CPU } }
+    $steps = [math]::Floor($cpu / $CpuStepSeconds)
+    return "objs=$($objs.Count):${newest}:$bytes|compilers=$ids|cpu-steps=$steps"
+}
+
+Export-ModuleMember -Function Invoke-StallWatched, Read-Shared, Get-ProcessRowField, Get-ProcessDetailLines, Get-CompileProgressToken
