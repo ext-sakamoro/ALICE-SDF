@@ -297,6 +297,7 @@ For releases prior to v1.5.0 (v0.1.0 – v1.3.0), see [CHANGELOG-history.md](CHA
 - npm package (`@alice-sdf/wasm`) の `npm/README.md` が `examples/wasm-demo` に無い API (`SdfEvaluator.sphere` / `to_mesh` / `to_wgsl` 等) を説明していた wasm-pack が build する `examples/wasm-demo` の `#[wasm_bindgen]` export (`SdfEvaluator` / `SdfType` / `Raymarcher` / `SoABuffer` / `generate_instanced_wgsl` / `benchmark_eval`) に書き直した 同 crate の `SoABuffer` の doc の例が存在しない `x_buffer()` を呼んでいたので `x_ptr()` と wasm の memory の view にした CI (wiring-guard、全 OS) と `scripts/preflight.sh`: `scripts/npm_readme_symbols.py` が README の JavaScript の例・API の節と crate の doc の JavaScript の例が使う名前 (import / `new X(` / `X.fn(` / method / enum の variant / 関数) を `#[wasm_bindgen]` の export と突合する (比較 0 件で fail、試験 `scripts/test_npm_readme_symbols.py` は 1 か所ずつ存在しない名前を植えて red を確かめる)
 
 ### Security
+- serde_json を 1.0.154 から 1.0.157 へ (RUSTSEC-2026-0649 / RUSTSEC-2026-0650、Cargo.lock 8 個すべて、他の依存は動かしていない)
 - RUSTSEC-2025-0141 (bincode、保守されていない) の ignore を `deny.toml` / `security-audit.yml` / preflight の `cargo audit` から外した (bincode が依存の graph から消えた)
 
 ## [7.0.0] - 2026-10-17
