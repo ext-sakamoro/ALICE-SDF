@@ -458,6 +458,7 @@ impl<'a> Emitter<'a> {
 
     /// Point transform of a frame-pushing opcode (`eval_core` prefix arms).
     fn prefix(&mut self, op: OpCode, k: &[f32; 7], p: &P, lane: &mut Option<String>) -> P {
+        let dm = self.dm;
         let (x, y, z) = (&p.x, &p.y, &p.z);
         match op {
             OpCode::Translate => self.point(
@@ -524,7 +525,7 @@ impl<'a> Emitter<'a> {
                     let limit = (count * 0.5).floor();
                     let inv = 1.0 / sp;
                     format!(
-                        "{v} - ({v} * {} + 0.5_f32).floor().max({}).min({}) * {}",
+                        "{v} - {dm}::min({dm}::max(({v} * {} + 0.5_f32).floor(), {}), {}) * {}",
                         lit(inv),
                         lit(-limit),
                         lit(limit),
@@ -537,7 +538,9 @@ impl<'a> Emitter<'a> {
                 self.point(&ex, &ey, &ez)
             }
             OpCode::Elongate => {
-                let axis = |v: &str, a: f32| format!("{v} - {v}.max({}).min({})", lit(-a), lit(a));
+                let axis = |v: &str, a: f32| {
+                    format!("{v} - {dm}::min({dm}::max({v}, {}), {})", lit(-a), lit(a))
+                };
                 let ex = axis(x, k[0]);
                 let ey = axis(y, k[1]);
                 let ez = axis(z, k[2]);
@@ -560,12 +563,12 @@ impl<'a> Emitter<'a> {
                 let ax = self.let_(&format!("{x}.abs()"));
                 let ay = self.let_(&format!("{y}.abs()"));
                 let az = self.let_(&format!("{z}.abs()"));
-                let x1 = self.let_(&format!("{ax}.max({ay})"));
-                let y1 = self.let_(&format!("{ax}.min({ay})"));
-                let y2 = self.let_(&format!("{y1}.max({az})"));
-                let z2 = self.let_(&format!("{y1}.min({az})"));
-                let x3 = self.let_(&format!("{x1}.max({y2})"));
-                let y3 = self.let_(&format!("{x1}.min({y2})"));
+                let x1 = self.let_(&format!("{dm}::max({ax}, {ay})"));
+                let y1 = self.let_(&format!("{dm}::min({ax}, {ay})"));
+                let y2 = self.let_(&format!("{dm}::max({y1}, {az})"));
+                let z2 = self.let_(&format!("{dm}::min({y1}, {az})"));
+                let x3 = self.let_(&format!("{dm}::max({x1}, {y2})"));
+                let y3 = self.let_(&format!("{dm}::min({x1}, {y2})"));
                 P {
                     x: x3,
                     y: y3,
@@ -588,7 +591,7 @@ impl<'a> Emitter<'a> {
             OpCode::Taper => {
                 // real::taper
                 let den = self.let_(&format!("1.0_f32 - {y} * {}", lit(k[0])));
-                let mag = self.let_(&format!("{den}.abs().max(1e-6_f32)"));
+                let mag = self.let_(&format!("{dm}::max({den}.abs(), 1e-6_f32)"));
                 let s = self.let_(&format!(
                     "1.0_f32 / (if {den} < 0.0_f32 {{ -{mag} }} else {{ {mag} }})"
                 ));
@@ -623,6 +626,7 @@ impl<'a> Emitter<'a> {
         vals: &mut [String],
         pc: usize,
     ) -> Result<(), RustTranspileError> {
+        let dm = self.dm;
         let k = &finst.params;
         let q = &frame.saved;
         let top = match finst.opcode {
@@ -650,10 +654,10 @@ impl<'a> Emitter<'a> {
                     .clone()
                     .ok_or(RustTranspileError::MalformedBytecode(pc))?;
                 let dz = self.let_(&format!("{oz}.abs() - {}", lit(k[0])));
-                let wx = self.let_(&format!("{d}.max(0.0_f32)"));
-                let wy = self.let_(&format!("{dz}.max(0.0_f32)"));
+                let wx = self.let_(&format!("{dm}::max({d}, 0.0_f32)"));
+                let wy = self.let_(&format!("{dm}::max({dz}, 0.0_f32)"));
                 self.let_(&format!(
-                    "{d}.max({dz}).min(0.0_f32) + ({wx} * {wx} + {wy} * {wy}).sqrt()"
+                    "{dm}::min({dm}::max({d}, {dz}), 0.0_f32) + ({wx} * {wx} + {wy} * {wy}).sqrt()"
                 ))
             }
             OpCode::Displacement => {
@@ -681,6 +685,7 @@ impl<'a> Emitter<'a> {
 
     /// real::taper_bound
     fn taper_bound(&mut self, d: &str, p: &P, factor: f32, reach: [f32; 2]) -> String {
+        let dm = self.dm;
         let f_abs = factor.abs();
         if f_abs == 0.0 {
             return d.to_string();
@@ -688,18 +693,22 @@ impl<'a> Emitter<'a> {
         let fa = lit(f_abs);
         let (x, y, z) = (&p.x, &p.y, &p.z);
         let den = self.let_(&format!("1.0_f32 - {y} * {}", lit(factor)));
-        let den_abs = self.let_(&format!("{den}.abs().max(1e-6_f32)"));
+        let den_abs = self.let_(&format!("{dm}::max({den}.abs(), 1e-6_f32)"));
         let s = self.let_(&format!("1.0_f32 / {den_abs}"));
         let rho = self.let_(&format!("({x} * {x} + {z} * {z}).sqrt()"));
         let d_abs = self.let_(&format!("{d}.abs()"));
-        let j0 = self.let_(&format!("{s}.max(1.0_f32) + {fa} * {s} * {s} * {rho}"));
-        let r = self.let_(&format!("({d_abs} / {j0}).min({den_abs} / ({fa} + {fa}))"));
-        let den1 = self.let_(&format!("({den_abs} - {fa} * {r}).max(1e-6_f32)"));
+        let j0 = self.let_(&format!(
+            "{dm}::max({s}, 1.0_f32) + {fa} * {s} * {s} * {rho}"
+        ));
+        let r = self.let_(&format!(
+            "{dm}::min(({d_abs} / {j0}), {den_abs} / ({fa} + {fa}))"
+        ));
+        let den1 = self.let_(&format!("{dm}::max(({den_abs} - {fa} * {r}), 1e-6_f32)"));
         let s1 = self.let_(&format!("1.0_f32 / {den1}"));
         let j1 = self.let_(&format!(
-            "{s1}.max(1.0_f32) + {fa} * {s1} * {s1} * ({rho} + {r})"
+            "{dm}::max({s1}, 1.0_f32) + {fa} * {s1} * {s1} * ({rho} + {r})"
         ));
-        let mag = self.let_(&format!("({d_abs} / {j1}).min({r})"));
+        let mag = self.let_(&format!("{dm}::min(({d_abs} / {j1}), {r})"));
         let d_j = self.let_(&format!(
             "if {d} < 0.0_f32 {{ 0.0_f32 - {mag} }} else {{ {mag} }}"
         ));
@@ -716,16 +725,17 @@ impl<'a> Emitter<'a> {
         ));
         let d_slab = self.let_(&format!("{y}.abs() - {}", lit(reach[1])));
         self.let_(&format!(
-            "if {d} < 0.0_f32 {{ {d_j} }} else {{ {d_j}.max({d_cone}.max({d_slab})) }}"
+            "if {d} < 0.0_f32 {{ {d_j} }} else {{ {dm}::max({d_j}, {dm}::max({d_cone}, {d_slab})) }}"
         ))
     }
 
     /// CSG binary laws (`operations::*_r`) and the point-reading MetricBlend.
     fn bin_op(&mut self, op: OpCode, k: &[f32; 7], a: &str, b: &str, p: &P) -> String {
+        let dm = self.dm;
         match op {
-            OpCode::Union => self.let_(&format!("{a}.min({b})")),
-            OpCode::Intersection => self.let_(&format!("{a}.max({b})")),
-            OpCode::Subtraction => self.let_(&format!("{a}.max(-{b})")),
+            OpCode::Union => self.let_(&format!("{dm}::min({a}, {b})")),
+            OpCode::Intersection => self.let_(&format!("{dm}::max({a}, {b})")),
+            OpCode::Subtraction => self.let_(&format!("{dm}::max({a}, -{b})")),
             OpCode::SmoothUnion => self.smooth(a, b, k[0], k[1], false),
             OpCode::SmoothIntersection => self.smooth(a, b, k[0], k[1], true),
             OpCode::SmoothSubtraction => {
@@ -753,7 +763,9 @@ impl<'a> Emitter<'a> {
                 let nb = self.let_(&format!("-{b}"));
                 self.exp_smooth(a, &nb, k[0], true)
             }
-            OpCode::XOR => self.let_(&format!("{a}.min({b}).max(-{a}.max({b}))")),
+            OpCode::XOR => self.let_(&format!(
+                "{dm}::max({dm}::min({a}, {b}), -{dm}::max({a}, {b}))"
+            )),
             OpCode::Morph => self.let_(&format!("{a} * {} + {b} * {}", lit(1.0 - k[0]), lit(k[0]))),
             OpCode::MetricBlend => {
                 // weight from the distance to the centre (glam Vec3::length order)
@@ -774,22 +786,24 @@ impl<'a> Emitter<'a> {
 
     /// smooth_min_rk_r / smooth_max_rk_r
     fn smooth(&mut self, a: &str, b: &str, k: f32, rk: f32, max: bool) -> String {
+        let dm = self.dm;
         let h = self.let_(&format!(
-            "(1.0_f32 - ({a} - {b}).abs() * {}).max(0.0_f32)",
+            "{dm}::max((1.0_f32 - ({a} - {b}).abs() * {}), 0.0_f32)",
             lit(rk)
         ));
         let q = lit(k * 0.25);
         if max {
-            self.let_(&format!("{a}.max({b}) + {h} * {h} * {q}"))
+            self.let_(&format!("{dm}::max({a}, {b}) + {h} * {h} * {q}"))
         } else {
-            self.let_(&format!("{a}.min({b}) - {h} * {h} * {q}"))
+            self.let_(&format!("{dm}::min({a}, {b}) - {h} * {h} * {q}"))
         }
     }
 
     /// chamfer_min_r
     fn chamfer_min(&mut self, a: &str, b: &str, r: f32) -> String {
+        let dm = self.dm;
         self.let_(&format!(
-            "{a}.min({b}).min(({a} + {b}) * {} - {})",
+            "{dm}::min({dm}::min({a}, {b}), ({a} + {b}) * {} - {})",
             lit(std::f32::consts::FRAC_1_SQRT_2),
             lit(r)
         ))
@@ -800,9 +814,9 @@ impl<'a> Emitter<'a> {
         let kk = lit(k.law_max(1e-6));
         let dm = self.dm;
         let (m, sign) = if max {
-            (format!("{a}.max({b})"), "+")
+            (format!("{dm}::max({a}, {b})"), "+")
         } else {
-            (format!("{a}.min({b})"), "-")
+            (format!("{dm}::min({a}, {b})"), "-")
         };
         let delta = self.let_(&format!("({a} - {b}).abs()"));
         self.let_(&format!(
@@ -881,6 +895,7 @@ impl<'a> Emitter<'a> {
 
     /// Leaf primitive laws (`primitives::sdf_*`).
     fn leaf(&mut self, op: OpCode, k: &[f32; 7], p: &P) -> String {
+        let dm = self.dm;
         let (x, y, z) = (&p.x, &p.y, &p.z);
         match op {
             OpCode::Sphere => self.let_(&format!(
@@ -891,11 +906,11 @@ impl<'a> Emitter<'a> {
                 let qx = self.let_(&format!("{x}.abs() - {}", lit(k[0])));
                 let qy = self.let_(&format!("{y}.abs() - {}", lit(k[1])));
                 let qz = self.let_(&format!("{z}.abs() - {}", lit(k[2])));
-                let mx = self.let_(&format!("{qx}.max(0.0_f32)"));
-                let my = self.let_(&format!("{qy}.max(0.0_f32)"));
-                let mz = self.let_(&format!("{qz}.max(0.0_f32)"));
+                let mx = self.let_(&format!("{dm}::max({qx}, 0.0_f32)"));
+                let my = self.let_(&format!("{dm}::max({qy}, 0.0_f32)"));
+                let mz = self.let_(&format!("{dm}::max({qz}, 0.0_f32)"));
                 let d = format!(
-                    "({mx} * {mx} + {my} * {my} + {mz} * {mz}).sqrt() + {qx}.max({qy}.max({qz})).min(0.0_f32)"
+                    "({mx} * {mx} + {my} * {my} + {mz} * {mz}).sqrt() + {dm}::min({dm}::max({qx}, {dm}::max({qy}, {qz})), 0.0_f32)"
                 );
                 if op == OpCode::RoundedBox {
                     self.let_(&format!("{d} - {}", lit(k[3])))
@@ -906,10 +921,10 @@ impl<'a> Emitter<'a> {
             OpCode::Cylinder => {
                 let dx = self.let_(&format!("({x} * {x} + {z} * {z}).sqrt() - {}", lit(k[0])));
                 let dy = self.let_(&format!("{y}.abs() - {}", lit(k[1])));
-                let ox = self.let_(&format!("{dx}.max(0.0_f32)"));
-                let oy = self.let_(&format!("{dy}.max(0.0_f32)"));
+                let ox = self.let_(&format!("{dm}::max({dx}, 0.0_f32)"));
+                let oy = self.let_(&format!("{dm}::max({dy}, 0.0_f32)"));
                 self.let_(&format!(
-                    "{dx}.max({dy}).min(0.0_f32) + ({ox} * {ox} + {oy} * {oy}).sqrt()"
+                    "{dm}::min({dm}::max({dx}, {dy}), 0.0_f32) + ({ox} * {ox} + {oy} * {oy}).sqrt()"
                 ))
             }
             OpCode::Torus => {
@@ -932,7 +947,7 @@ impl<'a> Emitter<'a> {
                 let pay = self.let_(&format!("{y} - {}", lit(ay)));
                 let paz = self.let_(&format!("{z} - {}", lit(az)));
                 let h = self.let_(&format!(
-                    "(({pax} * {} + {pay} * {} + {paz} * {}) / {}).max(0.0_f32).min(1.0_f32)",
+                    "{dm}::min({dm}::max((({pax} * {} + {pay} * {} + {paz} * {}) / {}), 0.0_f32), 1.0_f32)",
                     lit(ba_x),
                     lit(ba_y),
                     lit(ba_z),
@@ -958,10 +973,10 @@ impl<'a> Emitter<'a> {
                     "if {qy} < 0.0_f32 {{ {} }} else {{ 0.0_f32 }}",
                     lit(radius)
                 ));
-                let ca_x = self.let_(&format!("{qx} - {qx}.min({ca_r})"));
+                let ca_x = self.let_(&format!("{qx} - {dm}::min({qx}, {ca_r})"));
                 let ca_y = self.let_(&format!("{qy}.abs() - {}", lit(h)));
                 let t = self.let_(&format!(
-                    "((-{qx} * {} + ({} - {qy}) * {}) / {}).max(0.0_f32).min(1.0_f32)",
+                    "{dm}::min({dm}::max(((-{qx} * {} + ({} - {qy}) * {}) / {}), 0.0_f32), 1.0_f32)",
                     lit(k2x),
                     lit(h),
                     lit(k2y),
@@ -973,7 +988,7 @@ impl<'a> Emitter<'a> {
                     "if {cb_x} < 0.0_f32 && {ca_y} < 0.0_f32 {{ -1.0_f32 }} else {{ 1.0_f32 }}"
                 ));
                 self.let_(&format!(
-                    "{s} * ({ca_x} * {ca_x} + {ca_y} * {ca_y}).min({cb_x} * {cb_x} + {cb_y} * {cb_y}).sqrt()"
+                    "{s} * {dm}::min(({ca_x} * {ca_x} + {ca_y} * {ca_y}), {cb_x} * {cb_x} + {cb_y} * {cb_y}).sqrt()"
                 ))
             }
             OpCode::HexPrism => {
@@ -985,24 +1000,28 @@ impl<'a> Emitter<'a> {
                 let ay = self.let_(&format!("{y}.abs()"));
                 let az = self.let_(&format!("{z}.abs()"));
                 let refl = self.let_(&format!(
-                    "2.0_f32 * ({kx} * {ax} + {ky} * {ay}).min(0.0_f32)"
+                    "2.0_f32 * {dm}::min(({kx} * {ax} + {ky} * {ay}), 0.0_f32)"
                 ));
                 let px = self.let_(&format!("{ax} - {refl} * {kx}"));
                 let py = self.let_(&format!("{ay} - {refl} * {ky}"));
-                let dx = self.let_(&format!("{px} - {px}.max({}).min({})", lit(-kz), lit(kz)));
+                let dx = self.let_(&format!(
+                    "{px} - {dm}::min({dm}::max({px}, {}), {})",
+                    lit(-kz),
+                    lit(kz)
+                ));
                 let dy = self.let_(&format!("{py} - {}", lit(r)));
                 let dxy = self.let_(&format!(
                     "({dx} * {dx} + {dy} * {dy}).sqrt() * (if {dy} < 0.0_f32 {{ -1.0_f32 }} else {{ 1.0_f32 }})"
                 ));
                 let dz = self.let_(&format!("{az} - {}", lit(k[1])));
-                let ox = self.let_(&format!("{dxy}.max(0.0_f32)"));
-                let oz = self.let_(&format!("{dz}.max(0.0_f32)"));
+                let ox = self.let_(&format!("{dm}::max({dxy}, 0.0_f32)"));
+                let oz = self.let_(&format!("{dm}::max({dz}, 0.0_f32)"));
                 self.let_(&format!(
-                    "{dxy}.max({dz}).min(0.0_f32) + ({ox} * {ox} + {oz} * {oz}).sqrt()"
+                    "{dm}::min({dm}::max({dxy}, {dz}), 0.0_f32) + ({ox} * {ox} + {oz} * {oz}).sqrt()"
                 ))
             }
             OpCode::Link => {
-                let qy = self.let_(&format!("({y}.abs() - {}).max(0.0_f32)", lit(k[0])));
+                let qy = self.let_(&format!("{dm}::max(({y}.abs() - {}), 0.0_f32)", lit(k[0])));
                 let xy = self.let_(&format!("({x} * {x} + {qy} * {qy}).sqrt() - {}", lit(k[1])));
                 self.let_(&format!("({xy} * {xy} + {z} * {z}).sqrt() - {}", lit(k[2])))
             }

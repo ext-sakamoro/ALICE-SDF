@@ -92,7 +92,7 @@ GLSL, WGSL, HLSL and BlinkScript share one dispatch (`transpile_node_inner` in `
 | `Circle2D` | ok | ok | ok | err | err | ok | ok | ok | ok | err | ok | ok |
 | `Rect2D` | ok | ok | ok | err | err | ok | ok | ok | ok | err | ok | ok |
 | `Segment2D` | ok | everything | ok | err | err | ok | ok | ok | ok | err | ok | ok |
-| `Polygon2D` | ok | everything | ok | err | err | ok | ok | ok | ok | err | missing | ok |
+| `Polygon2D` | ok | everything | ok | err | err | ok | ok | ok | ok | ok | missing | ok |
 | `RoundedRect2D` | ok | ok | ok | err | err | ok | ok | ok | ok | err | ok | ok |
 | `Annular2D` | ok | ok | ok | err | err | ok | ok | ok | ok | err | ok | ok |
 | `Union` | ok | ok | ok | ok | ok | ok | ok | ok | ok | ok | ok | ok |

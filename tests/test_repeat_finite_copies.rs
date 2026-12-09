@@ -438,11 +438,14 @@ fn the_emitted_rust_clamps_to_half_the_count_rounded_down() {
         let got: Vec<f32> = src
             .source()
             .lines()
-            .filter(|l| l.contains(").floor().max(("))
+            // `v - dm::min(dm::max((v * inv + 0.5).floor(), -limit), limit) * spacing`
+            .filter(|l| l.contains(").floor(), "))
             .map(|l| {
-                let at = l.find(".min(").expect("an upper limit") + 5;
-                let end = at + l[at..].find("_f32").expect("an f32 literal");
-                l[at..end].parse::<f32>().expect("a number")
+                let lower = l.find(").floor(), ").expect("the floor") + 10;
+                let rest = &l[lower..];
+                let at = rest.find("), ").expect("an upper limit") + 3;
+                let end = at + rest[at..].find("_f32").expect("an f32 literal");
+                rest[at..end].parse::<f32>().expect("a number")
             })
             .collect();
         assert_eq!(got, want.to_vec(), "count {count}");
