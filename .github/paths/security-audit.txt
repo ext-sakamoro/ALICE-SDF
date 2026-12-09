@@ -5,6 +5,8 @@
 # change that alters it
 Cargo.toml
 Cargo.lock
+**/Cargo.lock
+.cargo/audit.toml
 src/**
 deny.toml
 scripts/**

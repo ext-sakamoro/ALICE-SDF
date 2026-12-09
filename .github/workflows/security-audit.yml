@@ -64,7 +64,7 @@ jobs:
           --patterns-file .github/paths/security-audit.txt
 
   audit:
-    name: cargo audit (RustSec CVE scan)
+    name: cargo audit (RustSec, every tracked Cargo.lock)
     needs: changes
     if: needs.changes.outputs.run == 'true'
     runs-on: ubuntu-latest
@@ -76,15 +76,14 @@ jobs:
       - name: Install cargo-audit
         run: cargo install cargo-audit --locked
 
-      # advisory-db は audit 実行時に自動取得
-      # yanked crate は deny (--deny yanked)、unmaintained warning は個別 ignore で管理
-      # 現在の ignore 対象:
-      # - RUSTSEC-2024-0436: paste 1.0.15 unmaintained (pyo3-macros 経由 transitive、除去不能)
-      - name: Run cargo audit
+      # every tracked Cargo.lock (root, bindings, fuzz, server, mobile, ci and scripts fixtures), not the root
+      # one only: vulnerabilities and unmaintained / unsound notices fail; the accepted ones are the dated or
+      # lockfile-scoped lines of .cargo/audit.toml (0 lockfiles, or a lockfile read as 0 crates, fails)
+      - name: Lock audit (tests, then every tracked Cargo.lock)
         run: |
-          cargo audit \
-            --deny yanked \
-            --ignore RUSTSEC-2024-0436
+          set -euo pipefail
+          LOCK_AUDIT_REQUIRE_TOOL=1 python3 scripts/test_lock_audit.py
+          python3 scripts/lock_audit.py
 
   deny:
     name: cargo-deny (license + advisories + bans + sources)

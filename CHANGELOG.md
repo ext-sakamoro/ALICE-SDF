@@ -9,6 +9,7 @@ For releases prior to v1.5.0 (v0.1.0 – v1.3.0), see [CHANGELOG-history.md](CHA
 ## [Unreleased]
 
 ### Security
+- `scripts/lock_audit.py` と試験を追加し、security-audit の audit job を root の lock だけの cargo audit から追跡している全 `Cargo.lock` (8 本) への cargo audit に置き換える 脆弱性と unmaintained / unsound の通知で fail、受け入れは `.cargo/audit.toml` の行だけ: paste 1.0.15 (RUSTSEC-2024-0436) を 2027-03-09 まで、basic-toml 0.1.10 (RUSTSEC-2026-0374) を uniffi-wrapper の lock に限り 2027-03-09 まで、bincode 2.0.1 (RUSTSEC-2025-0141) を clippy-lib-canary の lock に限り期限なし (canary が意図して呼ぶ) preflight も同じ手順に、path の一覧に全 lock と `.cargo/audit.toml` を足す
 - `mobile/uniffi-wrapper`: uniffi を 0.28 から 0.33 へ (wrapper の Cargo.lock のみ、コードの変更なし) lock から bincode が無くなる basic-toml は uniffi_bindgen が使う askama 0.16 経由で残る Swift / Kotlin の binding は 0.33 の `uniffi-bindgen generate --library` で生成できることを確かめた
 
 ### Added

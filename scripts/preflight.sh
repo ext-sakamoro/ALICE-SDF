@@ -801,9 +801,10 @@ python3 scripts/build_flags_check.py -- cargo check --release --lib
 python3 scripts/build_flags_check.py -- cargo check --release --lib --no-default-features
 python3 scripts/build_flags_check.py -- cargo check --release --lib --features "$LINUX_ALL"
 
-step "audit: cargo audit (RustSec)"
+step "audit: lock audit (tests, then every tracked Cargo.lock)"
 if command -v cargo-audit >/dev/null 2>&1; then
-  cargo audit --deny yanked --ignore RUSTSEC-2024-0436
+  LOCK_AUDIT_REQUIRE_TOOL=1 python3 scripts/test_lock_audit.py
+  python3 scripts/lock_audit.py
 else
   echo "skip: cargo-audit not installed" >&2
 fi
