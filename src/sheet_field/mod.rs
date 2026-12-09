@@ -542,14 +542,9 @@ impl Sheet {
     /// (the march needs `s` and `d_b`; attributes are read once, at the hit).
     fn lookup(&self, p: Vec3, nmax: usize) -> Option<CellLookup> {
         // a point that is not finite is in no brick (NaN fails both bounds tests and would index brick 0)
-        let (li, k, w) = self.locate(p)?;
+        let (li, k, w, c) = self.locate(p)?;
         let lv = &self.levels[li];
         {
-            let c = [
-                (w[0].floor() as usize).min(BRICK - 1),
-                (w[1].floor() as usize).min(BRICK - 1),
-                (w[2].floor() as usize).min(BRICK - 1),
-            ];
             let t = [w[0] - c[0] as f32, w[1] - c[1] as f32, w[2] - c[2] as f32];
             let mut out = CellLookup {
                 values: [0.0; 8],
@@ -614,10 +609,10 @@ impl Sheet {
         }
     }
 
-    /// The level, active brick and in-brick coordinate `w` (in cells, `0..BRICK`) of the first level whose brick holding
+    /// The level, active brick, in-brick coordinate `w` (in cells, `0..=BRICK`) and cell (clamped to `0..BRICK`) of the first level whose brick holding
     /// `p` is active: the one cell selection of the CPU reader ([`Self::lookup`], [`Self::answering_cell`]). `None` for a point
     /// that is not finite (NaN fails both bounds tests and would index brick 0) or in no active brick.
-    fn locate(&self, p: Vec3) -> Option<(usize, usize, [f32; 3])> {
+    fn locate(&self, p: Vec3) -> Option<(usize, usize, [f32; 3], [usize; 3])> {
         if !p.is_finite() {
             return None;
         }
@@ -637,11 +632,10 @@ impl Sheet {
             if k < 0 {
                 continue;
             }
-            return Some((
-                li,
-                k as usize,
-                [u.x - bi[0] * b, u.y - bi[1] * b, u.z - bi[2] * b],
-            ));
+            let w = [u.x - bi[0] * b, u.y - bi[1] * b, u.z - bi[2] * b];
+            // the cell in the brick; w rounds to BRICK on a brick's upper face (f32), which is the last cell
+            let c = w.map(|x| (x.floor() as usize).min(BRICK - 1));
+            return Some((li, k as usize, w, c));
         }
         None
     }
@@ -651,8 +645,7 @@ impl Sheet {
     /// reader's own, so it cannot drift from it.
     #[must_use]
     pub fn answering_cell(&self, p: Vec3) -> Option<CellAt> {
-        let (level, brick, w) = self.locate(p)?;
-        let c = w.map(|x| (x.floor() as usize).min(BRICK - 1));
+        let (level, brick, _, c) = self.locate(p)?;
         Some(CellAt {
             level,
             brick,
