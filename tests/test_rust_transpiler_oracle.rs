@@ -62,7 +62,129 @@ fn sample_points() -> Vec<Vec3> {
     for _ in 0..200 {
         pts.push(Vec3::new(next(), next(), next()));
     }
+    // on and next to the polygon scenes' vertices and edges (see `polygons`): exactly on a
+    // vertex, on an edge, one ulp either side of an edge, and on the extrusion's caps
+    let up = |v: f32| f32::from_bits(v.to_bits() + 1);
+    let down = |v: f32| f32::from_bits(v.to_bits() - 1);
+    for (x, y) in [
+        (1.0f32, 1.0f32),
+        (-1.0, 1.0),
+        (1.0, 0.3),
+        (up(1.0), 0.3),
+        (down(1.0), 0.3),
+        (0.3, -1.0),
+        (0.3, down(-1.0)),
+        (0.0, 0.0),
+        (0.5, 0.5),
+        (0.4, 0.0),
+        (0.0, 0.8),
+        (-0.6, -0.2),
+        // the triangle's vertices and the midpoint of its base
+        (-1.0, -0.8),
+        (0.0, 1.0),
+        (0.0, -0.8),
+    ] {
+        for z in [0.0f32, 0.4, up(0.4), -0.4, 0.15] {
+            pts.push(Vec3::new(x, y, z));
+        }
+    }
     pts
+}
+
+/// Polygon2D laws: a triangle (the fewest vertices the edge loop runs on), convex, concave, a hole by subtraction, both windings, degenerate input
+/// (fewer than 3 vertices, a repeated vertex = a zero-length edge, collinear points) and
+/// polygons under transforms and CSG.
+fn polygons() -> Vec<(&'static str, SdfNode)> {
+    let v = |pts: &[(f32, f32)]| {
+        pts.iter()
+            .map(|&(x, y)| Vec2::new(x, y))
+            .collect::<Vec<_>>()
+    };
+    let square_ccw = v(&[(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]);
+    let square_cw: Vec<Vec2> = square_ccw.iter().rev().copied().collect();
+    let pentagon = v(&[
+        (0.0, 1.1),
+        (1.05, 0.34),
+        (0.65, -0.89),
+        (-0.65, -0.89),
+        (-1.05, 0.34),
+    ]);
+    // an arrow: concave at (0.4, 0.0)'s neighbours
+    let concave = v(&[
+        (-1.2, -0.3),
+        (0.4, -0.3),
+        (0.4, -0.9),
+        (1.4, 0.0),
+        (0.4, 0.9),
+        (0.4, 0.3),
+        (-1.2, 0.3),
+    ]);
+    let star = v(&[
+        (0.0, 1.2),
+        (0.28, 0.38),
+        (1.14, 0.37),
+        (0.45, -0.15),
+        (0.71, -0.97),
+        (0.0, -0.47),
+        (-0.71, -0.97),
+        (-0.45, -0.15),
+        (-1.14, 0.37),
+        (-0.28, 0.38),
+    ]);
+    let hole = v(&[(-0.4, -0.4), (0.4, -0.4), (0.4, 0.4), (-0.4, 0.4)]);
+    vec![
+        (
+            "polygon_triangle",
+            SdfNode::polygon_2d(v(&[(-1.0, -0.8), (1.0, -0.8), (0.0, 1.0)]), 0.3),
+        ),
+        (
+            "polygon_convex_pentagon",
+            SdfNode::polygon_2d(pentagon, 0.4),
+        ),
+        (
+            "polygon_square_ccw",
+            SdfNode::polygon_2d(square_ccw.clone(), 0.4),
+        ),
+        ("polygon_square_cw", SdfNode::polygon_2d(square_cw, 0.4)),
+        (
+            "polygon_concave_arrow",
+            SdfNode::polygon_2d(concave.clone(), 0.25),
+        ),
+        ("polygon_concave_star", SdfNode::polygon_2d(star, 0.3)),
+        (
+            "polygon_hole_by_subtract",
+            SdfNode::polygon_2d(square_ccw, 0.4).subtract(SdfNode::polygon_2d(hole, 0.6)),
+        ),
+        (
+            "polygon_two_vertices_is_the_sentinel",
+            SdfNode::polygon_2d(v(&[(0.0, 0.0), (1.0, 0.0)]), 0.4),
+        ),
+        (
+            "polygon_repeated_vertex",
+            SdfNode::polygon_2d(
+                v(&[
+                    (-1.0, -1.0),
+                    (1.0, -1.0),
+                    (1.0, -1.0),
+                    (1.0, 1.0),
+                    (-1.0, 1.0),
+                ]),
+                0.4,
+            ),
+        ),
+        (
+            "polygon_collinear_points",
+            SdfNode::polygon_2d(v(&[(-1.0, 0.0), (0.0, 0.0), (1.0, 0.0), (0.0, 1.0)]), 0.2),
+        ),
+        (
+            "polygon_transformed_and_blended",
+            SdfNode::polygon_2d(concave, 0.25)
+                .rotate_euler(0.3, -0.4, 0.9)
+                .scale(1.3)
+                .translate(0.2, -0.1, 0.3)
+                .smooth_union(SdfNode::sphere(0.5), 0.2),
+        ),
+    ]
 }
 
 /// Compositions that nest CSG, transforms and modifiers (the corpus is mostly
@@ -394,7 +516,7 @@ fn emitted_rust_is_bit_identical_to_eval_compiled() {
             Err(e) => panic!("{name}: unexpected error {e}"),
         }
     }
-    for (name, node) in compositions() {
+    for (name, node) in compositions().into_iter().chain(polygons()) {
         let src = RustSource::transpile(&node)
             .unwrap_or_else(|e| panic!("composition {name} must be supported: {e}"));
         scenes.push(Scene {
@@ -483,6 +605,7 @@ fn emitted_rust_is_bit_identical_to_eval_compiled() {
         OpCode::Displacement,
         OpCode::PolarRepeat,
         OpCode::Shear,
+        OpCode::Polygon2D,
     ];
     let missing: Vec<_> = all_supported_seen
         .iter()
@@ -559,10 +682,7 @@ fn unsupported_opcodes_are_errors_not_values() {
             SdfNode::sphere(1.0).union(SdfNode::octahedron(0.5).translate(1.0, 0.0, 0.0)),
             OpCode::Octahedron,
         ),
-        (
-            SdfNode::polygon_2d(vec![Vec2::ZERO, Vec2::X, Vec2::Y], 0.2),
-            OpCode::Polygon2D,
-        ),
+        (SdfNode::circle_2d(0.5, 0.2), OpCode::Circle2D),
     ];
     for (node, want) in cases {
         match RustSource::transpile(&node) {
@@ -600,4 +720,39 @@ fn degenerate_normal_epsilon_is_rejected() {
     // smallest positive normal value is accepted
     let opts = RustTranspileOptions::default().with_normal_epsilon(f32::MIN_POSITIVE);
     assert!(RustSource::transpile_with(&node, &opts).is_ok());
+}
+
+/// The tree evaluator (`alice_sdf::eval`) and the bytecode interpreter must give the same bits on
+/// the polygon laws: the emitted Rust is compared with `eval_compiled`, so a disagreement between
+/// the two evaluators would make the transpile match one and not the other.
+#[test]
+fn polygon_tree_eval_is_bit_identical_to_eval_compiled() {
+    let pts = sample_points();
+    let mut compared = 0usize;
+    let mut failures = Vec::new();
+    for (name, node) in polygons() {
+        let compiled = CompiledSdf::compile(&node);
+        for p in &pts {
+            let (t, c) = (alice_sdf::eval(&node, *p), eval_compiled(&compiled, *p));
+            compared += 1;
+            if !same(t.to_bits(), c) {
+                failures.push(format!(
+                    "{name} @ {p:?}: tree {t:e} ({:#010x}) vs eval_compiled {c:e} ({:#010x}), {} ulp",
+                    t.to_bits(),
+                    c.to_bits(),
+                    (t.to_bits() as i64 - c.to_bits() as i64).abs()
+                ));
+            }
+        }
+    }
+    eprintln!(
+        "polygon tree vs eval_compiled: {compared} comparisons, {} differ",
+        failures.len()
+    );
+    assert!(compared > 0, "compared nothing");
+    assert!(
+        failures.is_empty(),
+        "{}",
+        failures[..failures.len().min(20)].join("\n")
+    );
 }
