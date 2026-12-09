@@ -20,7 +20,38 @@ bevy      = { version = "0.18", default-features = false, features = ["bevy_asse
 glam      = "0.29"
 
 [dev-dependencies]
-bevy = { version = "0.18" }
+# example (sphere_demo: 3D の camera / light / mesh と DefaultPlugins の窓) に要る feature だけを有効にする
+# bevy の既定は `bevy_text` (cosmic-text / fontdb 経由で ttf-parser、RUSTSEC-2026-0192) / `wayland` (winit の
+# wayland-csd-adwaita 経由で ab_glyph / ttf-parser) / `zstd_rust` (ruzstd 0.8、RUSTSEC-2026-0344、修正の 0.9.1 は
+# bevy_image 0.18 の要求 ^0.8 の外) を引くので使わない Camera3d の既定の tone mapping の LUT (KTX2 + zstd) は
+# `zstd_c` (zstd の C 実装) で読む Wayland は下の winit で `wayland-csd-adwaita-notitle` として有効にする
+# (窓枠の題名の文字だけを描かない)
+bevy = { version = "0.18", default-features = false, features = [
+    "std",
+    "async_executor",
+    "multi_threaded",
+    "reflect_auto_register",
+    "bevy_log",
+    "bevy_asset",
+    "bevy_window",
+    "bevy_winit",
+    "x11",
+    "bevy_render",
+    "bevy_core_pipeline",
+    "bevy_pbr",
+    "bevy_camera",
+    "bevy_light",
+    "bevy_mesh",
+    "bevy_color",
+    "bevy_image",
+    "bevy_shader",
+    "hdr",
+    "png",
+    "ktx2",
+    "tonemapping_luts",
+    "zstd_c",
+] }
+winit = { version = "0.30", default-features = false, features = ["wayland", "wayland-dlopen", "wayland-csd-adwaita-notitle"] }
 
 [[example]]
 name = "sphere_demo"
