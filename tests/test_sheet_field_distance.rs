@@ -147,3 +147,86 @@ fn a_point_that_is_not_finite_is_at_least_infinitely_far() {
         assert!(sh.answering_cell(p).is_none());
     }
 }
+
+/// The cell clamp `min(BRICK - 1)` in the reader's selection cannot fire for a brick inside the level's grid: BRICK = 8 is a power of two,
+/// so `u / 8` is exact, and `w = u - 8 bi` is exact for bi >= 0 (w = u when bi = 0, Sterbenz when bi >= 1), so w stays in [0, BRICK).
+/// (For bi = -1, just below the level's lower face, w can round to BRICK, but the reader skips the level there.) Checked at points within 64 ulps on both sides of every brick face of
+/// the level (x, y and z), in the reader's arithmetic, and the answering cell's indices stay below BRICK there. (A mutant without the clamp is
+/// therefore equivalent; the clamp stays as a guard.)
+#[test]
+fn the_in_brick_coordinate_never_reaches_brick_at_brick_faces() {
+    assert!(
+        BRICK.is_power_of_two(),
+        "the argument needs BRICK a power of two"
+    );
+    let sh = half_active_plane();
+    let lv = &sh.levels[0];
+    let b = BRICK as f32;
+    let (mut n, mut answered) = (0, 0);
+    for axis in 0..3 {
+        for f in 0..=lv.nb[axis] {
+            let face = lv.lo[axis] + lv.h * b * f as f32;
+            for k in -64i32..=64 {
+                let mut q = Vec3::new(-4.0 + 0.0031, 1.0 + 0.0017, 0.05);
+                q[axis] = f32::from_bits((face.to_bits() as i64 + k as i64) as u32);
+                let u = (q - lv.lo) / lv.h;
+                let bi = (u[axis] / b).floor();
+                let w = u[axis] - bi * b;
+                if bi < 0.0 || bi >= lv.nb[axis] as f32 {
+                    // outside the level's grid: the reader skips the level here (w may round to BRICK when bi = -1 and u is tiny)
+                    continue;
+                }
+                assert!(
+                    (0.0..b).contains(&w),
+                    "w {w} at {q} (axis {axis}, face {f}, {k} ulps)"
+                );
+                n += 1;
+                if let Some(c) = sh.answering_cell(q) {
+                    answered += 1;
+                    let ci = [
+                        c.cell / (BRICK * BRICK),
+                        c.cell / BRICK % BRICK,
+                        c.cell % BRICK,
+                    ];
+                    assert!(ci.iter().all(|&x| x < BRICK) && c.cell < BRICK * BRICK * BRICK);
+                }
+            }
+        }
+    }
+    assert!(
+        n > 1000 && answered > 100,
+        "points {n}, answered {answered}"
+    );
+}
+
+/// Two levels: level 0 (fine, h 0.125) active only where the brick centre has x < 0, level 1 (coarse, h 0.25) active everywhere. A point
+/// with x > 0 is answered by level 1 (level 0's brick there is inactive), a point with x < 0 by level 0; the brick index is the closed form
+/// on that level's own grid.
+#[test]
+fn answering_cell_names_the_level_that_answers() {
+    let lo = Vec3::new(-4.0 + 0.013, -4.0 + 0.021, -1.0 + 0.007);
+    let l0 = level_from_fn(lo, 0.125, [8, 8, 2], |c, _e| c.x < 0.0, |p| vec![p.z, -1.0]).unwrap();
+    let l1 = level_from_fn(lo, 0.25, [4, 4, 1], |_c, _e| true, |p| vec![p.z, -1.0]).unwrap();
+    let sh = sheet(vec![l0, l1]).unwrap();
+    let brick_of = |li: usize, p: Vec3| {
+        let lv = &sh.levels[li];
+        let bb = ((p - lv.lo) / lv.h / BRICK as f32).floor();
+        lv.index[(bb.x as usize * lv.nb[1] as usize + bb.y as usize) * lv.nb[2] as usize
+            + bb.z as usize]
+    };
+    let (mut n0, mut n1) = (0, 0);
+    for (x, want) in [(-2.5f32, 0usize), (-0.7, 0), (0.7, 1), (2.5, 1)] {
+        for y in [-2.9f32, 0.3, 2.9] {
+            let p = Vec3::new(x, y, 0.05);
+            let c = sh.answering_cell(p).expect("a level answers");
+            assert_eq!(c.level, want, "level at {p}");
+            assert_eq!(c.brick as i32, brick_of(want, p), "brick at {p}");
+            if want == 0 {
+                n0 += 1;
+            } else {
+                n1 += 1;
+            }
+        }
+    }
+    assert!(n0 > 0 && n1 > 0);
+}

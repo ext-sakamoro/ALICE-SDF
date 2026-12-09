@@ -6,12 +6,12 @@ _Generated from `tests/*.rs` (no timestamp: the file changes only when its conte
 
 | Category | Count |
 |----------|-------|
-| 🟢 Not ignored | 1601 |
+| 🟢 Not ignored | 1603 |
 | 🔴 Red by design | 7 |
 | ⏱ Gated (runtime / diagnostic / manual) | 10 |
 | ⚪ Pending (bare `#[ignore]`) | 0 |
 | 🟠 Known defect in one arm (the test runs) | 2 |
-| **Total** | **1618** |
+| **Total** | **1620** |
 
 `Not ignored` means only that the test carries no `#[ignore]`: this report does not run it.
 CI's `cargo test` is what says whether it passes.
@@ -55,7 +55,7 @@ Run them with `python3 scripts/run_ignored.py` or `cargo test --release -- --ign
 - `this_crate_writes_what_the_alembic_library_writes_for_the_same_mesh` (test_alembic_oracle.rs) — needs the Alembic library programs of tests/oracle (the alembic-oracle CI job)
 - `write_bincode1_fixtures` (test_bincode1_fixtures.rs) — writes tests/fixtures/bincode1; run only to capture
 
-## 🟢 Not ignored (1601)
+## 🟢 Not ignored (1603)
 
 Per-file counts (the test names are in `tests/`):
 
@@ -184,6 +184,7 @@ Per-file counts (the test names are in `tests/`):
 | `test_projective_unfused_oracle.rs` | 5 |
 | `test_sheet_field_band.rs` | 5 |
 | `test_sheet_field_coarse_attr.rs` | 5 |
+| `test_sheet_field_distance.rs` | 5 |
 | `test_sheet_field_kink_reader.rs` | 5 |
 | `test_sheet_field_nearest.rs` | 5 |
 | `test_sheet_field_resume.rs` | 5 |
@@ -244,7 +245,6 @@ Per-file counts (the test names are in `tests/`):
 | `test_shader_minimal_trees.rs` | 3 |
 | `test_sheet_field_attr_normal.rs` | 3 |
 | `test_sheet_field_bvh_oracle.rs` | 3 |
-| `test_sheet_field_distance.rs` | 3 |
 | `test_sheet_field_live_bound.rs` | 3 |
 | `test_validity_small_features.rs` | 3 |
 | `float_environment.rs` | 2 |
