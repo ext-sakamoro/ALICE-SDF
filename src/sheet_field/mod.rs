@@ -448,6 +448,51 @@ struct CellLookup {
     at: (usize, usize, usize),
 }
 
+/// What a sheet knows about its distance at a point ([`Sheet::distance`]).
+///
+/// [`Sheet::sample`] answers every point with one [`Sample`], but its `f` means two different things: inside an active
+/// brick it is the distance after the validity rule; where no active brick holds the point it is
+/// [`outside_lower_bound`], a lower bound only (the true distance may be any value at or above it). A caller that
+/// compares `f` against a threshold (`f <= h`: "within h of the sheet") must not read the bound as a distance: a point
+/// with no brick is not known to be within any `h`. This type carries the difference.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Distance {
+    /// An active brick answered: the sample, as [`Sheet::sample`] gives it.
+    Exact(Sample),
+    /// No active brick holds the point: the distance is at least this value ([`outside_lower_bound`]; `+inf` for a
+    /// point that is not finite).
+    AtLeast(f32),
+}
+
+impl Distance {
+    /// The value [`Sheet::sample`] reports as `f` (the distance, or the lower bound).
+    #[must_use]
+    pub const fn f(&self) -> f32 {
+        match self {
+            Self::Exact(s) => s.f,
+            Self::AtLeast(v) => *v,
+        }
+    }
+
+    /// Whether the point is known to be within `h` of the sheet: only an [`Distance::Exact`] value at or below `h`
+    /// (a lower bound proves nothing about being near).
+    #[must_use]
+    pub fn within(&self, h: f32) -> bool {
+        matches!(self, Self::Exact(s) if s.f <= h)
+    }
+}
+
+/// The cell that answers at a point ([`Sheet::answering_cell`]): the one [`Sheet::sample`] reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CellAt {
+    /// Index into [`Sheet::levels`]: the first level whose brick holding the point is active.
+    pub level: usize,
+    /// The active brick (the value of [`Level::index`] there).
+    pub brick: usize,
+    /// The cell in the brick, `(x * BRICK + y) * BRICK + z`.
+    pub cell: usize,
+}
+
 impl Sheet {
     /// Check the layout every reader indexes by ([`build::sheet`] checks it on construction; a sheet assembled from
     /// its public fields is checked here, and the GPU upload checks every sheet).
@@ -497,27 +542,9 @@ impl Sheet {
     /// (the march needs `s` and `d_b`; attributes are read once, at the hit).
     fn lookup(&self, p: Vec3, nmax: usize) -> Option<CellLookup> {
         // a point that is not finite is in no brick (NaN fails both bounds tests and would index brick 0)
-        if !p.is_finite() {
-            return None;
-        }
-        for (li, lv) in self.levels.iter().enumerate() {
-            let u = (p - lv.lo) / lv.h;
-            let b = BRICK as f32;
-            let bi = [(u.x / b).floor(), (u.y / b).floor(), (u.z / b).floor()];
-            if bi
-                .iter()
-                .zip(lv.nb.iter())
-                .any(|(&v, &n)| v < 0.0 || v >= n as f32)
-            {
-                continue;
-            }
-            let (bx, by, bz) = (bi[0] as usize, bi[1] as usize, bi[2] as usize);
-            let k = lv.index[(bx * lv.nb[1] as usize + by) * lv.nb[2] as usize + bz];
-            if k < 0 {
-                continue;
-            }
-            let k = k as usize;
-            let w = [u.x - bi[0] * b, u.y - bi[1] * b, u.z - bi[2] * b];
+        let (li, k, w) = self.locate(p)?;
+        let lv = &self.levels[li];
+        {
             let c = [
                 (w[0].floor() as usize).min(BRICK - 1),
                 (w[1].floor() as usize).min(BRICK - 1),
@@ -583,9 +610,62 @@ impl Sheet {
                 }
                 out.values[ci] = acc;
             }
-            return Some(out);
+            Some(out)
+        }
+    }
+
+    /// The level, active brick and in-brick coordinate `w` (in cells, `0..BRICK`) of the first level whose brick holding
+    /// `p` is active: the one cell selection of the CPU reader ([`Self::lookup`], [`Self::answering_cell`]). `None` for a point
+    /// that is not finite (NaN fails both bounds tests and would index brick 0) or in no active brick.
+    fn locate(&self, p: Vec3) -> Option<(usize, usize, [f32; 3])> {
+        if !p.is_finite() {
+            return None;
+        }
+        for (li, lv) in self.levels.iter().enumerate() {
+            let u = (p - lv.lo) / lv.h;
+            let b = BRICK as f32;
+            let bi = [(u.x / b).floor(), (u.y / b).floor(), (u.z / b).floor()];
+            if bi
+                .iter()
+                .zip(lv.nb.iter())
+                .any(|(&v, &n)| v < 0.0 || v >= n as f32)
+            {
+                continue;
+            }
+            let (bx, by, bz) = (bi[0] as usize, bi[1] as usize, bi[2] as usize);
+            let k = lv.index[(bx * lv.nb[1] as usize + by) * lv.nb[2] as usize + bz];
+            if k < 0 {
+                continue;
+            }
+            return Some((
+                li,
+                k as usize,
+                [u.x - bi[0] * b, u.y - bi[1] * b, u.z - bi[2] * b],
+            ));
         }
         None
+    }
+
+    /// The cell that answers at `p` (the one [`Self::sample`] reads), or `None` where no active brick holds `p` (there
+    /// [`Self::distance`] is [`Distance::AtLeast`]). For callers that bound the field per cell; the selection is the
+    /// reader's own, so it cannot drift from it.
+    #[must_use]
+    pub fn answering_cell(&self, p: Vec3) -> Option<CellAt> {
+        let (level, brick, w) = self.locate(p)?;
+        let c = w.map(|x| (x.floor() as usize).min(BRICK - 1));
+        Some(CellAt {
+            level,
+            brick,
+            cell: (c[0] * BRICK + c[1]) * BRICK + c[2],
+        })
+    }
+
+    /// What the sheet knows about its distance at `p` under `rule`: [`Distance::Exact`] where an active brick answers
+    /// (the sample, bit for bit as [`Self::sample`]), [`Distance::AtLeast`] where none does (the lower bound
+    /// [`Self::sample`] reports as `f` there). Use [`Distance::within`] for a threshold test.
+    #[must_use]
+    pub fn distance(&self, p: Vec3, rule: ValidRule) -> Distance {
+        self.distance_n(p, rule, 8)
     }
 
     /// The sheet's value at `p` under `rule`, with every stored channel (UV and author normal included).
@@ -599,9 +679,9 @@ impl Sheet {
     }
 
     fn sample_n(&self, p: Vec3, rule: ValidRule, nmax: usize) -> Sample {
-        let Some(c) = self.lookup(p, nmax) else {
-            let v = outside_lower_bound(p, self.lo, self.hi, self.hc);
-            return Sample {
+        match self.distance_n(p, rule, nmax) {
+            Distance::Exact(s) => s,
+            Distance::AtLeast(v) => Sample {
                 f: v,
                 g: v,
                 inside: false,
@@ -612,7 +692,13 @@ impl Sheet {
                 db: 0.0,
                 db_step: 0.0,
                 lip: 0.0,
-            };
+            },
+        }
+    }
+
+    fn distance_n(&self, p: Vec3, rule: ValidRule, nmax: usize) -> Distance {
+        let Some(c) = self.lookup(p, nmax) else {
+            return Distance::AtLeast(outside_lower_bound(p, self.lo, self.hi, self.hc));
         };
         // in a flagged cell s and / or d_b are the exact values from the cell's triangles and rim segments, not the
         // interpolation ([`kink`])
@@ -650,7 +736,7 @@ impl Sheet {
         let attr_normal = (c.nch >= 7)
             .then(|| ex_nrm.unwrap_or([c.values[4], c.values[5], c.values[6]]))
             .filter(|n| n.iter().all(|x| x.is_finite()));
-        Sample {
+        Distance::Exact(Sample {
             f,
             g,
             inside: true,
@@ -661,7 +747,7 @@ impl Sheet {
             db,
             db_step: c.q1,
             lip: SQRT3 * (1.0 + 2.0 * c.q0.law_max(c.q1) / c.h),
-        }
+        })
     }
 }
 
