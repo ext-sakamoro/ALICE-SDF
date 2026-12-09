@@ -128,6 +128,51 @@ class EmptyStoredFormSet(unittest.TestCase):
         self.assertEqual(rc, "clippy ran")
 
 
+class TrackedCargoDir(unittest.TestCase):
+    """a tracked file under .cargo (the lock audit's .cargo/audit.toml) is copied with the tree;
+    an untracked local file there (a [patch] in .cargo/config.toml) is added next to it, and
+    the copy reaches clippy instead of failing on the directory the tracked file created"""
+
+    def test_tracked_and_local_files_under_cargo_both_reach_clippy(self):
+        import contextlib
+        import io
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "src").mkdir()
+            (root / "src" / "a.rs").write_text(
+                "#[allow(clippy::disallowed_methods, reason = \"libm for a preview\")]\nfn a() {}\n", encoding="utf-8")
+            (root / ".github" / "clippy-lib").mkdir(parents=True)
+            (root / ".github" / "clippy-lib" / "clippy.toml").write_text(
+                f'disallowed-methods = [\n    {{ path = "serde_json::de::from_str", reason = "{h.STORED_FORM_REASON_PREFIX} x" }},\n]\n',
+                encoding="utf-8")
+            (root / ".cargo").mkdir()
+            (root / ".cargo" / "audit.toml").write_text("[advisories]\nignore = []\n", encoding="utf-8")
+            (root / ".cargo" / "config.toml").write_text("[patch.crates-io]\n", encoding="utf-8")
+            saved = (h.ROOT, h.tracked_files, h.subprocess.run)
+            seen: list[list[str]] = []
+
+            def fake_run(cmd, *a, **k):
+                cwd = Path(k.get("cwd") or ".")
+                seen.append(sorted(p.name for p in (cwd / ".cargo").iterdir()))
+                raise AssertionError("clippy ran")
+
+            h.ROOT = root
+            h.tracked_files = lambda: ["src/a.rs", ".github/clippy-lib/clippy.toml", ".cargo/audit.toml"]
+            h.subprocess.run = fake_run
+            err = io.StringIO()
+            try:
+                with contextlib.redirect_stderr(err):
+                    try:
+                        rc = h.main([])
+                    except AssertionError:
+                        rc = "clippy ran"
+            finally:
+                h.ROOT, h.tracked_files, h.subprocess.run = saved
+            self.assertEqual(rc, "clippy ran", err.getvalue())
+            self.assertEqual(seen, [["audit.toml", "config.toml"]])
+
+
 class StoredForm(unittest.TestCase):
     SITES = {"src/io/json.rs": [(10, 14), (30, 33)]}
 

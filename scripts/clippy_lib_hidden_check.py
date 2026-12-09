@@ -130,8 +130,10 @@ def main(argv: list[str] | None = None) -> int:
                 out.write_text(text, encoding="utf-8")
             else:
                 shutil.copyfile(src, out)
-        if (ROOT / ".cargo").is_dir():  # a local [patch] (never committed)
-            shutil.copytree(ROOT / ".cargo", dst / ".cargo")
+        # .cargo holds tracked files (the lock audit's audit.toml, copied above) and may hold a
+        # local [patch] that is never committed: add the local ones next to the tracked ones
+        if (ROOT / ".cargo").is_dir():
+            shutil.copytree(ROOT / ".cargo", dst / ".cargo", dirs_exist_ok=True)
         if rewritten == 0:
             print("error: no allow of the lint outside src/raw_minmax.rs was found (compared nothing)", file=sys.stderr)
             return 1
