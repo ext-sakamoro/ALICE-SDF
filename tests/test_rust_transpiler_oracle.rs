@@ -487,6 +487,57 @@ const fn same(a: u32, b: f32) -> bool {
     a == b.to_bits() || (f32::from_bits(a).is_nan() && b.is_nan())
 }
 
+/// Every opcode the emitter supports: each must be exercised by a compared scene
+const ALL_SUPPORTED: &[OpCode] = &[
+    OpCode::Sphere,
+    OpCode::Box3d,
+    OpCode::RoundedBox,
+    OpCode::Cylinder,
+    OpCode::Torus,
+    OpCode::Plane,
+    OpCode::Capsule,
+    OpCode::Cone,
+    OpCode::HexPrism,
+    OpCode::Link,
+    OpCode::InfiniteCylinder,
+    OpCode::Gyroid,
+    OpCode::Union,
+    OpCode::Intersection,
+    OpCode::Subtraction,
+    OpCode::SmoothUnion,
+    OpCode::SmoothIntersection,
+    OpCode::SmoothSubtraction,
+    OpCode::ChamferUnion,
+    OpCode::ChamferIntersection,
+    OpCode::ChamferSubtraction,
+    OpCode::ExpSmoothUnion,
+    OpCode::ExpSmoothIntersection,
+    OpCode::ExpSmoothSubtraction,
+    OpCode::XOR,
+    OpCode::Morph,
+    OpCode::MetricBlend,
+    OpCode::Translate,
+    OpCode::Rotate,
+    OpCode::Scale,
+    OpCode::ScaleNonUniform,
+    OpCode::Twist,
+    OpCode::Bend,
+    OpCode::RepeatInfinite,
+    OpCode::RepeatFinite,
+    OpCode::Round,
+    OpCode::Onion,
+    OpCode::Elongate,
+    OpCode::Mirror,
+    OpCode::OctantMirror,
+    OpCode::Revolution,
+    OpCode::Extrude,
+    OpCode::Taper,
+    OpCode::Displacement,
+    OpCode::PolarRepeat,
+    OpCode::Shear,
+    OpCode::Polygon2D,
+];
+
 #[test]
 fn emitted_rust_is_bit_identical_to_eval_compiled() {
     let pts = sample_points();
@@ -558,55 +609,7 @@ fn emitted_rust_is_bit_identical_to_eval_compiled() {
                 .map(|i| format!("{:?}", i.opcode))
         })
         .collect();
-    let all_supported_seen = [
-        OpCode::Sphere,
-        OpCode::Box3d,
-        OpCode::RoundedBox,
-        OpCode::Cylinder,
-        OpCode::Torus,
-        OpCode::Plane,
-        OpCode::Capsule,
-        OpCode::Cone,
-        OpCode::HexPrism,
-        OpCode::Link,
-        OpCode::InfiniteCylinder,
-        OpCode::Gyroid,
-        OpCode::Union,
-        OpCode::Intersection,
-        OpCode::Subtraction,
-        OpCode::SmoothUnion,
-        OpCode::SmoothIntersection,
-        OpCode::SmoothSubtraction,
-        OpCode::ChamferUnion,
-        OpCode::ChamferIntersection,
-        OpCode::ChamferSubtraction,
-        OpCode::ExpSmoothUnion,
-        OpCode::ExpSmoothIntersection,
-        OpCode::ExpSmoothSubtraction,
-        OpCode::XOR,
-        OpCode::Morph,
-        OpCode::MetricBlend,
-        OpCode::Translate,
-        OpCode::Rotate,
-        OpCode::Scale,
-        OpCode::ScaleNonUniform,
-        OpCode::Twist,
-        OpCode::Bend,
-        OpCode::RepeatInfinite,
-        OpCode::RepeatFinite,
-        OpCode::Round,
-        OpCode::Onion,
-        OpCode::Elongate,
-        OpCode::Mirror,
-        OpCode::OctantMirror,
-        OpCode::Revolution,
-        OpCode::Extrude,
-        OpCode::Taper,
-        OpCode::Displacement,
-        OpCode::PolarRepeat,
-        OpCode::Shear,
-        OpCode::Polygon2D,
-    ];
+    let all_supported_seen = ALL_SUPPORTED;
     let missing: Vec<_> = all_supported_seen
         .iter()
         .filter(|op| {
@@ -754,5 +757,65 @@ fn polygon_tree_eval_is_bit_identical_to_eval_compiled() {
         failures.is_empty(),
         "{}",
         failures[..failures.len().min(20)].join("\n")
+    );
+}
+
+/// The interpreter's `Real for f32` takes min / max from the Law (`law_min_f32` /
+/// `law_max_f32`, a fixed sign on a `±0` tie); `f32::min` / `f32::max` leave that
+/// sign to the target (x86_64 and aarch64 differ). The emitted source must call the
+/// det-math `min` / `max` only, so no `.min(` / `.max(` method call may appear in
+/// it; every supported opcode must be in a scanned scene, and scanning nothing fails
+#[test]
+fn emitted_rust_calls_no_std_min_max() {
+    let mut sources = Vec::new();
+    for (name, node) in common::corpus::corpus() {
+        if CompiledSdf::try_compile(&node).is_err() {
+            continue;
+        }
+        if let Ok(src) = RustSource::transpile(&node) {
+            sources.push((
+                name.to_string(),
+                CompiledSdf::compile(&node),
+                src.source().to_string(),
+            ));
+        }
+    }
+    for (name, node) in compositions().into_iter().chain(polygons()) {
+        let src = RustSource::transpile(&node).unwrap();
+        sources.push((
+            name.to_string(),
+            CompiledSdf::compile(&node),
+            src.source().to_string(),
+        ));
+    }
+    assert!(!sources.is_empty(), "no source scanned");
+    let mut seen = BTreeSet::new();
+    let mut found = Vec::new();
+    for (name, compiled, src) in &sources {
+        for i in compiled.instructions() {
+            seen.insert(format!("{:?}", i.opcode));
+        }
+        for pat in [".min(", ".max(", "f32::min", "f32::max"] {
+            if let Some(at) = src.find(pat) {
+                let from = at.saturating_sub(40);
+                found.push(format!(
+                    "{name}: `{pat}` in …{}…",
+                    &src[from..(at + 40).min(src.len())]
+                ));
+            }
+        }
+    }
+    let missing: Vec<_> = ALL_SUPPORTED
+        .iter()
+        .filter(|op| !seen.contains(&format!("{op:?}")))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "supported opcodes in no scanned scene: {missing:?}"
+    );
+    assert!(
+        found.is_empty(),
+        "std min / max in emitted source:\n{}",
+        found.join("\n")
     );
 }
