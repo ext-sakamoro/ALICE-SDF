@@ -130,6 +130,7 @@ pub const fn is_supported(op: OpCode) -> bool {
         | OpCode::PolarRepeat
         | OpCode::Shear
         | OpCode::Animated
+        | OpCode::Polygon2D
         | OpCode::PopTransform
         | OpCode::End => true,
         OpCode::Ellipsoid
@@ -187,7 +188,6 @@ pub const fn is_supported(op: OpCode) -> bool {
         | OpCode::Circle2D
         | OpCode::Rect2D
         | OpCode::Segment2D
-        | OpCode::Polygon2D
         | OpCode::Loft
         | OpCode::RoundedRect2D
         | OpCode::Annular2D
@@ -250,7 +250,8 @@ impl RustSource {
         if !(eps.is_finite() && eps > 0.0) {
             return Err(RustTranspileError::InvalidNormalEpsilon(eps));
         }
-        let body = Emitter::new(&options.det_math_path).run(&compiled.instructions)?;
+        let body =
+            Emitter::new(&options.det_math_path, &compiled.aux_data).run(&compiled.instructions)?;
         let mut source = String::new();
         // the semantics identifier the code reproduces, in the leading `//` block (ALICE-Law G8,
         // the place `provenance::from_bytes` reads it from, as for a whole shader)
@@ -346,14 +347,17 @@ struct Emitter<'a> {
     out: String,
     n: usize,
     dm: &'a str,
+    /// the scene's `aux_data` (polygon vertices)
+    aux: &'a [f32],
 }
 
 impl<'a> Emitter<'a> {
-    const fn new(dm: &'a str) -> Self {
+    const fn new(dm: &'a str, aux: &'a [f32]) -> Self {
         Self {
             out: String::new(),
             n: 0,
             dm,
+            aux,
         }
     }
 
@@ -432,6 +436,10 @@ impl<'a> Emitter<'a> {
                         .ok_or(RustTranspileError::MalformedBytecode(pc))?;
                     let r = self.bin_op(op, k, &a, &b, &p);
                     vals.push(r);
+                }
+                OpCode::Polygon2D => {
+                    let d = self.polygon_2d(inst, &p, pc)?;
+                    vals.push(d);
                 }
                 _ => {
                     let d = self.leaf(op, k, &p);
@@ -800,6 +808,75 @@ impl<'a> Emitter<'a> {
         self.let_(&format!(
             "{m} {sign} {dm}::ln(1.0_f32 + {dm}::exp(-{delta} / {kk})) * {kk}"
         ))
+    }
+
+    /// `shapes_2d::sdf_polygon_2d_flat` over the instruction's vertices in `aux_data`: the
+    /// vertices become a `const` array and the edge loop is written out as that function runs it
+    /// (same operations in the same order, Law min / max from det-math), so the value is
+    /// bit-identical to `eval_compiled`.
+    fn polygon_2d(
+        &mut self,
+        inst: &Instruction,
+        p: &P,
+        pc: usize,
+    ) -> Result<String, RustTranspileError> {
+        let (x, y, z) = (&p.x, &p.y, &p.z);
+        let dm = self.dm;
+        let off = inst.aux_offset as usize;
+        let flat = off
+            .checked_add(inst.aux_len as usize)
+            .and_then(|end| self.aux.get(off..end))
+            .ok_or(RustTranspileError::MalformedBytecode(pc))?;
+        let n = flat.len() / 2;
+        let d2d = if n < 3 {
+            // fewer than 3 vertices: the 2D distance is the 1e10 sentinel
+            lit(1e10)
+        } else {
+            let arr = format!("V{}", self.n);
+            let items: Vec<String> = flat[..2 * n].iter().map(|v| lit(*v)).collect();
+            let _ = writeln!(
+                self.out,
+                "    const {arr}: [f32; {}] = [{}];",
+                2 * n,
+                items.join(", ")
+            );
+            self.let_(&format!(
+                "{{
+                         let (px, py): (f32, f32) = ({x}, {y});
+                         let (dx, dy): (f32, f32) = (px - {arr}[0], py - {arr}[1]);
+                         let mut d: f32 = (dx * dx) + (dy * dy);
+                         let mut s: f32 = 1.0_f32;
+                         let mut j: usize = {last};
+                         let mut i: usize = 0;
+                         while i < {n} {{
+                             let (vix, viy) = ({arr}[2 * i], {arr}[2 * i + 1]);
+                             let (vjx, vjy) = ({arr}[2 * j], {arr}[2 * j + 1]);
+                             let (ex, ey): (f32, f32) = (vjx - vix, vjy - viy);
+                             let (wx, wy): (f32, f32) = (px - vix, py - viy);
+                             let h: f32 = (((wx * ex) + (wy * ey)) / ((ex * ex) + (ey * ey))).clamp(0.0_f32, 1.0_f32);
+                             let (bx, by): (f32, f32) = (wx - ex * h, wy - ey * h);
+                             d = {dm}::min(d, (bx * bx) + (by * by));
+                             let c0 = py >= viy;
+                             let c1 = py < vjy;
+                             let c2 = ex * wy > ey * wx;
+                             if (c0 && c1 && c2) || (!c0 && !c1 && !c2) {{
+                                 s = -s;
+                             }}
+                             j = i;
+                             i += 1;
+                         }}
+                         s * d.sqrt()
+                     }}",
+                last = n - 1
+            ))
+        };
+        // shapes_2d::extrude_2d
+        let dz = self.let_(&format!("{z}.abs() - {}", lit(inst.params[0])));
+        let wx = self.let_(&format!("{dm}::max({d2d}, 0.0_f32)"));
+        let wy = self.let_(&format!("{dm}::max({dz}, 0.0_f32)"));
+        Ok(self.let_(&format!(
+            "{dm}::min({dm}::max({d2d}, {dz}), 0.0_f32) + ((({wx} * {wx}) + ({wy} * {wy})).sqrt())"
+        )))
     }
 
     /// Leaf primitive laws (`primitives::sdf_*`).
