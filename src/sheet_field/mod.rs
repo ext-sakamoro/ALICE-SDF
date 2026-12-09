@@ -633,7 +633,7 @@ impl Sheet {
                 continue;
             }
             let w = [u.x - bi[0] * b, u.y - bi[1] * b, u.z - bi[2] * b];
-            // the cell in the brick; w rounds to BRICK on a brick's upper face (f32), which is the last cell
+            // the cell in the brick; the clamp is a guard: w < BRICK inside the grid (BRICK = 8 makes u / 8 and u - 8 bi exact)
             let c = w.map(|x| (x.floor() as usize).min(BRICK - 1));
             return Some((li, k as usize, w, c));
         }
