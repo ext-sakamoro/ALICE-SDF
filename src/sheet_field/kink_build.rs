@@ -15,6 +15,9 @@
 //!   `f` in the cell; `s_i` are the stored values, so the quantisation is already inside `dev_f`) and `g_f = sum_k min(n_fk lo_k, n_fk hi_k)` (`lo`, `hi`: the min / max of the cell's 4 edge
 //!   differences over `h` per axis, the bounds of the interpolant's gradient), and the cell is an s cell when for
 //!   some `f` `g_f <= 0` or `dev_f / g_f > eps`: the interpolant's zero may lie farther than `eps` from the surface.
+//!   Every `d_b` cell is an s cell too: its crossings are accepted by the exact `d_b`, so the crossing's position must
+//!   come from the same triangles (an interpolated zero within `eps` along the normal can still lie past the rim along a
+//!   grazing ray, where the exact `d_b` refuses it and the sheet misses its own face).
 //!
 //! References per cell (centre `c`, diagonal `D`, `d_c` = distance from `c` to the sheet, `rho` = distance from `c` to
 //! the rim): triangles whose bounding sphere (centroid, farthest corner) reaches within `R1 = d_c + D`; for `d_b`
@@ -445,6 +448,14 @@ pub fn kink_sheet(geom: &SheetGeom, sheet: &Sheet, eps: f64) -> (Option<KinkReco
                     st.s_slope_le0 += 1;
                 }
             }
+        }
+    }
+    // every d_b cell also carries the exact s: a crossing there is judged by the exact d_b, so where along the ray it
+    // lies must come from the same triangles; the interpolated s can put the zero of a grazing ray past the rim, where
+    // the exact d_b exceeds step / 2 and the sheet misses its own face
+    for v in cells.values_mut() {
+        if v.1 & CELL_DB != 0 {
+            v.1 |= CELL_S;
         }
     }
     if cells.is_empty() {
