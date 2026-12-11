@@ -12,7 +12,7 @@
 use alice_sdf::sheet_field::build::{band, level_from_fn, sheet};
 use alice_sdf::sheet_field::kink::{KinkError, KinkFile, KinkSheet, ASKC_VERSION};
 use alice_sdf::sheet_field::kink_build::{
-    kink_sheet, write_askc, write_askc_with_provenance, SheetGeom,
+    kink_sheet, s_cell_boxes, write_askc, write_askc_with_provenance, SheetGeom,
 };
 use alice_sdf::sheet_field::{MarchResult, RootMode, SheetField, ValidRule};
 use glam::{DVec3, Vec3};
@@ -833,4 +833,39 @@ fn kink_cells_without_the_banded_attributes_are_refused_at_attach() {
         Err(e) => panic!("refused as another error: {e}"),
         Ok(_) => panic!("kink cells without face UVs were attached to a banded sheet"),
     }
+}
+
+/// `s_cell_boxes` lists exactly the cells `kink_sheet` flags with the s flag (the same marking, shared): on the sharp fold
+/// the counts agree and are non-zero, and every box has the level's cell size.
+#[test]
+fn s_cell_boxes_are_the_s_cells_kink_sheet_flags() {
+    let (v, f, rim) = fold(20f64.to_radians());
+    let geom = SheetGeom {
+        verts: &v,
+        faces: &f,
+        rim: &rim,
+        slab: 2.0 * f64::from(H),
+        uv: None,
+        nrm: None,
+    };
+    let ks = KinkSheet::from_geom(&geom);
+    let tris: Vec<u32> = (0..f.len() as u32).collect();
+    let segs: Vec<u32> = (0..rim.len() as u32).collect();
+    let lv = level_from_fn(
+        Vec3::new(-1.013, -1.021, -1.007),
+        H,
+        [3, 2, 2],
+        |_c, _e| true,
+        |p| {
+            let (s, db, _) = ks.eval_all(p.as_dvec3(), &tris, &segs).expect("faces");
+            vec![s as f32, db as f32]
+        },
+    )
+    .unwrap();
+    let sh = sheet(vec![lv]).unwrap();
+    let (_, st) = kink_sheet(&geom, &sh, 0.01);
+    let boxes = s_cell_boxes(&geom, &sh, 0.01);
+    assert!(st.s_cells > 0, "{st:?}");
+    assert_eq!(boxes.len(), st.s_cells, "{st:?}");
+    assert!(boxes.iter().all(|(_, h)| (*h - f64::from(H)).abs() < 1e-12));
 }
