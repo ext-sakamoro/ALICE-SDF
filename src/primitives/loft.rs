@@ -76,9 +76,9 @@ impl std::fmt::Display for LoftError {
 
 impl std::error::Error for LoftError {}
 
-/// A curve section's inputs to the bound: its knots, the frame's largest turn, the ends' fade spans
-/// and the caps' `[o_u, o_v, w, σ]`
-type CurveInputs<'a> = (&'a [f32], f32, [(f32, f32); 2], [[f32; 4]; 2]);
+/// A curve section's inputs to the bound: its knots, the frame's largest turn, the ends' fade spans,
+/// the caps' `[o_u, o_v, w, σ]` and the certificate ([`CurveCert::to_flat`]; empty in polar mode)
+type CurveInputs<'a> = (&'a [f32], f32, [(f32, f32); 2], [[f32; 4]; 2], &'a [f32]);
 
 /// The version of the loft's bound law
 ///
@@ -119,6 +119,10 @@ pub struct LoftBounds {
     /// Curve-mode caps per end: `[o_u, o_v, w, σ]` (apex offset in the end frame, the end section's
     /// erosion depth, the shear's Lipschitz factor); zeros for a flat end and in polar mode
     pub cap_curve: [[f32; 4]; 2],
+    /// Curve mode: the certified section distance's certificate ([`CurveCert::to_flat`]), derived from
+    /// the rows and knots by [`validate_curves`] on build and on load, never stored; empty in polar mode
+    #[serde(skip)]
+    pub cert: Vec<f32>,
 }
 
 /// The stored form of [`LoftBounds`], checked on load
@@ -198,6 +202,7 @@ impl TryFrom<LoftBoundsStored> for LoftBounds {
             reach: b.reach,
             pieces: b.pieces,
             cap_curve: b.cap_curve,
+            cert: Vec::new(),
         })
     }
 }
@@ -516,6 +521,7 @@ pub fn flatten(
     v.extend_from_slice(&b.bknots);
     v.extend_from_slice(section_knots);
     v.extend_from_slice(&b.pieces);
+    v.extend_from_slice(&b.cert);
     v
 }
 
@@ -548,6 +554,8 @@ struct Loft<'a> {
     sknots: &'a [f32],
     /// the far bound's pieces
     pieces: &'a [f32],
+    /// curve mode: the certificate ([`CurveCert::to_flat`])
+    cert: &'a [f32],
 }
 
 impl<'a> Loft<'a> {
@@ -601,6 +609,20 @@ impl<'a> Loft<'a> {
                     + if f[13] > 0.0 { kr } else { 0 }
                     + if curve { kh + 1 } else { 0 };
                 &f[at..at + f[16] as usize * PIECE_FLOATS]
+            },
+            cert: {
+                let at = HEAD
+                    + 3 * n
+                    + kr * w
+                    + kr
+                    + if f[13] > 0.0 { kr } else { 0 }
+                    + if curve { kh + 1 } else { 0 }
+                    + f[16] as usize * PIECE_FLOATS;
+                if curve {
+                    &f[at..at + CERT_HEAD + kh]
+                } else {
+                    &[]
+                }
             },
         }
     }
@@ -897,14 +919,16 @@ impl<'a> Loft<'a> {
         closed_curve_on_span(&|x| self.section_point(i0, b, x), &|x| self.sknot(x), j, t)
     }
 
-    /// The signed distance in the section plane at `s` from `q` to the section curve (see [`closed_curve_distance`])
-    fn curve_distance(&self, s: f32, q: Vec2) -> f32 {
+    /// The certified signed distance in the section plane at `s` from `q` to the section curve and its `δ`
+    /// (see [`closed_curve_signed_delta`]: within `2δ` of the true one, its sign when not 0, never larger)
+    fn curve_distance(&self, s: f32, q: Vec2) -> (f32, f32) {
         let (i0, b) = self.row_weights(s);
-        closed_curve_distance(
+        closed_curve_signed_delta(
             self.kh as isize,
             &|x| self.section_point(i0, &b, x),
             &|x| self.sknot(x),
             q,
+            &CurveCert::from_flat(self.cert),
         )
     }
 
@@ -930,11 +954,26 @@ impl<'a> Loft<'a> {
         let h = r.dot(out);
         // the section at height h is the end section moved toward the apex by o h/H
         let q = Vec2::new(r.dot(nn), r.dot(bb)) - Vec2::new(ou, ov) * (h / hh);
-        let d = self.curve_distance(s, q);
-        let x = (d + w).law_max(0.0) / w;
+        // the true section distance d lies in [d_lo, d_hi] (|v − d| ≤ 2δ, d has v's sign when v ≠ 0); the
+        // dome is non-decreasing in d (and f32 rounding keeps that), so its true value lies between the
+        // dome at the two ends: the end nearer 0, or 0 when they straddle it, is never larger than the
+        // true value and has its sign (a zero band where |dome| is within the dome's change over 4δ)
+        let (v, delta) = self.curve_distance(s, q);
+        let d_lo = if v > 0.0 { v } else { v - 2.0 * delta };
+        let d_hi = if v < 0.0 { v } else { v + 2.0 * delta };
         let y = h / hh;
-        let v = ((x * x + y * y).sqrt() - 1.0) * w.law_min(hh) / sigma;
-        v.law_max(-h)
+        let dome = |d: f32| {
+            let x = (d + w).law_max(0.0) / w;
+            (((x * x + y * y).sqrt() - 1.0) * w.law_min(hh) / sigma).law_max(-h)
+        };
+        let (lo, hi) = (dome(d_lo), dome(d_hi));
+        if lo > 0.0 {
+            lo
+        } else if hi < 0.0 {
+            hi
+        } else {
+            0.0
+        }
     }
 
     fn dome(&self, p: Vec3, e: usize) -> f32 {
@@ -972,7 +1011,9 @@ impl<'a> Loft<'a> {
             (1.0, 0.0)
         };
         let d2 = if self.curve {
-            self.curve_distance(s, Vec2::new(u, v))
+            // never larger than the true section distance and of its sign: the field below is odd and
+            // non-decreasing in d₂, so it keeps both (the bounds hold for the true field)
+            self.curve_distance(s, Vec2::new(u, v)).0
         } else {
             let g = (rho - self.radius(s, c1, s1)).law_max(self.core);
             g / self.l2
@@ -1275,12 +1316,42 @@ impl CurveCert {
         8.0 * f32::EPSILON * (self.scale + d.abs())
     }
 
-    /// `δ = ε_f + τ + ρ(d)`, rounded up: the returned value is the lower bound less `δ`
+    /// `δ = ε_f + τ + ρ(d + ε_f + τ)` at a lower bound `d`, rounded up: the returned value is the lower
+    /// bound less `δ` (`ρ` is taken at the largest the true distance can be, `d + τ + ρ ≤ d + τ + ε_f`)
     #[must_use]
     pub fn delta(&self, d: f32) -> f32 {
-        (self.eps_f + self.tau + self.rho(d)) * (1.0 + 4.0 * f32::EPSILON)
+        (self.eps_f + self.tau + self.rho(d.abs() + self.eps_f + self.tau))
+            * (1.0 + 4.0 * f32::EPSILON)
+    }
+
+    /// The certificate as floats for a flat block: `τ, ε_f, scale, sign_depth`, then `D_j` per span
+    #[must_use]
+    pub fn to_flat(&self) -> Vec<f32> {
+        let mut v = vec![self.tau, self.eps_f, self.scale, self.sign_depth as f32];
+        v.extend(self.leaf_depth.iter().map(|d| *d as f32));
+        v
+    }
+
+    /// The certificate read back from [`CurveCert::to_flat`] (`nodes` recomputed from the depths)
+    #[must_use]
+    pub fn from_flat(f: &[f32]) -> Self {
+        let leaf_depth: Vec<u32> = f[CERT_HEAD..].iter().map(|d| *d as u32).collect();
+        let nodes = leaf_depth
+            .iter()
+            .fold(0u64, |a, d| a.saturating_add(1u64 << (d + 1)));
+        Self {
+            tau: f[0],
+            eps_f: f[1],
+            scale: f[2],
+            sign_depth: f[3] as u32,
+            leaf_depth,
+            nodes,
+        }
     }
 }
+
+/// Floats before the per-span depths in [`CurveCert::to_flat`]
+pub const CERT_HEAD: usize = 4;
 
 /// The distance from `q` to the segment `a b`
 #[inline]
@@ -1347,8 +1418,8 @@ pub(crate) fn closed_curve_bounds(
 }
 
 /// The closed curve's inscribed sign polygon: every span split into `2^sign_depth` chords at even
-/// parameter steps, starting at `C(knot(0))` (the polygon is within `ε_f` of the curve); the last point
-/// closes the loop onto the first
+/// parameter steps, starting at `C(knot(0))` (the polygon is within `ε_f` of the curve), then a chord
+/// from the last point back to the first
 pub(crate) fn closed_curve_sign_polygon(
     m: isize,
     point: &impl Fn(isize) -> Vec2,
@@ -1365,6 +1436,8 @@ pub(crate) fn closed_curve_sign_polygon(
             poly.push(closed_curve_on_span(point, knot, j, t).0);
         }
     }
+    // the closing chord back to the first point (the last point is the same curve point, up to rounding)
+    poly.push(poly[0]);
     poly
 }
 
@@ -1426,7 +1499,13 @@ impl SignPolygon {
 }
 
 /// Whether `q` is inside the closed curve by the even-odd rule on its sign polygon
-/// ([`closed_curve_sign_polygon`]; the answer is the curve's own wherever `q` is farther than `ε_f` from it)
+/// ([`closed_curve_sign_polygon`]), without making every chord: the chords of span `j` (its start point,
+/// the previous span's last, and its own points) lie in the box of the span's control points `j − 1 … j + 2`
+/// (the curve lies in their hull), grown by `margin` for rounding. A box the ray from `q` (toward `+x`)
+/// cannot meet adds no crossing; a box wholly to the ray's side crosses it once per straddling chord, so
+/// the span's parity is whether its start and end points are on different sides of `q.y`. Only a box
+/// holding `q` is split into its chords. The same parity as [`SignPolygon::inside`] on the whole polygon
+/// (the same points, the same crossing test)
 pub(crate) fn closed_curve_inside(
     m: isize,
     point: &impl Fn(isize) -> Vec2,
@@ -1434,13 +1513,61 @@ pub(crate) fn closed_curve_inside(
     q: Vec2,
     sign_depth: u32,
 ) -> bool {
-    SignPolygon::new(closed_curve_sign_polygon(m, point, knot, sign_depth)).inside(q)
+    let steps = 1u32 << sign_depth;
+    let cross = |prev: Vec2, c: Vec2| {
+        (prev.y > q.y) != (c.y > q.y)
+            && q.x < (c.x - prev.x) * (q.y - prev.y) / (c.y - prev.y) + prev.x
+    };
+    let first = closed_curve_on_span(point, knot, 0, knot(0)).0;
+    let mut start = first;
+    let mut inside = false;
+    for j in 0..m {
+        let (k0, k1) = (knot(j), knot(j + 1));
+        let at = |k: u32| {
+            closed_curve_on_span(point, knot, j, k0 + (k1 - k0) * (k as f32 / steps as f32)).0
+        };
+        let end = at(steps);
+        let (mut lo, mut hi) = (Vec2::splat(f32::INFINITY), Vec2::splat(f32::NEG_INFINITY));
+        for k in 0..4 {
+            let c = point(j - 1 + k);
+            lo = lo.law_min(c);
+            hi = hi.law_max(c);
+        }
+        let margin = 64.0
+            * f32::EPSILON
+            * (lo.abs().max_element().law_max(hi.abs().max_element()) + q.abs().max_element());
+        if q.y < lo.y - margin || q.y > hi.y + margin || q.x > hi.x + margin {
+            // no chord straddles q.y, or every crossing is behind q
+        } else if q.x < lo.x - margin {
+            if (start.y > q.y) != (end.y > q.y) {
+                inside = !inside;
+            }
+        } else {
+            let mut prev = start;
+            for k in 1..steps {
+                let c = at(k);
+                if cross(prev, c) {
+                    inside = !inside;
+                }
+                prev = c;
+            }
+            if cross(prev, end) {
+                inside = !inside;
+            }
+        }
+        start = end;
+    }
+    if cross(start, first) {
+        inside = !inside;
+    }
+    inside
 }
 
 /// The certified signed distance from `q` to the closed curve: negative inside (even-odd on the sign
 /// polygon), its magnitude the certified lower bound less `δ` and never below 0. So `|value|` never
 /// exceeds the true distance, and `value` is within `2δ` of the true signed distance (where the sign
 /// polygon can disagree with the curve the true distance is under `ε_f ≤ δ`, and the value is 0)
+#[cfg(test)]
 pub(crate) fn closed_curve_signed(
     m: isize,
     point: &impl Fn(isize) -> Vec2,
@@ -1448,14 +1575,31 @@ pub(crate) fn closed_curve_signed(
     q: Vec2,
     cert: &CurveCert,
 ) -> f32 {
+    closed_curve_signed_delta(m, point, knot, q, cert).0
+}
+
+/// [`closed_curve_signed`] and its `δ`: `|value − d| ≤ 2δ` for the true signed distance `d`, and
+/// `value` has `d`'s sign when it is not 0. With `lo ≤ dist ≤ lo + τ + ρ` and `δ = ε_f + τ + ρ ≥ τ + ρ`:
+/// where the sign polygon agrees with the curve, `|value| = max(lo − δ, 0) ≤ dist` and
+/// `dist − |value| ≤ τ + ρ + δ ≤ 2δ`; where it disagrees, `dist ≤ ε_f ≤ δ`, so `lo − δ ≤ 0`, the value is
+/// 0 and `|value − d| = dist ≤ 2δ`
+pub(crate) fn closed_curve_signed_delta(
+    m: isize,
+    point: &impl Fn(isize) -> Vec2,
+    knot: &impl Fn(isize) -> f32,
+    q: Vec2,
+    cert: &CurveCert,
+) -> (f32, f32) {
     let upper = closed_curve_distance(m, point, knot, q).abs();
     let (lo, _, _) = closed_curve_bounds(m, point, knot, q, upper, cert);
-    let mag = (lo - cert.delta(lo)).law_max(0.0);
-    if closed_curve_inside(m, point, knot, q, cert.sign_depth) {
+    let delta = cert.delta(lo);
+    let mag = (lo - delta).law_max(0.0);
+    let v = if mag > 0.0 && closed_curve_inside(m, point, knot, q, cert.sign_depth) {
         -mag
     } else {
         mag
-    }
+    };
+    (v, delta)
 }
 
 /// A row's polar radius at the angle with cosine and sine `(c1, s1)`: the rotation recurrence
@@ -1659,6 +1803,7 @@ pub fn validate(
             rmax + dmax,
             [(end[0].0, end[0].1), (end[1].0, end[1].1)],
             [[0.0; 4]; 2],
+            &[],
         ),
     )?;
     Ok((flat_rows, b))
@@ -1832,6 +1977,9 @@ pub fn validate_curves(
         cap_curve[e] = [ou, ov, w, 0.5 * c + (1.0 + 0.25 * c * c).sqrt()];
         heights[e] = hh;
     }
+    let cert = curve_loft_cert(rows, section_knots)
+        .map_err(|e| LoftError(e.to_string()))?
+        .to_flat();
     let reach = rmax
         + (0..2)
             .map(|e| heights[e] + Vec2::new(caps[e][1], caps[e][2]).length())
@@ -1845,9 +1993,63 @@ pub fn validate_curves(
         &steps,
         rmax,
         (1.0, NO_CORE, [1.0, 1.0], reach),
-        (section_knots, cder, [(0.0, 0.0); 2], cap_curve),
+        (section_knots, cder, [(0.0, 0.0); 2], cap_curve, &cert),
     )?;
     Ok((flat_rows, b))
+}
+
+/// The certificate of a curve loft's sections: every section is a convex blend of four rows (the end
+/// rows reflected, `2c₀ − c₁` and `2c_{k−1} − c_{k−2}`, as the field reads them), so on span `j` its
+/// `‖C''‖` is at most the largest over those rows of `‖C''‖` at the span's two ends (`C''` is linear on a
+/// span); the scale is the diagonal of the box of every row's control points, reflected ones included
+///
+/// # Errors
+/// [`CurveBudgetError`] when the work per distance would pass [`CURVE_NODE_CEILING`]
+pub fn curve_loft_cert(
+    rows: &[Vec<Vec2>],
+    section_knots: &[f32],
+) -> Result<CurveCert, CurveBudgetError> {
+    let k = rows.len();
+    let m = rows[0].len();
+    let mut all: Vec<Vec<Vec2>> = Vec::with_capacity(k + 2);
+    all.push(
+        rows[0]
+            .iter()
+            .zip(&rows[1])
+            .map(|(a, b)| 2.0 * *a - *b)
+            .collect(),
+    );
+    all.extend(rows.iter().cloned());
+    all.push(
+        rows[k - 1]
+            .iter()
+            .zip(&rows[k - 2])
+            .map(|(a, b)| 2.0 * *a - *b)
+            .collect(),
+    );
+    let period = section_knots[m] - section_knots[0];
+    let knot = |i: isize| {
+        let r = i.rem_euclid(m as isize);
+        section_knots[r as usize] + ((i - r) / m as isize) as f32 * period
+    };
+    let (mut lo, mut hi) = (Vec2::splat(f32::INFINITY), Vec2::splat(f32::NEG_INFINITY));
+    for p in all.iter().flatten() {
+        lo = lo.law_min(*p);
+        hi = hi.law_max(*p);
+    }
+    let second = |j: isize| {
+        all.iter()
+            .map(|row| {
+                let point = |i: isize| row[i.rem_euclid(m as isize) as usize];
+                let (_, _, a) = closed_curve_on_span(&point, &knot, j, knot(j));
+                let (_, _, b) = closed_curve_on_span(&point, &knot, j, knot(j + 1));
+                a.length().law_max(b.length())
+            })
+            .fold(0.0f32, f32::law_max)
+            // the blend's rounding: the depth only sizes the leaves, the bound itself reads ‖C''‖ live
+            * (1.0 + 1.0e-4)
+    };
+    CurveCert::new(m as isize, &knot, &second, (hi - lo).length())
 }
 
 /// Bernstein coefficients on `[0, 1]` of the polynomial `Σ a_j t^j` restricted to `[u0, u1]`
@@ -2029,7 +2231,7 @@ fn finish(
     steps: &[f32],
     rmax: f32,
     (l2, core, lq, reach): (f32, f32, [f32; 2], f32),
-    (sknots, ang, ends, cap_curve): CurveInputs<'_>,
+    (sknots, ang, ends, cap_curve, cert): CurveInputs<'_>,
 ) -> Result<LoftBounds, LoftError> {
     let err = |s: String| Err(LoftError(s));
     let kr = flat_rows.len() / section.width();
@@ -2046,9 +2248,11 @@ fn finish(
         reach: 0.0,
         pieces: Vec::new(),
         cap_curve: [[0.0; 4]; 2],
+        cert: Vec::new(),
     };
     let provisional = LoftBounds {
         cap_curve,
+        cert: cert.to_vec(),
         ..provisional
     };
     let block = flatten(axis, up, section, flat_rows, sknots, caps, &provisional);
@@ -2224,6 +2428,7 @@ fn finish(
         reach,
         pieces,
         cap_curve,
+        cert: cert.to_vec(),
     })
 }
 
@@ -2595,6 +2800,71 @@ mod tests {
         inside
     }
 
+    /// oracle: the whole sign polygon (every chord, [`SignPolygon::inside`]); the box skipping of
+    /// [`closed_curve_inside`] must give the same parity at every point, including points on the box
+    /// edges and next to the curve
+    #[test]
+    fn the_box_skipping_sign_test_matches_the_whole_polygon() {
+        let mut st: u64 = 11;
+        let mut rnd = || {
+            st = st
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            ((st >> 40) as f32) / ((1u64 << 24) as f32)
+        };
+        let shapes: Vec<Vec<Vec2>> =
+            vec![star(7, 1.0, 0.45), star(5, 2.0, 0.3), star(12, 0.5, 0.48)];
+        let (mut compared, mut near) = (0usize, 0usize);
+        for (si, ctrl) in shapes.iter().enumerate() {
+            let (m, point, uknot) = uniform(ctrl);
+            // non-uniform knots too (the loft's section knots): uneven steps of 0.4 to 1.6
+            let base: Vec<f32> = (0..=m)
+                .scan(0.0f32, |acc, j| {
+                    let v = *acc;
+                    *acc += 0.4 + 1.2 * (((j as usize * 7 + si * 3) % 5) as f32 / 4.0);
+                    Some(v)
+                })
+                .collect();
+            let period = base[m as usize];
+            let nknot = |i: isize| {
+                let r = i.rem_euclid(m);
+                base[r as usize] + ((i - r) / m) as f32 * period
+            };
+            for (sd, knot) in [
+                (3u32, &uknot as &dyn Fn(isize) -> f32),
+                (6, &uknot),
+                (5, &nknot),
+            ] {
+                let poly = SignPolygon::new(closed_curve_sign_polygon(m, &point, &knot, sd));
+                let mut pts: Vec<Vec2> = (0..3000)
+                    .map(|_| Vec2::new(rnd() * 5.0 - 2.5, rnd() * 5.0 - 2.5))
+                    .collect();
+                // on the polygon's vertices' heights and next to its vertices
+                for p in poly.pts.iter().step_by(3) {
+                    pts.push(Vec2::new(p.x - 1e-3, p.y));
+                    pts.push(*p + Vec2::splat(1e-6));
+                    near += 2;
+                }
+                for c in ctrl {
+                    pts.push(*c);
+                    pts.push(Vec2::new(c.x - 0.5, c.y));
+                }
+                for q in pts {
+                    assert_eq!(
+                        closed_curve_inside(m, &point, &knot, q, sd),
+                        poly.inside(q),
+                        "depth {sd} at {q:?}"
+                    );
+                    compared += 1;
+                }
+            }
+        }
+        assert!(
+            compared > 18_000 && near > 1000,
+            "compared {compared}, near {near}"
+        );
+    }
+
     // oracle: the true signed distance from the f64 evaluation and an f64 even-odd sign; the
     // certified value never exceeds it in magnitude, has its sign wherever it is not 0, and is within
     // 2δ of it
@@ -2924,7 +3194,7 @@ mod tests {
                     best = best.min((d.curve_on_span(i0, &w, j, t).0 - q).length());
                 }
             }
-            let got = d.curve_distance(0.5, q).abs();
+            let got = d.curve_distance(0.5, q).0.abs();
             if (got - best).abs() > wd.0 {
                 wd = ((got - best).abs(), q, got, best);
             }
