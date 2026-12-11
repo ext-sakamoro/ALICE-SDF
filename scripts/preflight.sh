@@ -637,6 +637,10 @@ ALICE_SDF_REQUIRE_GPU=1 cargo test --features gpu --test test_sheet_field_dispat
 python3 scripts/libtest_count.py "${TMPDIR:-/tmp}/sdf-test_sheet_field_dispatch.log" --min 9 --what test_sheet_field_dispatch
 ALICE_SDF_REQUIRE_GPU=1 cargo test --features gpu --test test_sheet_field_dispatch_abandon -- --nocapture 2>&1 | tee "${TMPDIR:-/tmp}/sdf-test_sheet_field_dispatch_abandon.log"
 python3 scripts/libtest_count.py "${TMPDIR:-/tmp}/sdf-test_sheet_field_dispatch_abandon.log" --min 1 --what test_sheet_field_dispatch_abandon
+ALICE_SDF_REQUIRE_GPU=1 cargo test --features gpu --test test_sheet_field_shared_loss -- --nocapture 2>&1 | tee "${TMPDIR:-/tmp}/sdf-test_sheet_field_shared_loss.log"
+python3 scripts/libtest_count.py "${TMPDIR:-/tmp}/sdf-test_sheet_field_shared_loss.log" --min 1 --what test_sheet_field_shared_loss
+ALICE_SDF_REQUIRE_GPU=1 cargo test --lib --features "glsl,hlsl,gpu,texture-fit" sheet_field::gpu::tests -- --nocapture --test-threads=1 2>&1 | tee "${TMPDIR:-/tmp}/sdf-sheet-gpu-unit.log"
+python3 scripts/gpu_test_count.py "${TMPDIR:-/tmp}/sdf-sheet-gpu-unit.log" --ran 8 --max-skipped 0
 ALICE_SDF_REQUIRE_GPU=1 cargo test --features gpu --test test_sheet_field_graze -- --nocapture 2>&1 | tee "${TMPDIR:-/tmp}/sdf-test_sheet_field_graze.log"
 python3 scripts/libtest_count.py "${TMPDIR:-/tmp}/sdf-test_sheet_field_graze.log" --min 1 --what test_sheet_field_graze
 ALICE_SDF_REQUIRE_GPU=1 cargo test --features gpu --test test_sheet_field_graze_budget -- --nocapture 2>&1 | tee "${TMPDIR:-/tmp}/sdf-test_sheet_field_graze_budget.log"

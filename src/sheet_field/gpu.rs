@@ -255,6 +255,9 @@ pub struct SheetFieldResources {
     eval_pipeline: wgpu::ComputePipeline,
     march_pipeline: wgpu::ComputePipeline,
     layout: wgpu::BindGroupLayout,
+    /// Held from a dispatch's push_error_scope to its pop_error_scope: wgpu keeps one error-scope stack per device, not
+    /// per thread, so two fields on the shared device must not interleave there (one per device)
+    scope: std::sync::Arc<std::sync::Mutex<()>>,
     max_live: u32,
     control: std::sync::Mutex<DispatchControl>,
     marker: std::sync::atomic::AtomicU32,
@@ -1002,6 +1005,189 @@ pub fn storage_binding_limit() -> Result<u64, GpuError> {
     Ok(u64::from(l.max_storage_buffer_binding_size).min(l.max_buffer_size))
 }
 
+/// The process's shared sheet-field device and its compiled programs (design: one device and one compile per distinct
+/// program text, instead of a device and a 4-6 s compile per field). Every [`GpuSheetField::new`] uses it;
+/// [`GpuSheetField::new_isolated`] does not.
+struct SharedSheetGpu {
+    context: GpuContext,
+    layout: wgpu::BindGroupLayout,
+    pipeline_layout: wgpu::PipelineLayout,
+    /// The compiled (eval_main, march_main) pair per program text. The key is the whole WGSL text after any edit: it
+    /// carries every compile input (max_live, the step margin, MIN_STEP, the masked floors, the walk cap, the level
+    /// and kink caps, the BVH leaf, a test's edit), so two fields share a program only when they would compile the
+    /// same text.
+    programs: std::collections::BTreeMap<String, (wgpu::ComputePipeline, wgpu::ComputePipeline)>,
+    /// The shared device's error-scope lock (see [`SheetFieldResources`])
+    scope: std::sync::Arc<std::sync::Mutex<()>>,
+}
+
+/// Lock order: [`SHARED_SHEET_GPU`] before a field's error-scope lock; a dispatch takes the scope lock only, and nothing
+/// takes [`SHARED_SHEET_GPU`] while holding a scope lock. Lookup and compile both run under it, so the process compiles at
+/// most one march program at a time.
+static SHARED_SHEET_GPU: std::sync::Mutex<Option<SharedSheetGpu>> = std::sync::Mutex::new(None);
+
+/// The first field whose dispatch ended in an abandoned device (the thread's name: the test's name under cargo test)
+static FIRST_DEVICE_LOSS: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Compiles of each program text by the shared cache (tests count them per text, so tests running in parallel do not
+/// disturb each other's counts)
+#[cfg(test)]
+static SHARED_COMPILES: std::sync::Mutex<Option<std::collections::BTreeMap<String, usize>>> =
+    std::sync::Mutex::new(None);
+
+/// A lock that a panic left poisoned is taken as it is. Every guarded value here is consistent at any panic point (a
+/// cache entry is inserted only after its compile returned; the scope lock guards no data), and the recovery is said.
+fn lock_recovering<'a, T>(m: &'a std::sync::Mutex<T>, what: &str) -> std::sync::MutexGuard<'a, T> {
+    m.lock().unwrap_or_else(|p| {
+        eprintln!("sheet field: {what} recovered after a panic while it was held");
+        p.into_inner()
+    })
+}
+
+/// Record the first field whose dispatch abandoned its device, so every later refusal names it.
+fn note_first_loss() {
+    let mut first = lock_recovering(&FIRST_DEVICE_LOSS, "the first-loss record");
+    if first.is_none() {
+        *first = Some(
+            std::thread::current()
+                .name()
+                .unwrap_or("an unnamed thread")
+                .to_string(),
+        );
+    }
+}
+
+fn first_loss_note() -> String {
+    lock_recovering(&FIRST_DEVICE_LOSS, "the first-loss record")
+        .as_ref()
+        .map_or_else(String::new, |w| format!(" (first lost by {w})"))
+}
+
+/// The sheet field's bind group layout and pipeline layout on `device`.
+fn sheet_layouts(device: &wgpu::Device) -> (wgpu::BindGroupLayout, wgpu::PipelineLayout) {
+    let ro = wgpu::BufferBindingType::Storage { read_only: true };
+    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("sheet field layout"),
+        entries: &[
+            entry(0, wgpu::BufferBindingType::Uniform),
+            entry(1, ro),
+            entry(2, ro),
+            entry(3, ro),
+            entry(4, ro),
+            entry(5, ro),
+            entry(6, ro),
+            entry(7, wgpu::BufferBindingType::Storage { read_only: false }),
+        ],
+    });
+    let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("sheet field"),
+        bind_group_layouts: &[&layout],
+        push_constant_ranges: &[],
+    });
+    (layout, pl)
+}
+
+/// Compile the (eval_main, march_main) pair of `source` on `context`.
+fn compile_programs(
+    context: &GpuContext,
+    pl: &wgpu::PipelineLayout,
+    source: &str,
+) -> Result<(wgpu::ComputePipeline, wgpu::ComputePipeline), GpuError> {
+    let module = context.shader_module_with_ceiling(
+        MARCH_KERNEL,
+        wgpu::ShaderSource::Wgsl(source.to_string().into()),
+        &march_maxima(),
+        march_ceiling(),
+    )?;
+    let pipe = |entry_point: &str| {
+        context
+            .device()
+            .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(entry_point),
+                layout: Some(pl),
+                module: &module,
+                entry_point: Some(entry_point),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                cache: None,
+            })
+    };
+    Ok((pipe("eval_main"), pipe("march_main")))
+}
+
+type Programs = (
+    GpuContext,
+    wgpu::BindGroupLayout,
+    wgpu::ComputePipeline,
+    wgpu::ComputePipeline,
+    std::sync::Arc<std::sync::Mutex<()>>,
+);
+
+/// The context, layout, program pair and error-scope lock a field is built on: its own device (`isolated`, and always
+/// on wasm), or the process's shared device with the program compiled once per text. A shared device that a read
+/// abandoned or that the driver lost is dropped from the cache and replaced through [`sheet_context`], which refuses
+/// while abandoned work still runs; that refusal names the first field that lost a device.
+fn programs_for(source: &str, isolated: bool) -> Result<Programs, GpuError> {
+    if isolated || cfg!(target_arch = "wasm32") {
+        let context = sheet_context("ALICE-SDF sheet field (isolated)")?;
+        let (layout, pl) = sheet_layouts(context.device());
+        let (eval, march) = compile_programs(&context, &pl, source)?;
+        return Ok((
+            context,
+            layout,
+            eval,
+            march,
+            std::sync::Arc::new(std::sync::Mutex::new(())),
+        ));
+    }
+    let mut shared = lock_recovering(&SHARED_SHEET_GPU, "the shared sheet field program cache");
+    if shared
+        .as_ref()
+        .is_some_and(|s| s.context.is_abandoned() || crate::gpu_context::device_lost_in_process())
+    {
+        *shared = None;
+    }
+    if shared.is_none() {
+        let context = sheet_context("ALICE-SDF sheet field (shared)").map_err(|e| match e {
+            GpuError::DeviceCreation(m) => {
+                GpuError::DeviceCreation(format!("{m}{}", first_loss_note()))
+            }
+            other => other,
+        })?;
+        let (layout, pipeline_layout) = sheet_layouts(context.device());
+        *shared = Some(SharedSheetGpu {
+            context,
+            layout,
+            pipeline_layout,
+            programs: std::collections::BTreeMap::new(),
+            scope: std::sync::Arc::new(std::sync::Mutex::new(())),
+        });
+    }
+    let s = shared
+        .as_mut()
+        .ok_or_else(|| GpuError::DeviceCreation("the shared sheet field device".to_string()))?;
+    if !s.programs.contains_key(source) {
+        let pair = compile_programs(&s.context, &s.pipeline_layout, source)?;
+        #[cfg(test)]
+        {
+            let mut c = lock_recovering(&SHARED_COMPILES, "the compile counts");
+            *c.get_or_insert_with(std::collections::BTreeMap::new)
+                .entry(source.to_string())
+                .or_insert(0) += 1;
+        }
+        s.programs.insert(source.to_string(), pair);
+    }
+    let (eval, march) = s.programs[source].clone();
+    let out = (
+        s.context.clone(),
+        s.layout.clone(),
+        eval,
+        march,
+        s.scope.clone(),
+    );
+    drop(shared);
+    Ok(out)
+}
+
 impl GpuSheetField {
     /// Upload `field` and build the pipelines.
     pub fn new(field: &SheetField) -> Result<Self, GpuError> {
@@ -1027,6 +1213,21 @@ impl GpuSheetField {
         Ok(g)
     }
 
+    /// [`Self::new`] on a device of its own, outside the process's shared device and program cache: for a caller
+    /// that sets per-device state (a wait bound that may abandon the device, a dispatch the device refuses), so that
+    /// state cannot reach any other field.
+    pub fn new_isolated(field: &SheetField) -> Result<Self, GpuError> {
+        let g = Self::build_on(field, &|src| src, true)?;
+        let rows = adapter_speeds()?;
+        let row = adapter_speed_row(&rows, g.context().adapter_info())?;
+        check_admission(row, DISPATCH_WAIT)?;
+        if let Ok(mut c) = g.control.lock() {
+            c.ns_per_tick = row.ns_per_tick;
+            c.speed_source = row.source.clone();
+        }
+        Ok(g)
+    }
+
     /// [`Self::new`] on a device whose march time per work tick is `ns_per_tick` in place of the speed table's (a
     /// test gives it to stand for a slower or faster device): refused by [`check_device_speed`] against
     /// [`DISPATCH_WAIT`]. The work budget is [`MARCH_WORK_BUDGET`] whatever the speed.
@@ -1042,6 +1243,15 @@ impl GpuSheetField {
         Ok(g)
     }
 
+    /// Whether this field's device was abandoned by a read that went over its wait (the device is then not used again).
+    #[must_use]
+    #[doc(hidden)]
+    #[cfg(feature = "test-hooks")]
+    // ALLOW-UNWIRED: test hook compiled only with the test-hooks feature, called by the sheet field tests
+    pub fn device_abandoned(&self) -> bool {
+        self.context().is_abandoned()
+    }
+
     /// The march time per work tick this field's device was admitted with (see [`check_device_speed`]).
     #[must_use]
     #[cfg(feature = "test-hooks")]
@@ -1053,6 +1263,15 @@ impl GpuSheetField {
     /// [`Self::new`] with the march shader's text passed through `edit` first (the module's tests use it to break
     /// one property of the shader on purpose).
     fn build(field: &SheetField, edit: &dyn Fn(String) -> String) -> Result<Self, GpuError> {
+        Self::build_on(field, edit, false)
+    }
+
+    /// [`Self::build`] on a device of its own (`isolated`), or on the process's shared device and program cache.
+    fn build_on(
+        field: &SheetField,
+        edit: &dyn Fn(String) -> String,
+        isolated: bool,
+    ) -> Result<Self, GpuError> {
         let mut sheets = Vec::new();
         let mut levels = Vec::new();
         let (mut index, mut rows, mut qbytes, mut scoff) = (
@@ -1213,7 +1432,9 @@ impl GpuSheetField {
             bn_len: bvh.nodes.len() as u32,
         };
         let max_live = max_live_for(live_bound(field))?;
-        let context = sheet_context("ALICE-SDF sheet field")?;
+        let source = edit(march_shader_margin(max_live, field.step_margin()));
+        let (context, layout, eval_pipeline, march_pipeline, scope) =
+            programs_for(&source, isolated)?;
         let device = context.device();
         let max = u64::from(device.limits().max_storage_buffer_binding_size);
         for (name, len) in [
@@ -1236,45 +1457,6 @@ impl GpuSheetField {
             "sheet field scale-offset",
             bytemuck::cast_slice(&scoff),
         );
-        let ro = wgpu::BufferBindingType::Storage { read_only: true };
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("sheet field layout"),
-            entries: &[
-                entry(0, wgpu::BufferBindingType::Uniform),
-                entry(1, ro),
-                entry(2, ro),
-                entry(3, ro),
-                entry(4, ro),
-                entry(5, ro),
-                entry(6, ro),
-                entry(7, wgpu::BufferBindingType::Storage { read_only: false }),
-            ],
-        });
-        let module = context.shader_module_with_ceiling(
-            MARCH_KERNEL,
-            wgpu::ShaderSource::Wgsl(
-                edit(march_shader_margin(max_live, field.step_margin())).into(),
-            ),
-            &march_maxima(),
-            march_ceiling(),
-        )?;
-        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("sheet field"),
-            bind_group_layouts: &[&layout],
-            push_constant_ranges: &[],
-        });
-        let pipe = |entry_point: &str| {
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(entry_point),
-                layout: Some(&pl),
-                module: &module,
-                entry_point: Some(entry_point),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                cache: None,
-            })
-        };
-        let eval_pipeline = pipe("eval_main");
-        let march_pipeline = pipe("march_main");
         let resources = SheetFieldResources {
             n_sheets: sheets.len() as u32,
             rule: u32::from(field.rule == ValidRule::CellV1),
@@ -1287,6 +1469,7 @@ impl GpuSheetField {
             eval_pipeline,
             march_pipeline,
             layout,
+            scope,
             max_live,
             control: std::sync::Mutex::new(DispatchControl {
                 next: FIRST_DISPATCH,
@@ -1304,7 +1487,9 @@ impl GpuSheetField {
             }),
             marker: std::sync::atomic::AtomicU32::new(0),
         };
-        context.set_wait_limit(DISPATCH_WAIT);
+        if isolated {
+            context.set_wait_limit(DISPATCH_WAIT);
+        }
         Ok(context.hold(resources))
     }
 
@@ -1398,6 +1583,7 @@ impl GpuSheetField {
         }
         // a validation error (an invalid dispatch, buffer or binding) goes to this scope and becomes an error, instead
         // of the uncaptured-error handler (a panic by default, or nothing when a handler swallows it)
+        let scope = lock_recovering(&self.scope, "the device's error-scope lock");
         device.push_error_scope(wgpu::ErrorFilter::Validation);
         let b_u = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("sheet field uniforms"),
@@ -1463,20 +1649,33 @@ impl GpuSheetField {
         self.context().before_host_read(&mut enc);
         queue.submit(std::iter::once(enc.finish()));
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(e) = pollster::block_on(device.pop_error_scope()) {
+        let refused = pollster::block_on(device.pop_error_scope());
+        #[cfg(target_arch = "wasm32")]
+        let refused: Option<wgpu::Error> = {
+            drop(device.pop_error_scope());
+            None
+        };
+        drop(scope);
+        if let Some(e) = refused {
             return Err(GpuError::BufferMapping(format!(
                 "the sheet field dispatch was refused by the device: {e}"
             )));
         }
-        #[cfg(target_arch = "wasm32")]
-        drop(device.pop_error_scope());
         let slice = staging.slice(..);
         let (sender, receiver) = std::sync::mpsc::channel();
         slice.map_async(wgpu::MapMode::Read, move |r| {
             let _ = sender.send(r);
         });
-        if let Err(e) = self.context().wait_for_mapping(&receiver) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let waited = {
+            let limit = self.control.lock().map_or(DISPATCH_WAIT, |c| c.wait);
+            self.context().wait_for_mapping_within(&receiver, limit)
+        };
+        #[cfg(target_arch = "wasm32")]
+        let waited = self.context().wait_for_mapping(&receiver);
+        if let Err(e) = waited {
             if self.context().is_abandoned() {
+                note_first_loss();
                 let limit_ms = self.control.lock().map_or(0, |c| c.wait.as_millis() as u64);
                 return Err(GpuError::DispatchDidNotFinish {
                     rays: items,
@@ -1530,6 +1729,10 @@ impl GpuSheetField {
         if let Ok(mut c) = self.control.lock() {
             c.wait = wait;
         }
+        // a native read takes the limit from this field's control; the context's own limit (one per device, shared)
+        // is left alone, so one field cannot change another's (wasm reads through the context's limit, and has no
+        // shared device: every wasm field is built isolated)
+        #[cfg(target_arch = "wasm32")]
         self.context().set_wait_limit(wait);
     }
 
@@ -2918,16 +3121,8 @@ mod tests {
         )
         .unwrap();
         let f = SheetField::new(vec![sheet(vec![lv]).unwrap()], ValidRule::CellV1);
-        let g = match GpuSheetField::new(&f) {
-            Ok(g) => g,
-            Err(e) => {
-                assert!(
-                    std::env::var("ALICE_SDF_REQUIRE_GPU").is_err(),
-                    "ALICE_SDF_REQUIRE_GPU set but no GPU: {e}"
-                );
-                eprintln!("gpu-test: skipped (no GPU: {e})");
-                return;
-            }
+        let Some(g) = mark(GpuSheetField::new_isolated(&f)) else {
+            return;
         };
         let input = vec![[0.0f32, 0.0, 0.5, 0.0]; 64];
         // the same input through the checked path is fine
@@ -2993,18 +3188,52 @@ mod tests {
         (f, os)
     }
 
-    fn gpu_or_skip(f: &SheetField) -> Option<GpuSheetField> {
-        match GpuSheetField::new(f) {
-            Ok(g) => Some(g),
+    std::thread_local! {
+        static MARKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// The test's own name (the last part of the thread's name under libtest)
+    fn test_name() -> String {
+        std::thread::current()
+            .name()
+            .unwrap_or("unnamed")
+            .rsplit("::")
+            .next()
+            .unwrap_or("unnamed")
+            .to_string()
+    }
+
+    /// The `gpu-test:` line of this test (src/lib.rs `gpu_test_support`, counted by scripts/gpu_test_count.py), once per
+    /// test however many fields it builds: `ran` when a field was built on a device, `skipped` with the reason when
+    /// none could be (a failure instead when `ALICE_SDF_REQUIRE_GPU` is set)
+    fn mark<T>(built: Result<T, crate::compiled::GpuError>) -> Option<T> {
+        match built {
+            Ok(g) => {
+                if !MARKED.with(|m| m.replace(true)) {
+                    println!("gpu-test: ran {}", test_name());
+                }
+                Some(g)
+            }
             Err(e) => {
                 assert!(
                     std::env::var("ALICE_SDF_REQUIRE_GPU").is_err(),
                     "ALICE_SDF_REQUIRE_GPU set but no GPU: {e}"
                 );
-                eprintln!("gpu-test: skipped (no GPU: {e})");
+                if !MARKED.with(|m| m.replace(true)) {
+                    println!("gpu-test: skipped {}: no GPU: {e}", test_name());
+                }
                 None
             }
         }
+    }
+
+    /// [`gpu_or_skip`] on a device of its own: for a test that fails or poisons its device or dispatch on purpose
+    fn gpu_isolated_or_skip(f: &SheetField) -> Option<GpuSheetField> {
+        mark(GpuSheetField::new_isolated(f))
+    }
+
+    fn gpu_or_skip(f: &SheetField) -> Option<GpuSheetField> {
+        mark(GpuSheetField::new(f))
     }
 
     /// A march whose first dispatch the device cuts short (made here: one workgroup for a dispatch of thousands of
@@ -3015,7 +3244,7 @@ mod tests {
     #[allow(clippy::unwrap_used)]
     fn a_cut_dispatch_is_reissued_and_the_result_is_the_uncut_one() {
         let (f, os) = stack_and_rays(5_000);
-        let (Some(a), Some(b)) = (gpu_or_skip(&f), gpu_or_skip(&f)) else {
+        let (Some(a), Some(b)) = (gpu_isolated_or_skip(&f), gpu_isolated_or_skip(&f)) else {
             return;
         };
         a.set_dispatch_target(std::time::Duration::from_nanos(1));
@@ -3070,7 +3299,9 @@ mod tests {
     #[allow(clippy::unwrap_used)]
     fn a_device_that_always_cuts_is_a_typed_error_after_the_rounds() {
         let (f, os) = stack_and_rays(3_000);
-        let Some(g) = gpu_or_skip(&f) else { return };
+        let Some(g) = gpu_isolated_or_skip(&f) else {
+            return;
+        };
         // zero workgroups: the dispatch writes nothing, every round
         g.control.lock().unwrap().cut = (0, u32::MAX);
         match g.march_batch_decided(&os, -Vec3::Z, 10.0) {
@@ -3112,10 +3343,14 @@ mod tests {
             "no hits: the scene is wrong"
         );
         let sort = "if (j == 0u || LL[j - 1u] <= x) { break; }";
-        let bad = GpuSheetField::build(&f, &|src: String| {
-            assert_eq!(src.matches(sort).count(), 1, "the sort line moved");
-            src.replace(sort, "if (j == 0u || LL[j - 1u] >= x) { break; }")
-        })
+        let bad = GpuSheetField::build_on(
+            &f,
+            &|src: String| {
+                assert_eq!(src.matches(sort).count(), 1, "the sort line moved");
+                src.replace(sort, "if (j == 0u || LL[j - 1u] >= x) { break; }")
+            },
+            false,
+        )
         .unwrap();
         match bad.march_batch_decided(&os, -Vec3::Z, 10.0) {
             Err(e) => assert!(
@@ -3140,16 +3375,8 @@ mod tests {
         )
         .unwrap();
         let f = SheetField::new(vec![sheet(vec![lv]).unwrap()], ValidRule::CellV1);
-        let g = match GpuSheetField::new(&f) {
-            Ok(g) => g,
-            Err(e) => {
-                assert!(
-                    std::env::var("ALICE_SDF_REQUIRE_GPU").is_err(),
-                    "ALICE_SDF_REQUIRE_GPU set but no GPU: {e}"
-                );
-                eprintln!("gpu-test: skipped (no GPU: {e})");
-                return;
-            }
+        let Some(g) = mark(GpuSheetField::new_isolated(&f)) else {
+            return;
         };
         let n = 3 * WG as usize;
         // two vec4s a ray: the origin and its start step, then t, tprev and the floor flag (a fresh ray)
@@ -3173,6 +3400,197 @@ mod tests {
                 v.len() / 4
             ),
         }
+    }
+
+    fn compiles_of(text: &str) -> usize {
+        super::lock_recovering(&super::SHARED_COMPILES, "the compile counts")
+            .as_ref()
+            .and_then(|m| m.get(text).copied())
+            .unwrap_or(0)
+    }
+
+    /// The shared cache compiles one program text once, also when two threads build fields of that text at once (the
+    /// lookup and the compile are under one lock). The text is made unique to this test by a comment, so the count is
+    /// this test's alone.
+    #[test]
+    fn two_threads_building_the_same_program_compile_it_once() {
+        let (f, _) = stack_and_rays(64);
+        let tag = "// program cache test: two threads, one text\n";
+        let edit = |src: String| format!("{tag}{src}");
+        let built: Vec<Result<GpuSheetField, crate::compiled::GpuError>> =
+            std::thread::scope(|sc| {
+                let a = sc.spawn(|| GpuSheetField::build_on(&f, &edit, false));
+                let b = sc.spawn(|| GpuSheetField::build_on(&f, &edit, false));
+                vec![a.join().unwrap(), b.join().unwrap()]
+            });
+        let built: Vec<GpuSheetField> = built.into_iter().filter_map(mark).collect();
+        if built.len() < 2 {
+            return;
+        }
+        let max_live = built[0].max_live;
+        let text = edit(super::march_shader_margin(max_live, f.step_margin()));
+        assert_eq!(
+            compiles_of(&text),
+            1,
+            "the same program text was compiled more than once"
+        );
+    }
+
+    /// A field whose program text differs only in the march body (an edit that moves every hit 1 mm along the ray)
+    /// gets its own program: its hits are the other field's plus 1, and each text was compiled once. The tooth: a cache
+    /// keyed by less than the whole text (max_live and the margin, or a prefix) would hand the second field the first's
+    /// program, and the hits would be equal.
+    #[test]
+    fn a_different_program_text_gets_its_own_program() {
+        let (f, os) = stack_and_rays(2_000);
+        let tag_a = "// program cache test: key A\n";
+        let tag_b = "// program cache test: key B\n";
+        let out = "    OUT[4u * i] = vec4<f32>(t, f32(kind), f32(own), miss);";
+        let a = GpuSheetField::build_on(&f, &|src: String| format!("{tag_a}{src}"), false);
+        let b = GpuSheetField::build_on(
+            &f,
+            &|src: String| {
+                assert_eq!(src.matches(out).count(), 1, "the march output line moved");
+                format!(
+                    "{tag_b}{}",
+                    src.replace(
+                        out,
+                        "    OUT[4u * i] = vec4<f32>(t + 1.0, f32(kind), f32(own), miss);"
+                    )
+                )
+            },
+            false,
+        );
+        let (Some(a), Some(b)) = (mark(a), mark(b)) else {
+            return;
+        };
+        let ra = a.march_batch_decided(&os, -Vec3::Z, 10.0).unwrap();
+        let rb = b.march_batch_decided(&os, -Vec3::Z, 10.0).unwrap();
+        let mut hits = 0;
+        for (x, y) in ra.iter().zip(&rb) {
+            if let (MarchResult::Hit(p), MarchResult::Hit(q)) = (x, y) {
+                hits += 1;
+                assert_eq!(
+                    q.t,
+                    p.t + 1.0,
+                    "the second field ran the first field's program"
+                );
+            }
+        }
+        assert!(hits > 0, "no hits: the scene is wrong");
+    }
+
+    /// Two threads dispatch on the shared device at once, one valid and one the device refuses (a workgroup count over
+    /// the limit). wgpu keeps one error-scope stack per device, so without the device's scope lock one thread can pop
+    /// the other's scope: the refusal lands on the valid side, or the invalid one reads as values. Counted over many
+    /// rounds; 0 on the wrong side is the pass.
+    #[test]
+    fn a_refused_dispatch_on_the_shared_device_fails_only_its_own_side() {
+        let (f, _) = stack_and_rays(64);
+        let (Some(good), Some(bad)) = (gpu_or_skip(&f), gpu_or_skip(&f)) else {
+            return;
+        };
+        let limit = good
+            .context()
+            .device()
+            .limits()
+            .max_compute_workgroups_per_dimension;
+        let input = vec![[0.0f32, 0.0, 0.5, 0.0]; 64];
+        let rounds = 200;
+        let (wrong_good, wrong_bad) = std::thread::scope(|sc| {
+            let g = sc.spawn(|| {
+                (0..rounds)
+                    .filter(|_| {
+                        good.run(
+                            &good.eval_pipeline,
+                            &input,
+                            1,
+                            good.uniforms(64, 0, Vec3::ZERO, 0.0),
+                        )
+                        .is_err()
+                    })
+                    .count()
+            });
+            let b = sc.spawn(|| {
+                (0..rounds)
+                    .filter(|_| {
+                        bad.run_groups(
+                            &bad.eval_pipeline,
+                            &input,
+                            1,
+                            bad.uniforms(64, 0, Vec3::ZERO, 0.0),
+                            Some(limit + 1),
+                        )
+                        .is_ok()
+                    })
+                    .count()
+            });
+            (g.join().unwrap(), b.join().unwrap())
+        });
+        assert_eq!(
+            (wrong_good, wrong_bad),
+            (0, 0),
+            "rounds on the wrong side over {rounds}: valid side refused, refused side read as values"
+        );
+    }
+
+    /// Every test that fails or poisons a device or a dispatch on purpose (a cut, a refused workgroup count, a zero wait)
+    /// builds on a device of its own: a check over this module's tests and the abandon test file. A test that touches
+    /// one of those hooks and calls the shared constructor fails it; 0 such tests found fails it too.
+    #[test]
+    fn tests_that_fail_a_device_use_their_own_device() {
+        let sources = [
+            ("src/sheet_field/gpu.rs", include_str!("gpu.rs")),
+            (
+                "tests/test_sheet_field_dispatch_abandon.rs",
+                include_str!("../../tests/test_sheet_field_dispatch_abandon.rs"),
+            ),
+        ];
+        let hooks = [
+            ".cut = ",
+            "run_groups(",
+            "set_dispatch_wait(Duration::ZERO)",
+            "set_dispatch_wait(std::time::Duration::ZERO)",
+        ];
+        // the one test whose subject is a refused dispatch on the shared device (the error-scope lock): it must be there
+        let on_the_shared_device_by_design =
+            ["a_refused_dispatch_on_the_shared_device_fails_only_its_own_side"];
+        let shared = [
+            "gpu_or_skip(&f)",
+            "GpuSheetField::new(&f)",
+            "GpuSheetField::new(&",
+        ];
+        let mut seen = 0;
+        let mut bad = Vec::new();
+        for (file, src) in sources {
+            for body in src
+                .split("\n    fn ")
+                .skip(1)
+                .chain(src.split("\nfn ").skip(1))
+            {
+                let body = body.split("\n    }\n").next().unwrap_or(body);
+                let name = body.split('(').next().unwrap_or("?");
+                if name == "tests_that_fail_a_device_use_their_own_device"
+                    || on_the_shared_device_by_design.contains(&name)
+                {
+                    continue;
+                }
+                if hooks.iter().any(|h| body.contains(h)) {
+                    seen += 1;
+                    if shared.iter().any(|c| body.contains(c)) {
+                        bad.push(format!("{file}: {name}"));
+                    }
+                }
+            }
+        }
+        assert!(
+            seen >= 4,
+            "only {seen} tests use a device-failing hook: the scan read nothing"
+        );
+        assert!(
+            bad.is_empty(),
+            "tests that fail a device on the shared one: {bad:?}"
+        );
     }
 }
 
@@ -3324,6 +3742,76 @@ mod shader_validate {
             .cloned()
             .collect();
         Some((late, ticking.len()))
+    }
+
+    /// Measurement, not a check: the march program's compile time on this host for every max_live the upload can pick
+    /// (64 .. MAX_LIVE_CAP), 3 repetitions each, module creation and the `march_main` pipeline separately, on one device
+    /// with the layout of [`GpuSheetField::build`]. Prints one `COMPILE` line per program; run by hand on a GPU host
+    /// (`cargo test --lib --features gpu march_main_compile_time -- --ignored --nocapture`).
+    #[test]
+    #[ignore = "measurement: the march program's compile time by max_live, run by hand on a GPU host"]
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "a timing measurement printed for the reader; no result depends on it"
+    )]
+    fn march_main_compile_time_by_max_live() {
+        let Ok(context) = super::sheet_context("march compile timing") else {
+            eprintln!("COMPILE skipped: no GPU");
+            return;
+        };
+        let device = context.device();
+        let ro = wgpu::BufferBindingType::Storage { read_only: true };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("sheet field layout"),
+            entries: &[
+                super::entry(0, wgpu::BufferBindingType::Uniform),
+                super::entry(1, ro),
+                super::entry(2, ro),
+                super::entry(3, ro),
+                super::entry(4, ro),
+                super::entry(5, ro),
+                super::entry(6, ro),
+                super::entry(7, wgpu::BufferBindingType::Storage { read_only: false }),
+            ],
+        });
+        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("sheet field"),
+            bind_group_layouts: &[&layout],
+            push_constant_ranges: &[],
+        });
+        let mut ml = super::MAX_LIVE_SHEETS;
+        while ml <= super::MAX_LIVE_CAP {
+            for rep in 0..3 {
+                let t0 = std::time::Instant::now();
+                let module = context
+                    .shader_module_with_ceiling(
+                        super::MARCH_KERNEL,
+                        wgpu::ShaderSource::Wgsl(super::march_shader_margin(ml, 0.0).into()),
+                        &super::march_maxima(),
+                        super::march_ceiling(),
+                    )
+                    .expect("module");
+                let t1 = std::time::Instant::now();
+                device.push_error_scope(wgpu::ErrorFilter::Validation);
+                let _p = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some("march_main"),
+                    layout: Some(&pl),
+                    module: &module,
+                    entry_point: Some("march_main"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    cache: None,
+                });
+                let err = pollster::block_on(device.pop_error_scope());
+                let t2 = std::time::Instant::now();
+                eprintln!(
+                    "COMPILE max_live {ml} rep {rep} module {:.3} s pipeline {:.3} s error {:?}",
+                    (t1 - t0).as_secs_f64(),
+                    (t2 - t1).as_secs_f64(),
+                    err.map(|e| e.to_string())
+                );
+            }
+            ml *= 2;
+        }
     }
 
     /// The march's and the evaluation's status is decided after their last tick: no function that can tick is called

@@ -71,6 +71,11 @@ fn adapter_options() -> wgpu::RequestAdapterOptions<'static, 'static> {
 /// device is created again in this process ([`refusal::DEVICE_ABANDONED`]).
 static PROCESS_DEVICE_LOST: AtomicBool = AtomicBool::new(false);
 
+/// Whether the driver reported a device of this process lost (the shared sheet-field device is then rebuilt)
+pub(crate) fn device_lost_in_process() -> bool {
+    PROCESS_DEVICE_LOST.load(Ordering::Acquire)
+}
+
 /// The contexts whose wait went over its limit. Their work may still be running on the GPU, and a new device on the
 /// same GPU would queue more work behind it (2026-11-16: each test of one binary made its own device and stacked
 /// another dispatch that did not end on the stalled GPU). While any of them has work in flight, no device is
@@ -629,6 +634,21 @@ impl GpuContext {
         mapped: &Receiver<Result<(), wgpu::BufferAsyncError>>,
     ) -> Result<(), GpuError> {
         let limit = Duration::from_millis(self.0.wait_limit_ms.load(Ordering::Relaxed));
+        self.wait_for_mapping_within(mapped, limit)
+    }
+
+    /// [`Self::wait_for_mapping`] with the caller's limit instead of this device's: for a caller whose limit is its
+    /// own while the device is shared with others.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the one place that polls: the wait is bounded here"
+    )]
+    pub(crate) fn wait_for_mapping_within(
+        &self,
+        mapped: &Receiver<Result<(), wgpu::BufferAsyncError>>,
+        limit: Duration,
+    ) -> Result<(), GpuError> {
         let waited = wait_until(
             || {
                 self.device().poll(wgpu::Maintain::Poll);

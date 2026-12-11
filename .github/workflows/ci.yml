@@ -258,6 +258,28 @@ jobs:
       - name: Test (shader transpilers + texture-fit lib tests)
         run: cargo test --lib --features "glsl,hlsl,gpu,texture-fit"
 
+      # The sheet field's GPU tests on this runner's GPU, by name: each must print `gpu-test: ran <name>`. A test whose
+      # device was refused (no GPU slot, no adapter) reports `ok` to libtest, so only the marker tells a run from a
+      # skip; 8 ran and 0 skipped is the pass, so a refused slot turns this red instead of a quiet green
+      - name: Sheet field GPU tests ran on the GPU (macOS)
+        if: matrix.os == 'macos-latest'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --lib --features "glsl,hlsl,gpu,texture-fit" sheet_field::gpu::tests -- --nocapture --test-threads=1 > sheet-gpu.log 2>&1 || { tail -60 sheet-gpu.log; exit 1; }
+          python3 scripts/gpu_test_count.py sheet-gpu.log --ran 8 --max-skipped 0
+
+      # When a step of this job failed: the Metal compiler service's log of the job's time on this runner. wgpu keeps
+      # only "Compilation failed" of a Metal pipeline error; the reason, when there is one, is in this log
+      - name: Metal compiler log after a failure (macOS)
+        if: failure() && matrix.os == 'macos-latest'
+        shell: bash
+        run: |
+          log show --last 2h --style compact --predicate 'process CONTAINS[c] "MTLCompiler" OR subsystem BEGINSWITH "com.apple.Metal"' > metal-compiler.log 2>&1 || true
+          echo "metal-compiler.log: $(wc -l < metal-compiler.log) lines"
+          grep -iE 'error|fail|timeout|crash|interrupt|limit' metal-compiler.log > metal-compiler-errors.log || true
+          tail -n 120 metal-compiler-errors.log || true
+
       # The GPU unit tests on this runner: how many ran and how many skipped (and
       # why), in the log; a runner without a device skips them, the lavapipe job
       # (gpu-parity) requires all six to run

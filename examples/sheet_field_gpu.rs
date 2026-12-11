@@ -1,7 +1,8 @@
 //! Sheet field on the GPU: the square sheet of `sheet_field_patch`, evaluated and ray-marched by the WGSL
 //! evaluator (`sheet_field::gpu::GpuSheetField`), compared with the CPU reference ray by ray, by the march with a
 //! given step budget and by the decided march; then the dispatch controls (dispatch size target, wait bound,
-//! ray order, per-ray work budget) and the march statistics.
+//! ray order, per-ray work budget) and the march statistics; last, a field on a device of its own
+//! (`GpuSheetField::new_isolated`), for a caller that sets a wait bound which may abandon its device.
 //!
 //! Run: `cargo run --example sheet_field_gpu --features gpu`
 
@@ -99,6 +100,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .iter()
             .filter(|r| **r == MarchResult::Undecided)
             .count()
+    );
+    // a field on a device of its own: a wait bound short enough to give up on a dispatch abandons only that device,
+    // never the device the process's other fields share
+    let own = GpuSheetField::new_isolated(&field)?;
+    own.set_dispatch_wait(DISPATCH_WAIT);
+    let alone = own.march_batch_decided(&origins, Vec3::NEG_Z, 30.0)?;
+    println!(
+        "own device: same as the shared one on {} of 225 rays",
+        alone.iter().zip(&decided).filter(|(a, b)| a == b).count()
     );
     Ok(())
 }

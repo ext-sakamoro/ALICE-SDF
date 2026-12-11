@@ -59,7 +59,7 @@ fn origins(n: usize) -> Vec<Vec3> {
 #[test]
 fn a_wait_bound_of_zero_is_a_typed_error_and_the_field_refuses_more() {
     let f = deep();
-    let g = match GpuSheetField::new(&f) {
+    let g = match GpuSheetField::new_isolated(&f) {
         Ok(g) => g,
         Err(e) => {
             assert!(
@@ -85,7 +85,7 @@ fn a_wait_bound_of_zero_is_a_typed_error_and_the_field_refuses_more() {
     );
     // the process-wide guard: a new device is refused while the abandoned dispatch runs; it may have ended by now
     // (the device finished it), and then a new device is allowed again, so either outcome is checked and named
-    match GpuSheetField::new(&f) {
+    match GpuSheetField::new_isolated(&f) {
         Err(GpuError::DeviceCreation(m)) => {
             assert!(
                 m.contains(refusal::DEVICE_ABANDONED),
