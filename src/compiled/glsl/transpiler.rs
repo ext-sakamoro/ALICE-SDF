@@ -567,6 +567,11 @@ void main() {{
     }
 
     /// Generate a fragment shader for raymarching (Shadertoy-compatible)
+    ///
+    /// The march is a display preview: it steps by the value itself (`t += d`), not by the value
+    /// over the tree's Lipschitz bound and less its value error, so on a tree whose bound is above 1
+    /// or whose value error is not 0 it can step past the surface. Use the CPU marchers
+    /// ([`crate::raycast`]) where a hit must not be missed
     pub fn to_fragment_shader(&self) -> String {
         crate::provenance::tagged_shader(&self.to_fragment_shader_text())
     }
