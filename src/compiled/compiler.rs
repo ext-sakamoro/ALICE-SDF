@@ -50,6 +50,9 @@ pub struct CompiledSdf {
     pub(crate) node_count: usize,
     /// Lipschitz bound of the field on its exterior, see [`Self::lipschitz`].
     pub(crate) lipschitz: f32,
+    /// The field's value error (`crate::interval::eval_value_error` at compile time), see
+    /// [`Self::value_error`]
+    pub(crate) value_error: f32,
 }
 
 impl CompiledSdf {
@@ -85,6 +88,13 @@ impl CompiledSdf {
     #[must_use]
     pub const fn lipschitz(&self) -> f32 {
         self.lipschitz
+    }
+
+    /// The field's value error `E`: within `E` of a field with the bound [`Self::lipschitz`]
+    /// (0 for an exact field); the marchers step by `(|d| − E)⁺ / L`
+    #[must_use]
+    pub const fn value_error(&self) -> f32 {
+        self.value_error
     }
 
     /// Compile an SdfNode tree into bytecode.
@@ -135,6 +145,7 @@ impl CompiledSdf {
             aux_data: compiler.aux_data,
             node_count: compiler.node_count,
             lipschitz: crate::interval::eval_lipschitz(node),
+            value_error: crate::interval::eval_value_error(node),
         })
     }
 

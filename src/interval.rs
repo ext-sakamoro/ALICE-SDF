@@ -1782,8 +1782,6 @@ enum LOwed<'a> {
     Un(UnLaw),
 }
 
-/// One node of `eval_lipschitz`: a leaf's bound, or the children and the law that combines their
-/// bounds (its parameters read here, so the node is matched once)
 /// The tree's value error `E`: the field is within `E` of a field with the tree's Lipschitz bound
 /// ([`eval_lipschitz`]), `|f̃ − g| ≤ E` at every point
 ///
@@ -1803,24 +1801,24 @@ pub fn eval_value_error(node: &SdfNode) -> f32 {
     let mut done: BTreeMap<*const SdfNode, f32> = BTreeMap::new();
     let mut stack: Vec<(&SdfNode, bool)> = vec![(node, false)];
     while let Some((n, expanded)) = stack.pop() {
-        let key: *const SdfNode = n;
+        let key: *const SdfNode = std::ptr::from_ref(n);
         if done.contains_key(&key) {
             continue;
         }
         if !expanded {
             stack.push((n, true));
             for c in n.children() {
-                let ck: *const SdfNode = c;
+                let ck: *const SdfNode = std::ptr::from_ref(c);
                 if !done.contains_key(&ck) {
                     stack.push((c, false));
                 }
             }
             continue;
         }
-        let es: Vec<f32> = n.children().map(|c| done[&(c as *const SdfNode)]).collect();
+        let es: Vec<f32> = n.children().map(|c| done[&std::ptr::from_ref(c)]).collect();
         done.insert(key, value_error_rule(n, &es));
     }
-    done[&(node as *const SdfNode)]
+    done[&std::ptr::from_ref(node)]
 }
 
 /// One node's value error from its children's ([`eval_value_error`])
@@ -1851,7 +1849,10 @@ fn value_error_rule(node: &SdfNode, es: &[f32]) -> f32 {
         SdfNode::Pipe { .. } => (es[0] * es[0] + es[1] * es[1]).sqrt() * up,
         SdfNode::Morph { t, .. } => ((1.0 - t).abs() * es[0] + t.abs() * es[1]) * up,
         SdfNode::Scale { factor, .. } => factor.abs() * m * up,
-        SdfNode::ScaleNonUniform { factors, .. } => factors.abs().max_element() * m * up,
+        SdfNode::ScaleNonUniform { factors, .. } => {
+            let f = factors.abs();
+            f.x.law_max(f.y).law_max(f.z) * m * up
+        }
         SdfNode::ProjectiveTransform {
             lipschitz_bound, ..
         } => lipschitz_bound.abs() * m * up,
@@ -1871,6 +1872,8 @@ fn value_error_rule(node: &SdfNode, es: &[f32]) -> f32 {
     }
 }
 
+/// One node of `eval_lipschitz`: a leaf's bound, or the children and the law that combines their
+/// bounds (its parameters read here, so the node is matched once)
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn lipschitz_visit(node: &SdfNode) -> LVisit<'_> {
     match node {

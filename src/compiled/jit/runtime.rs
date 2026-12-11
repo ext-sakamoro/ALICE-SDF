@@ -49,6 +49,8 @@ pub struct JitCompiledSdf {
     /// Lipschitz bound of the field on its exterior (see
     /// [`CompiledSdf::lipschitz`](crate::compiled::CompiledSdf::lipschitz)).
     lipschitz: f32,
+    /// The field's value error (`crate::interval::eval_value_error` at compile time)
+    value_error: f32,
 }
 
 // SAFETY: JitCompiledSdf holds a read-only function pointer to JIT-compiled machine code.
@@ -122,6 +124,7 @@ impl JitCompiledSdf {
             _module: module,
             eval_fn,
             lipschitz: crate::interval::eval_lipschitz(node),
+            value_error: crate::interval::eval_value_error(node),
         })
     }
 
@@ -178,6 +181,13 @@ impl JitCompiledSdf {
     pub const fn lipschitz(&self) -> f32 {
         self.lipschitz
     }
+
+    /// The field's value error `E`: within `E` of a field with the bound [`Self::lipschitz`]
+    /// (0 for an exact field); the marchers step by `(|d| − E)⁺ / L`
+    #[must_use]
+    pub const fn value_error(&self) -> f32 {
+        self.value_error
+    }
 }
 
 impl std::fmt::Debug for JitCompiledSdf {
@@ -186,6 +196,7 @@ impl std::fmt::Debug for JitCompiledSdf {
             .field("_module", &"<JITModule>")
             .field("eval_fn", &format!("{:p}", self.eval_fn as *const ()))
             .field("lipschitz", &self.lipschitz)
+            .field("value_error", &self.value_error)
             .finish()
     }
 }
@@ -226,6 +237,8 @@ pub struct JitCompiledSdfDynamic {
     /// Lipschitz bound of the field on its exterior (see
     /// [`CompiledSdf::lipschitz`](crate::compiled::CompiledSdf::lipschitz)).
     lipschitz: f32,
+    /// The field's value error (`crate::interval::eval_value_error` at compile time)
+    value_error: f32,
 }
 
 // SAFETY: JitCompiledSdfDynamic holds a read-only function pointer to JIT-compiled machine code
@@ -277,6 +290,7 @@ impl JitCompiledSdfDynamic {
             _module: module,
             eval_fn,
             lipschitz: crate::interval::eval_lipschitz(node),
+            value_error: crate::interval::eval_value_error(node),
             params,
         })
     }
@@ -338,6 +352,13 @@ impl JitCompiledSdfDynamic {
     pub const fn lipschitz(&self) -> f32 {
         self.lipschitz
     }
+
+    /// The field's value error `E`: within `E` of a field with the bound [`Self::lipschitz`]
+    /// (0 for an exact field); the marchers step by `(|d| − E)⁺ / L`
+    #[must_use]
+    pub const fn value_error(&self) -> f32 {
+        self.value_error
+    }
 }
 
 impl std::fmt::Debug for JitCompiledSdfDynamic {
@@ -347,6 +368,7 @@ impl std::fmt::Debug for JitCompiledSdfDynamic {
             .field("eval_fn", &format!("{:p}", self.eval_fn as *const ()))
             .field("params", &self.params)
             .field("lipschitz", &self.lipschitz)
+            .field("value_error", &self.value_error)
             .finish()
     }
 }

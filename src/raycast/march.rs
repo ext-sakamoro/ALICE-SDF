@@ -67,7 +67,17 @@ pub struct RaymarchConfig {
     pub omega: f32,
     /// Lipschitz constant of the SDF (≥ 1.0). Step = d * ω / L.
     pub lipschitz: f32,
+    /// The field's value error `E` (`crate::interval::eval_value_error`): the field is within `E` of
+    /// an `L`-Lipschitz field, so a step from `d` is `(|d| − E)⁺ · ω / L`; 0 for an exact field (the
+    /// step is then `d · ω / L` to the bit). Set with [`with_error`](Self::with_error), which also
+    /// raises `epsilon` to at least `HIT_PER_ERROR` `· E`
+    pub value_error: f32,
 }
+
+/// The hit threshold is at least this many times the value error: just above `E` the step
+/// `(|d| − E)/L` shrinks toward 0 near the surface, so a threshold of a few `E` keeps the step count
+/// near that of an exact field
+pub const HIT_PER_ERROR: f32 = 4.0;
 
 impl Default for RaymarchConfig {
     fn default() -> Self {
@@ -77,6 +87,7 @@ impl Default for RaymarchConfig {
             min_step: 0.0001,
             omega: 1.0,
             lipschitz: 1.0,
+            value_error: 0.0,
         }
     }
 }
@@ -90,6 +101,7 @@ impl RaymarchConfig {
             min_step: 0.00001,
             omega: 1.0,
             lipschitz: 1.0,
+            value_error: 0.0,
         }
     }
 
@@ -103,6 +115,7 @@ impl RaymarchConfig {
             min_step: 0.0001,
             omega: 1.2,
             lipschitz: 1.0,
+            value_error: 0.0,
         }
     }
 
@@ -135,6 +148,20 @@ impl RaymarchConfig {
         self
     }
 
+    /// This configuration for a field within `error` of an `L`-Lipschitz field
+    /// ([`crate::interval::eval_value_error`]): steps shrink by `error`, and `epsilon` (and with it
+    /// nothing else) rises to at least `HIT_PER_ERROR` `· error`. An error of 0 leaves the
+    /// configuration unchanged; an infinite one (no bound) too, as for an infinite Lipschitz bound
+    #[inline]
+    #[must_use]
+    pub fn with_error(mut self, error: f32) -> Self {
+        if error.is_finite() && error > 0.0 {
+            self.value_error = error;
+            self.epsilon = self.epsilon.law_max(HIT_PER_ERROR * error);
+        }
+        self
+    }
+
     /// Relaxed sphere tracing configuration.
     ///
     /// Auto-computes the Lipschitz bound from the SDF tree
@@ -159,7 +186,9 @@ impl RaymarchConfig {
             min_step: 0.0001,
             omega,
             lipschitz,
+            value_error: 0.0,
         }
+        .with_error(crate::interval::eval_value_error(node))
     }
 }
 
@@ -181,6 +210,8 @@ struct RelaxedStepper {
     /// Current relaxation factor; drops to 1 after the first detected overshoot.
     omega: f32,
     inv_lip: f32,
+    /// The field's value error (0 for an exact field)
+    err: f32,
     min_step: f32,
     prev_t: f32,
     /// `|d_prev| / L`: radius of the previous unbounding sphere.
@@ -196,6 +227,7 @@ impl RelaxedStepper {
         Self {
             omega: config.omega.law_max(1.0),
             inv_lip,
+            err: config.value_error,
             // The floor lives in field units like `d`: a floor of `min_step`
             // in ray units would move the sample by up to `L·min_step` in
             // field value and, for `L·min_step > ε`, jump over the `|d| < ε`
@@ -221,7 +253,7 @@ impl RelaxedStepper {
     /// a hit (Keinert et al. 2014: `if (!sorFail && radius < ε) break;`).
     #[inline(always)]
     fn overshoot(&mut self, d: f32) -> Option<f32> {
-        let radius = d.abs() * self.inv_lip;
+        let radius = self.safe(d).abs() * self.inv_lip;
         if self.omega > 1.0
             && self.prev_step > 0.0
             && (radius + self.prev_radius < self.prev_step || d < 0.0)
@@ -231,6 +263,16 @@ impl RelaxedStepper {
             return Some(self.prev_t + self.prev_radius);
         }
         None
+    }
+
+    /// The value a step may trust: `sign(d)·(|d| − E)⁺`, `d` itself for an exact field
+    #[inline(always)]
+    fn safe(&self, d: f32) -> f32 {
+        if self.err == 0.0 {
+            d
+        } else {
+            d.signum() * (d.abs() - self.err).law_max(0.0)
+        }
     }
 
     /// Next ray parameter given the signed distance `d` sampled at `t`
@@ -245,6 +287,7 @@ impl RelaxedStepper {
     /// carry a sample across a surface whose band in d is narrowed by the scale
     #[inline(always)]
     fn advance_scaled(&mut self, t: f32, d: f32, scale: f32) -> f32 {
+        let d = self.safe(d);
         let step = (d * self.inv_lip * self.omega).law_max(self.min_step / scale);
         self.prev_t = t;
         self.prev_radius = d.abs() * self.inv_lip;
@@ -294,7 +337,9 @@ impl RaymarchResult {
 /// compiled marchers, which record it at compile time.
 #[inline(always)]
 pub fn raymarch(node: &SdfNode, origin: Vec3, direction: Vec3, max_distance: f32) -> Option<Hit> {
-    let config = RaymarchConfig::default().with_bound(eval_lipschitz(node));
+    let config = RaymarchConfig::default()
+        .with_bound(eval_lipschitz(node))
+        .with_error(crate::interval::eval_value_error(node));
     raymarch_with_config(node, origin, direction, max_distance, &config)
 }
 
@@ -312,6 +357,8 @@ pub fn raymarch_with_config(
     max_distance: f32,
     config: &RaymarchConfig,
 ) -> Option<Hit> {
+    // the tree's value error (0 for an exact field: the configuration is then unchanged)
+    let config = &config.with_error(crate::interval::eval_value_error(node));
     // `Ray::new` normalizes the direction once and `Ray::at` is `origin + dir * t`
     let ray = Ray::new(origin, direction);
     let mut t = 0.0;
@@ -370,6 +417,8 @@ pub fn raymarch_detailed(
     max_distance: f32,
     config: &RaymarchConfig,
 ) -> RaymarchResult {
+    // the tree's value error (0 for an exact field: the configuration is then unchanged)
+    let config = &config.with_error(crate::interval::eval_value_error(node));
     // `Ray::new` normalizes the direction once and `Ray::at` is `origin + dir * t`
     let ray = Ray::new(origin, direction);
     let mut t = 0.0;
@@ -413,7 +462,9 @@ pub fn raymarch_detailed(
 
 /// Batch raymarch (single-threaded)
 pub fn raymarch_batch(node: &SdfNode, rays: &[Ray], max_distance: f32) -> Vec<Option<Hit>> {
-    let config = RaymarchConfig::default().with_bound(eval_lipschitz(node));
+    let config = RaymarchConfig::default()
+        .with_bound(eval_lipschitz(node))
+        .with_error(crate::interval::eval_value_error(node));
     rays.iter()
         .map(|ray| raymarch_with_config(node, ray.origin, ray.direction, max_distance, &config))
         .collect()
@@ -425,7 +476,9 @@ pub fn raymarch_batch_parallel(
     rays: &[Ray],
     max_distance: f32,
 ) -> Vec<Option<Hit>> {
-    let config = RaymarchConfig::default().with_bound(eval_lipschitz(node));
+    let config = RaymarchConfig::default()
+        .with_bound(eval_lipschitz(node))
+        .with_error(crate::interval::eval_value_error(node));
     rays.par_iter()
         .map(|ray| raymarch_with_config(node, ray.origin, ray.direction, max_distance, &config))
         .collect()
@@ -447,7 +500,9 @@ pub fn render_depth(
         camera_basis(camera_dir, camera_up, width, height, fov);
 
     let mut buffer = vec![0.0f32; width * height];
-    let config = RaymarchConfig::default().with_bound(eval_lipschitz(node));
+    let config = RaymarchConfig::default()
+        .with_bound(eval_lipschitz(node))
+        .with_error(crate::interval::eval_value_error(node));
 
     buffer
         .par_chunks_mut(width)
@@ -486,7 +541,9 @@ pub fn render_normals(
         camera_basis(camera_dir, camera_up, width, height, fov);
 
     let mut buffer = vec![[0u8; 3]; width * height];
-    let config = RaymarchConfig::default().with_bound(eval_lipschitz(node));
+    let config = RaymarchConfig::default()
+        .with_bound(eval_lipschitz(node))
+        .with_error(crate::interval::eval_value_error(node));
 
     buffer
         .par_chunks_mut(width)
@@ -555,7 +612,9 @@ pub fn raymarch_compiled_with_config(
     let dir = direction.normalize();
     let mut t = 0.0;
     let mut steps = 0;
-    let config = &config.with_bound(sdf.lipschitz());
+    let config = &config
+        .with_bound(sdf.lipschitz())
+        .with_error(sdf.value_error());
     let mut stepper = RelaxedStepper::new(config);
 
     while t < max_distance && steps < config.max_steps {
@@ -700,11 +759,17 @@ pub fn raymarch_simd_8(
     max_distance: f32,
     config: &RaymarchConfig,
 ) -> [Option<(f32, Vec3, u32)>; 8] {
-    let eps = f32x8::splat(config.epsilon);
+    // the compiled bound and value error (see `RaymarchConfig::with_bound` / `with_error`)
+    let cfg = config
+        .with_bound(sdf.lipschitz())
+        .with_error(sdf.value_error());
+    let eps = f32x8::splat(cfg.epsilon);
+    let err = cfg.value_error;
+    let errv = f32x8::splat(err);
     let max_d = f32x8::splat(max_distance);
     let zero = f32x8::splat(0.0);
     // step = d / L with the compiled bound (see `RaymarchConfig::with_bound`)
-    let inv_lip = f32x8::splat(1.0 / config.with_bound(sdf.lipschitz()).lipschitz.law_max(1.0));
+    let inv_lip = f32x8::splat(1.0 / cfg.lipschitz.law_max(1.0));
 
     let mut t = f32x8::splat(0.0);
 
@@ -762,6 +827,13 @@ pub fn raymarch_simd_8(
 
         // Advance t for active lanes only (finished lanes get zero advance)
         let active = one - finished;
+        // a certified field steps by sign(d)·(|d| − E)⁺; an exact one by d (the same bits as before)
+        let d = if err == 0.0 {
+            d
+        } else {
+            let mag = (d.abs() - errv).law_max(zero);
+            d.cmp_lt(zero).blend(zero - mag, mag)
+        };
         t += d * inv_lip * active;
     }
 
@@ -905,7 +977,9 @@ pub fn raymarch_jit_with_config(
     let dir = direction.normalize();
     let mut t = 0.0;
     let mut steps = 0;
-    let config = &config.with_bound(sdf.lipschitz());
+    let config = &config
+        .with_bound(sdf.lipschitz())
+        .with_error(sdf.value_error());
     let mut stepper = RelaxedStepper::new(config);
 
     while t < max_distance && steps < config.max_steps {
@@ -1022,12 +1096,18 @@ pub fn raymarch_jit_simd_8(
     max_distance: f32,
     config: &RaymarchConfig,
 ) -> [Option<(f32, Vec3, u32)>; 8] {
-    let eps = f32x8::splat(config.epsilon);
+    // the compiled bound and value error (see `RaymarchConfig::with_bound` / `with_error`)
+    let cfg = config
+        .with_bound(compiled.lipschitz)
+        .with_error(compiled.value_error);
+    let eps = f32x8::splat(cfg.epsilon);
+    let err = cfg.value_error;
+    let errv = f32x8::splat(err);
     let max_d = f32x8::splat(max_distance);
     let zero = f32x8::splat(0.0);
     let one = f32x8::splat(1.0);
     // step = d / L with the compiled bound (see `RaymarchConfig::with_bound`)
-    let inv_lip = f32x8::splat(1.0 / config.with_bound(compiled.lipschitz).lipschitz.law_max(1.0));
+    let inv_lip = f32x8::splat(1.0 / cfg.lipschitz.law_max(1.0));
 
     let mut t = f32x8::splat(0.0);
     let mut finished = f32x8::splat(0.0);
@@ -1074,6 +1154,13 @@ pub fn raymarch_jit_simd_8(
         }
 
         let active = one - finished;
+        // a certified field steps by sign(d)·(|d| − E)⁺; an exact one by d (the same bits as before)
+        let d = if err == 0.0 {
+            d
+        } else {
+            let mag = (d.abs() - errv).law_max(zero);
+            d.cmp_lt(zero).blend(zero - mag, mag)
+        };
         t += d * inv_lip * active;
     }
 

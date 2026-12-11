@@ -170,7 +170,7 @@ fn hermite(levels: &[f32], i: usize, t: f32) -> ([f32; 4], [f32; 4]) {
 /// The signed distance from `q` to a level's loops by the scan-and-Newton closest point
 ///
 /// The nearest curve, negative inside an odd number. Its magnitude is the distance to a point on a curve, so never
-/// below the true distance (an upper bound, not a certified value; the field uses [`level_value`])
+/// below the true distance (an upper bound, not a certified value; the field uses the certified `level_value`)
 pub fn sdf_spline_loops_2d(q: Vec2, loops: &[Vec<Vec2>]) -> f32 {
     let mut best = f32::INFINITY;
     let mut inside = false;

@@ -31,6 +31,11 @@ use crate::interval::eval_lipschitz;
 use crate::types::SdfNode;
 
 /// What a node's distance values can be trusted to mean.
+///
+/// Up to the tree's value error `E` ([`crate::interval::eval_value_error`], 0 for every tree of exact
+/// distances): a tree with a certified leaf (a curve loft, a smooth section stack) is within `E` of a
+/// field with this classification, and the marchers step by `(|f| − E)⁺` (see
+/// [`crate::raycast::RaymarchConfig::with_error`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Fidelity {
     /// `L ≤ 1`: the field never reports more than the true distance. A

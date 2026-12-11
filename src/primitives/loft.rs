@@ -1091,7 +1091,7 @@ impl<'a> Loft<'a> {
 /// The value error `E` of a curve loft: its field is within `E` of a field `g` with the loft's bound
 /// (`|f̃ − g| ≤ E`), `g` the same field from the true section distance; 0 in polar mode
 ///
-/// The section distance is within `2δ` of the true one ([`closed_curve_signed_delta`]); the body's
+/// The section distance is within `2δ` of the true one (`closed_curve_signed_delta`); the body's
 /// field is 1-Lipschitz in it divided by a bound of at least 1 (`L(s) ≥ 1`), so it moves by at most
 /// `2δ`; a dome moves by at most its change over the interval `[d − 2δ, d + 2δ]`, `4δ·min(w, H)/(σw) ≤
 /// 4δ` (`σ ≥ 1`); the `min` with the dome, the far bound's join `f + φ(b − f)` (`φ' ∈ [0, 1]`) and the
@@ -1567,7 +1567,13 @@ pub(crate) fn closed_curve_inside(
         }
         let margin = 64.0
             * f32::EPSILON
-            * (lo.abs().max_element().law_max(hi.abs().max_element()) + q.abs().max_element());
+            * (lo
+                .abs()
+                .x
+                .law_max(lo.abs().y)
+                .law_max(hi.abs().x)
+                .law_max(hi.abs().y)
+                + q.abs().x.law_max(q.abs().y));
         if q.y < lo.y - margin || q.y > hi.y + margin || q.x > hi.x + margin {
             // no chord straddles q.y, or every crossing is behind q
         } else if q.x < lo.x - margin {
@@ -2041,8 +2047,9 @@ pub fn validate_curves(
     Ok((flat_rows, b))
 }
 
-/// The certificate of a curve loft's sections: every section is a convex blend of four rows (the end
-/// rows reflected, `2c₀ − c₁` and `2c_{k−1} − c_{k−2}`, as the field reads them), so on span `j` its
+/// The certificate of a curve loft's sections
+///
+/// Every section is a convex blend of four rows (the end rows reflected, `2c₀ − c₁` and `2c_{k−1} − c_{k−2}`, as the field reads them), so on span `j` its
 /// `‖C''‖` is at most the largest over those rows of `‖C''‖` at the span's two ends (`C''` is linear on a
 /// span); the scale is the diagonal of the box of every row's control points, reflected ones included
 ///

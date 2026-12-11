@@ -139,11 +139,17 @@ fn open_with_margin(
     // without a finite bound no value condition holds (k = ∞): only the interval conditions, and a box
     // (margin > 0) is refused at the seed test below, its points other than the centre having no proof
     let k = lipschitz.unwrap_or(f32::INFINITY);
+    // a certified field is within E of one with the bound K (`eval_value_error`): every value condition
+    // below leans on a lower bound of that field, so each value is taken less E (0 for an exact field,
+    // the same bits as before; an infinite E turns the value conditions off like an infinite K)
+    let err = crate::interval::eval_value_error(node);
+    let k = if err.is_finite() { k } else { f32::INFINITY };
+    let lower = |f: f32| if err == 0.0 { f } else { f - err };
     let mut evals = 1u64;
     // the seed test is also what the rest implies: with f(seed) ≤ margin no step passes (f(q) ≤ f + h by
     // the Lipschitz bound, and every grown box holds the seed's wall) and no end passes, so `<= 0.0`
     // here would answer the same
-    if eval(node, seed) <= k_times(k, margin) {
+    if lower(eval(node, seed)) <= k_times(k, margin) {
         return (false, evals);
     }
     let (u, v) = layer_basis(axis);
@@ -161,7 +167,7 @@ fn open_with_margin(
         let k = index(i, j);
         *value[k].get_or_insert_with(|| {
             *evals += 1;
-            eval(node, at(i, j))
+            lower(eval(node, at(i, j)))
         })
     };
     // air over the bounding box of `points`, grown by `grown` on every side (outward-rounded)
