@@ -865,9 +865,17 @@ pub fn eval_interval(node: &SdfNode, bounds: Vec3Interval) -> Interval {
         // divided by its own Lipschitz bound at construction: 1-Lipschitz
         SdfNode::SectionStack(_) => ia_lipschitz(node, bounds, 1.0),
         // divided by its own local Lipschitz bound at construction: 1-Lipschitz
-        SdfNode::SmoothSectionStack(_) => ia_lipschitz(node, bounds, 1.0),
+        // a certified value: within E of the 1-Lipschitz field, so the box's values lie in the centre's
+        // value ± (ρ + 2E) (both the centre's and the corner's value are within E)
+        SdfNode::SmoothSectionStack(st) => {
+            widen(ia_lipschitz(node, bounds, 1.0), 2.0 * st.value_error())
+        }
         // the field is already divided by its bound: 1-Lipschitz
-        SdfNode::Loft { .. } | SdfNode::LoftCurves { .. } => ia_lipschitz(node, bounds, 1.0),
+        SdfNode::Loft { .. } => ia_lipschitz(node, bounds, 1.0),
+        SdfNode::LoftCurves { bounds: b, .. } => widen(
+            ia_lipschitz(node, bounds, 1.0),
+            2.0 * crate::primitives::loft::curve_loft_value_error(b),
+        ),
         SdfNode::RoundedRect2D { .. } | SdfNode::Annular2D { .. } => {
             ia_lipschitz(node, bounds, 1.0)
         }
@@ -1578,6 +1586,15 @@ fn centre_and_half_diag(bounds: Vec3Interval) -> (Vec3, f32) {
 /// [`ia_bsphere`] for primitives whose bounding radius is not trivially
 /// derivable from the parameters.
 #[inline]
+/// An interval grown by `e` on both sides (rounded outward)
+fn widen(iv: Interval, e: f32) -> Interval {
+    if e == 0.0 {
+        return iv;
+    }
+    let e = e * (1.0 + 4.0 * f32::EPSILON);
+    Interval::new(iv.lo - e, iv.hi + e)
+}
+
 fn ia_lipschitz(node: &SdfNode, bounds: Vec3Interval, l: f32) -> Interval {
     let (c, rho) = centre_and_half_diag(bounds);
     let d = crate::eval::eval(node, c);
@@ -1767,6 +1784,93 @@ enum LOwed<'a> {
 
 /// One node of `eval_lipschitz`: a leaf's bound, or the children and the law that combines their
 /// bounds (its parameters read here, so the node is matched once)
+/// The tree's value error `E`: the field is within `E` of a field with the tree's Lipschitz bound
+/// ([`eval_lipschitz`]), `|f̃ − g| ≤ E` at every point
+///
+/// The leaves whose value is a certified bound rather than an exact distance carry it (a curve loft,
+/// [`crate::primitives::loft::curve_loft_value_error`]; a smooth section stack,
+/// [`crate::primitives::SmoothSectionStack::value_error`]); every other leaf has 0. A node passes its
+/// children's error up by how its value depends on theirs: as `max` when the value is 1-Lipschitz in them
+/// in the largest coordinate (min, max, negation, the smooth minima, a constant or point-only added
+/// term, a move of the point); `√2·max` for the chamfer, stairs, engrave and columns joins (their
+/// `(a ± b)/√2` term); `hypot` for a pipe; the weights for a morph; the factor for a scale, a projective
+/// transform, a bell pull or a grid warp (`d·s`, `d·min(|1/w|, bound)`, `d/λ`, `d/λ_min`); and an infinite
+/// error where the factor has no bound (lattice deform, IFS, taper). A tree whose leaves all have 0
+/// has 0, exactly. A subtree shared by several parents is counted once; the walk keeps its own stack
+#[must_use]
+pub fn eval_value_error(node: &SdfNode) -> f32 {
+    use std::collections::BTreeMap;
+    let mut done: BTreeMap<*const SdfNode, f32> = BTreeMap::new();
+    let mut stack: Vec<(&SdfNode, bool)> = vec![(node, false)];
+    while let Some((n, expanded)) = stack.pop() {
+        let key: *const SdfNode = n;
+        if done.contains_key(&key) {
+            continue;
+        }
+        if !expanded {
+            stack.push((n, true));
+            for c in n.children() {
+                let ck: *const SdfNode = c;
+                if !done.contains_key(&ck) {
+                    stack.push((c, false));
+                }
+            }
+            continue;
+        }
+        let es: Vec<f32> = n.children().map(|c| done[&(c as *const SdfNode)]).collect();
+        done.insert(key, value_error_rule(n, &es));
+    }
+    done[&(node as *const SdfNode)]
+}
+
+/// One node's value error from its children's ([`eval_value_error`])
+fn value_error_rule(node: &SdfNode, es: &[f32]) -> f32 {
+    match node {
+        SdfNode::LoftCurves { bounds, .. } => {
+            return crate::primitives::loft::curve_loft_value_error(bounds)
+        }
+        SdfNode::SmoothSectionStack(st) => return st.value_error(),
+        _ => {}
+    }
+    let m = es.iter().copied().fold(0.0f32, f32::law_max);
+    if m == 0.0 {
+        return 0.0;
+    }
+    let up = 1.0 + 4.0 * f32::EPSILON;
+    match node {
+        SdfNode::ChamferUnion { .. }
+        | SdfNode::ChamferIntersection { .. }
+        | SdfNode::ChamferSubtraction { .. }
+        | SdfNode::StairsUnion { .. }
+        | SdfNode::StairsIntersection { .. }
+        | SdfNode::StairsSubtraction { .. }
+        | SdfNode::Engrave { .. }
+        | SdfNode::ColumnsUnion { .. }
+        | SdfNode::ColumnsIntersection { .. }
+        | SdfNode::ColumnsSubtraction { .. } => std::f32::consts::SQRT_2 * m * up,
+        SdfNode::Pipe { .. } => (es[0] * es[0] + es[1] * es[1]).sqrt() * up,
+        SdfNode::Morph { t, .. } => ((1.0 - t).abs() * es[0] + t.abs() * es[1]) * up,
+        SdfNode::Scale { factor, .. } => factor.abs() * m * up,
+        SdfNode::ScaleNonUniform { factors, .. } => factors.abs().max_element() * m * up,
+        SdfNode::ProjectiveTransform {
+            lipschitz_bound, ..
+        } => lipschitz_bound.abs() * m * up,
+        SdfNode::BellPull { pull, .. } => m / pull.lambda() * up,
+        SdfNode::GridWarp { warp, .. } => {
+            let lam = warp
+                .node_lambda()
+                .iter()
+                .copied()
+                .fold(f32::INFINITY, f32::law_min);
+            m / lam * up
+        }
+        SdfNode::LatticeDeform { .. } | SdfNode::IFS { .. } | SdfNode::Taper { .. } => {
+            f32::INFINITY
+        }
+        _ => m,
+    }
+}
+
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn lipschitz_visit(node: &SdfNode) -> LVisit<'_> {
     match node {

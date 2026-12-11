@@ -85,6 +85,12 @@ pub struct SmoothSectionStack {
     /// Per level and loop, its sign polygon ([`closed_curve_sign_polygon`]); recomputed, never stored
     #[serde(skip)]
     polys: Vec<Vec<SignPolygon>>,
+    /// The cap `V` on the returned magnitude; derived, never stored
+    #[serde(skip)]
+    cap: f32,
+    /// The value error `E` ([`SmoothSectionStack::value_error`]); derived, never stored
+    #[serde(skip)]
+    value_error: f32,
 }
 
 /// The stored form of a [`SmoothSectionStack`], checked on load
@@ -416,11 +422,13 @@ impl SmoothSectionStack {
         }
         // per-interval bounds on [y_i, y_{i+1}], i = 1 .. n−3
         let mut li = vec![0.0f32; n - 1];
+        let mut s_max = 0.0f32;
         for i in 1..n - 2 {
             let mut worst = 0.0f32;
             for k in 0..=WEIGHT_SAMPLES {
                 let (w, wd) = hermite(&levels, i, k as f32 / WEIGHT_SAMPLES as f32);
                 let s: f32 = w.iter().map(|x| x.abs()).sum();
+                s_max = s_max.law_max(s);
                 let (c0, c1, c2) = (-wd[0], -(wd[0] + wd[1]), -(wd[0] + wd[1] + wd[2]));
                 let a = c0.abs() * hs[i - 1] + c1.abs() * hs[i] + c2.abs() * hs[i + 1];
                 worst = worst.law_max((s * s + a * a).sqrt());
@@ -442,6 +450,19 @@ impl SmoothSectionStack {
                 }
             }
         }
+        // the cap V: four times the diagonal of the box of every control point and the interpolated span
+        let span = levels[n - 2] - levels[1];
+        let cap = 4.0 * ((bhi - blo).length() + span);
+        // E: the interpolated value is within 2 Σ|w_k| e_k of the true one (shrunk by Σ|w_k| e_k from a
+        // value within Σ|w_k| e_k), then divided by a bound of at least 1 (the knots are at least S ≥ 1),
+        // clamped far out with a smaller slope, joined with the end planes and capped: all 1-Lipschitz in
+        // it. e is a level's error at the largest level value a point with |field| ≤ V can see:
+        // |level| ≤ (V + 1) · lmax · (1 + 2ε) + Σ H_j (neighbouring levels differ by at most H_j)
+        let level_cap = (cap + 1.0) * lmax * (1.0 + 2.0 * eps) + hs.iter().sum::<f32>();
+        let c0 = &certs[0][0];
+        let e_level =
+            (2.0 * c0.eps_f + c0.tau + c0.rho(level_cap + c0.tau)) * (1.0 + 4.0 * f32::EPSILON);
+        let value_error = 2.0 * s_max * e_level * (1.0 + 8.0 * f32::EPSILON);
         Ok(Self {
             levels,
             loops,
@@ -451,6 +472,8 @@ impl SmoothSectionStack {
             eps,
             certs,
             polys,
+            cap,
+            value_error,
         })
     }
 
@@ -518,7 +541,16 @@ impl SmoothSectionStack {
         // past the end levels: an extrusion with the distance past the end plane
         let dw = (self.levels[1] - p.y).law_max(p.y - self.levels[n - 2]);
         let o = Vec2::new(d2.law_max(0.0), dw.law_max(0.0));
-        d2.law_max(dw).law_min(0.0) + o.length()
+        let v = d2.law_max(dw).law_min(0.0) + o.length();
+        // the magnitude capped at V, so the value error is a constant
+        v.signum() * v.abs().law_min(self.cap)
+    }
+
+    /// The value error `E`: the field is within `E` of the same field built from the levels' true
+    /// signed distances (which has this stack's bound), at every point
+    #[must_use]
+    pub const fn value_error(&self) -> f32 {
+        self.value_error
     }
 }
 

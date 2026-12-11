@@ -119,8 +119,10 @@ pub struct LoftBounds {
     /// Curve-mode caps per end: `[o_u, o_v, w, σ]` (apex offset in the end frame, the end section's
     /// erosion depth, the shear's Lipschitz factor); zeros for a flat end and in polar mode
     pub cap_curve: [[f32; 4]; 2],
-    /// Curve mode: the certified section distance's certificate ([`CurveCert::to_flat`]), derived from
-    /// the rows and knots by [`validate_curves`] on build and on load, never stored; empty in polar mode
+    /// Curve mode: the cap `V` on the returned magnitude, then the certified section distance's
+    /// certificate ([`CurveCert::to_flat`]), derived from the axis, rows and knots by
+    /// [`validate_curves`] on build and on load, never stored; empty in polar mode (see
+    /// [`curve_loft_value_error`])
     #[serde(skip)]
     pub cert: Vec<f32>,
 }
@@ -619,7 +621,7 @@ impl<'a> Loft<'a> {
                     + if curve { kh + 1 } else { 0 }
                     + f[16] as usize * PIECE_FLOATS;
                 if curve {
-                    &f[at..at + CERT_HEAD + kh]
+                    &f[at..at + 1 + CERT_HEAD + kh]
                 } else {
                     &[]
                 }
@@ -928,7 +930,7 @@ impl<'a> Loft<'a> {
             &|x| self.section_point(i0, &b, x),
             &|x| self.sknot(x),
             q,
-            &CurveCert::from_flat(self.cert),
+            &CurveCert::from_flat(&self.cert[1..]),
         )
     }
 
@@ -1058,7 +1060,7 @@ impl<'a> Loft<'a> {
         // f = 0 is continuous; inside the loft's own field stands
         // lowered by τ = max(B/4, R_b/80), so that near the surface (within about τ L/(L − 1)) the loft's own
         // smooth field stands and the planes' directions never set the normal; still ≤ the distance
-        if self.pieces.is_empty() || f <= 0.0 {
+        let v = if self.pieces.is_empty() || f <= 0.0 {
             f
         } else {
             // joined C1: f + φ(b − f) with φ(x) = 0 (x ≤ 0), x²/(2k) (x ≤ k), x − k/2 (beyond):
@@ -1075,8 +1077,32 @@ impl<'a> Loft<'a> {
                 x - 0.5 * k
             };
             f + phi
+        };
+        // curve mode: the magnitude capped at V, so the value error is a constant
+        // (`curve_loft_value_error`); min(|g|, V) of the true field g is as Lipschitz as g
+        if self.cert.is_empty() {
+            v
+        } else {
+            v.signum() * v.abs().law_min(self.cert[0])
         }
     }
+}
+
+/// The value error `E` of a curve loft: its field is within `E` of a field `g` with the loft's bound
+/// (`|f̃ − g| ≤ E`), `g` the same field from the true section distance; 0 in polar mode
+///
+/// The section distance is within `2δ` of the true one ([`closed_curve_signed_delta`]); the body's
+/// field is 1-Lipschitz in it divided by a bound of at least 1 (`L(s) ≥ 1`), so it moves by at most
+/// `2δ`; a dome moves by at most its change over the interval `[d − 2δ, d + 2δ]`, `4δ·min(w, H)/(σw) ≤
+/// 4δ` (`σ ≥ 1`); the `min` with the dome, the far bound's join `f + φ(b − f)` (`φ' ∈ [0, 1]`) and the
+/// cap at `V` are 1-Lipschitz in the value. `δ` is taken at the cap (`|d| ≤ V`)
+#[must_use]
+pub fn curve_loft_value_error(b: &LoftBounds) -> f32 {
+    if b.cert.is_empty() {
+        return 0.0;
+    }
+    let cert = CurveCert::from_flat(&b.cert[1..]);
+    4.0 * cert.delta(b.cert[0]) * (1.0 + 4.0 * f32::EPSILON)
 }
 
 /// The section curve on span `j` (`K_j ≤ t ≤ K_{j+1}`) by de Boor's algorithm with the span's
@@ -1977,13 +2003,24 @@ pub fn validate_curves(
         cap_curve[e] = [ou, ov, w, 0.5 * c + (1.0 + 0.25 * c * c).sqrt()];
         heights[e] = hh;
     }
-    let cert = curve_loft_cert(rows, section_knots)
-        .map_err(|e| LoftError(e.to_string()))?
-        .to_flat();
     let reach = rmax
         + (0..2)
             .map(|e| heights[e] + Vec2::new(caps[e][1], caps[e][2]).length())
             .fold(0.0f32, f32::law_max);
+    // the cap V on the returned magnitude (see `curve_loft_value_error`): four times the diagonal of the axis
+    // points' box grown by the reach (any V keeps the field a bound; it only sets how far a march sees)
+    let (mut alo, mut ahi) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
+    for a in axis {
+        alo = alo.law_min(*a);
+        ahi = ahi.law_max(*a);
+    }
+    let cap = 4.0 * ((ahi - alo).length() + 2.0 * reach);
+    let mut cert = vec![cap];
+    cert.extend(
+        curve_loft_cert(rows, section_knots)
+            .map_err(|e| LoftError(e.to_string()))?
+            .to_flat(),
+    );
     let b = finish(
         axis,
         up,
