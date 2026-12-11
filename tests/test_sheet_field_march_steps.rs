@@ -10,6 +10,10 @@
 //!    that lands at z = -0.0025, below the slab: both ends have the same sign. The floor-step cell walk must find the top
 //!    face, so the hit must be at t = 0.0055.
 //! The hit positions are geometry (the zeros of the stated s), not values read from the march.
+//! Mutants (measured): skipping the floor-step cell walk turns both tests red. Keeping the previous value after a sign
+//! change is not caught here: at this fine h the floor-step walk places roots without it. That mutant is caught by
+//! test_sheet_field_rim.rs (rays_outside_the_rim_miss_and_inside_hit, 14 of 90 rays wrong) and test_sheet_field_kink.rs
+//! (rays_from_far_into_a_fold_equal_the_fixed_step_reference).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use alice_sdf::sheet_field::build::{level_from_fn, sheet};
