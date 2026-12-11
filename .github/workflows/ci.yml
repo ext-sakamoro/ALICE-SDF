@@ -289,8 +289,29 @@ jobs:
           ALICE_SDF_REQUIRE_GPU: "1"
           ALICE_SDF_DISPATCH_RATIO_LOG: "1"
           ALICE_SDF_COMPILE_LOG: "1"
+          ALICE_SDF_VOLUME_READBACK: "1"
+          BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
+          # Run on main always; elsewhere only when the push changes a path of the GPU receipt rule (the rule the
+          # landing check holds sheet changes to), and on a push without a usable `before` (a new branch): run
+          if [ "$GITHUB_REF" != "refs/heads/main" ] && [ -n "${BEFORE:-}" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ] \
+            && git fetch -q --depth=1 origin "$BEFORE" 2>/dev/null; then
+            git diff --name-only "$BEFORE" "$GITHUB_SHA" > changed.txt
+            hit=$(python3 - changed.txt scripts/gpu-receipt-suites.txt <<'PY'
+          import fnmatch, sys
+          changed = [l.strip() for l in open(sys.argv[1], encoding="utf-8") if l.strip()]
+          globs = [l.split()[1] for l in open(sys.argv[2], encoding="utf-8") if l.split()[:1] == ["path"]]
+          assert globs, "no path line in the receipt rule"
+          print(sum(1 for c in changed if any(fnmatch.fnmatch(c, g) for g in globs)))
+          PY
+          )
+            echo "changed files: $(wc -l < changed.txt), under the receipt rule's paths: $hit"
+            if [ "$hit" = 0 ]; then
+              echo "GPU receipt suites not run: this push changes no path of scripts/gpu-receipt-suites.txt"
+              exit 0
+            fi
+          fi
           n=0
           while read -r suite min; do
             n=$((n + 1))

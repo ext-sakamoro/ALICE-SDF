@@ -24,6 +24,10 @@ const N: usize = 32_768;
 #[test]
 fn every_sheet_field_value_read_back_is_this_batch() {
     if std::env::var_os("ALICE_SDF_VOLUME_READBACK").is_none() {
+        assert!(
+            std::env::var_os("ALICE_SDF_REQUIRE_GPU").is_none(),
+            "ALICE_SDF_REQUIRE_GPU set but ALICE_SDF_VOLUME_READBACK is not: this GPU test would be skipped"
+        );
         eprintln!("skipping: set ALICE_SDF_VOLUME_READBACK=1 to run the volume readback test");
         return;
     }

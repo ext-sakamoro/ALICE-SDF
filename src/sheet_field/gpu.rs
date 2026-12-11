@@ -430,10 +430,11 @@ pub const ADAPTER_SPEED_COMMAND: &str =
 /// own file and names it here. With the variable unset only the crate's table is read.
 pub const ADAPTER_SPEEDS_VAR: &str = "ALICE_SDF_ADAPTER_SPEEDS";
 
-/// When set, each march call prints its largest dispatch time against the dispatch wait bound on stderr.
+/// When set, each march call prints its largest dispatch time against the hang guard ([`DISPATCH_WAIT`]) on stderr.
 ///
-/// The line is `dispatch-wait-ratio: <ratio> max <s> s wait <s> s dispatches <n>`. Off by default; CI sets it (to
-/// anything) to watch how close the dispatches of a runner come to the hang guard ([`DISPATCH_WAIT`]).
+/// The line is `dispatch-wait-ratio: <ratio> max <s> s wait <s> s dispatches <n>`, always against [`DISPATCH_WAIT`]
+/// and never against a field's own wait (tests shorten that on purpose to force cuts, which would put the ratio over
+/// 1 by design). Off by default; CI sets it (to anything) to watch how close a runner's dispatches come to the guard.
 pub const DISPATCH_RATIO_LOG_VAR: &str = "ALICE_SDF_DISPATCH_RATIO_LOG";
 
 /// When set (to anything), each sheet-field program compile prints one marker on stderr.
@@ -460,6 +461,12 @@ fn note_compile(source: &str, ok: bool) {
         "sheet-compile: {} {short}",
         if ok { "ok" } else { "refused" }
     );
+}
+
+/// The line a march call logs under [`DISPATCH_RATIO_LOG_VAR`]: against the hang guard [`DISPATCH_WAIT`], whatever wait
+/// the field itself was given.
+fn logged_ratio_line(stats: &MarchStats) -> Option<String> {
+    dispatch_ratio_line(stats, DISPATCH_WAIT)
 }
 
 /// The line [`DISPATCH_RATIO_LOG_VAR`] asks for, for the dispatches of `stats` against `wait` (`None` without a
@@ -2093,7 +2100,7 @@ impl GpuSheetField {
     fn store_stats(&self, stats: MarchStats) {
         if let Ok(mut c) = self.control.lock() {
             if std::env::var_os(DISPATCH_RATIO_LOG_VAR).is_some() {
-                if let Some(line) = dispatch_ratio_line(&stats, c.wait) {
+                if let Some(line) = logged_ratio_line(&stats) {
                     eprintln!("{line}");
                 }
             }
@@ -4052,6 +4059,24 @@ mod speed_bound_tests {
             rays: 1,
             limit_ms: 4000,
         }
+    }
+
+    #[test]
+    fn the_logged_ratio_is_against_the_hang_guard() {
+        // oracle: DISPATCH_WAIT is 4 s, so a 1 s dispatch is a quarter of the guard, whatever wait a field was given
+        let stats = MarchStats {
+            dispatches: vec![(1024, 1.0)],
+            ..MarchStats::default()
+        };
+        assert_eq!(
+            DISPATCH_WAIT,
+            std::time::Duration::from_secs(4),
+            "the guard moved: update this oracle"
+        );
+        assert_eq!(
+            logged_ratio_line(&stats).as_deref(),
+            Some("dispatch-wait-ratio: 0.2500 max 1.000 s wait 4.000 s dispatches 1")
+        );
     }
 
     #[test]
