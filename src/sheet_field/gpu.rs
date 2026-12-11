@@ -3573,24 +3573,50 @@ mod tests {
     #[test]
     fn a_different_program_text_gets_its_own_program() {
         let (f, os) = stack_and_rays(2_000);
-        let tag_a = "// program cache test: key A\n";
-        let tag_b = "// program cache test: key B\n";
+        // wip branch only: ALICE_SDF_DIAG_EDIT selects the program edits (asis | none | tags | body); STEP markers on stderr
+        let edit = std::env::var("ALICE_SDF_DIAG_EDIT").unwrap_or_else(|_| "asis".to_string());
+        let (use_tags, use_body) = match edit.as_str() {
+            "none" => (false, false),
+            "tags" => (true, false),
+            "body" => (false, true),
+            _ => (true, true),
+        };
+        let step = |s: &str| {
+            use std::io::Write;
+            eprintln!("STEP {s}");
+            let _ = std::io::stderr().flush();
+        };
+        step(&format!("start edit={edit}"));
+        let tag_a = if use_tags {
+            "// program cache test: key A\n"
+        } else {
+            ""
+        };
+        let tag_b = if use_tags {
+            "// program cache test: key B\n"
+        } else {
+            ""
+        };
         let out = "    OUT[4u * i] = vec4<f32>(t, f32(kind), f32(own), miss);";
         let a = GpuSheetField::build_on(&f, &|src: String| format!("{tag_a}{src}"), false);
+        step(&format!("built a ok={}", a.is_ok()));
         let b = GpuSheetField::build_on(
             &f,
             &|src: String| {
                 assert_eq!(src.matches(out).count(), 1, "the march output line moved");
-                format!(
-                    "{tag_b}{}",
+                let body = if use_body {
                     src.replace(
                         out,
-                        "    OUT[4u * i] = vec4<f32>(t + 1.0, f32(kind), f32(own), miss);"
+                        "    OUT[4u * i] = vec4<f32>(t + 1.0, f32(kind), f32(own), miss);",
                     )
-                )
+                } else {
+                    src
+                };
+                format!("{tag_b}{body}")
             },
             false,
         );
+        step(&format!("built b ok={}", b.is_ok()));
         let (Some(a), Some(b)) = (mark(a), mark(b)) else {
             return;
         };
@@ -3604,20 +3630,32 @@ mod tests {
             !a.context().same_device(b.context()),
             "two program texts share one device"
         );
+        step("march a");
         let ra = a.march_batch_decided(&os, -Vec3::Z, 10.0).unwrap();
+        step("marched a; march b");
         let rb = b.march_batch_decided(&os, -Vec3::Z, 10.0).unwrap();
+        step("marched b");
         let mut hits = 0;
         for (x, y) in ra.iter().zip(&rb) {
             if let (MarchResult::Hit(p), MarchResult::Hit(q)) = (x, y) {
                 hits += 1;
-                assert_eq!(
-                    q.t,
-                    p.t + 1.0,
-                    "the second field ran the first field's program"
-                );
+                if use_body {
+                    assert_eq!(
+                        q.t,
+                        p.t + 1.0,
+                        "the second field ran the first field's program"
+                    );
+                } else {
+                    assert_eq!(q.t, p.t, "same program, different t");
+                }
             }
         }
         assert!(hits > 0, "no hits: the scene is wrong");
+        step("drop b");
+        drop(b);
+        step("drop a");
+        drop(a);
+        step("end");
     }
 
     /// Diagnostic (wip branch only): two compiles of march programs on one device, bypassing the shared cache. `kind`:
@@ -3683,10 +3721,18 @@ mod tests {
     #[test]
     fn a_program_the_device_refuses_is_a_typed_error_and_is_not_cached() {
         let (f, os) = stack_and_rays(2_000);
+        let step = |s: &str| {
+            use std::io::Write;
+            eprintln!("STEP {s}");
+            let _ = std::io::stderr().flush();
+        };
+        step("start refused");
         let Some(clean) = mark(GpuSheetField::build_on(&f, &|src: String| src, false)) else {
             return;
         };
+        step("built clean; march clean");
         let reference = clean.march_batch_decided(&os, -Vec3::Z, 10.0).unwrap();
+        step("marched clean");
         let bad = |src: String| {
             assert_eq!(
                 src.matches("fn eval_main(").count(),
@@ -3699,6 +3745,7 @@ mod tests {
             )
         };
         for attempt in 0..2 {
+            step(&format!("refused build attempt {attempt}"));
             match GpuSheetField::build_on(&f, &bad, false) {
                 Err(GpuError::ShaderCompilation(m)) => assert!(
                     m.contains("refused by the device"),
@@ -3708,7 +3755,9 @@ mod tests {
                 Ok(_) => panic!("attempt {attempt}: a program without eval_main was built"),
             }
         }
+        step("refused done; build again");
         let again = GpuSheetField::build_on(&f, &|src: String| src, false).unwrap();
+        step("built again; march again");
         assert_eq!(
             again.march_batch_decided(&os, -Vec3::Z, 10.0).unwrap(),
             reference,

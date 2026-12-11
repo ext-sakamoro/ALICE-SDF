@@ -1,10 +1,11 @@
-# Evidence (not for main): on the hosted runner's WARP D3D12, the crashing test marched in the smallest dispatches (shared and isolated), one marching test alone
-# (a_different_program_text_gets_its_own_program): base, every field isolated (the control), the shared path with the
-# wait limit set, the shared path with pipelines compiled per field. Each case prints `CASE <name> exit=<code>`.
+# Evidence (not for main): on the hosted runner's WARP D3D12, every field isolated (ALICE_SDF_DIAG_FORCE_ISOLATED),
+# a_different_program_text_gets_its_own_program with one program edit varied at a time (asis | none | tags | body),
+# and a_program_the_device_refuses_is_a_typed_error_and_is_not_cached, each with STEP markers on stderr.
+# Each case prints `CASE <name> exit=<code>` and its STEP lines.
 name: Shared device mutants
 on:
   push:
-    branches: [wip/20261212-windows-small-dispatch]
+    branches: [wip/20261212-windows-program-edits]
 jobs:
   warp:
     runs-on: windows-latest
@@ -24,20 +25,27 @@ jobs:
         continue-on-error: true
         run: |
           set +e
+          F="glsl,hlsl,gpu,texture-fit"
           t=sheet_field::gpu::tests::a_different_program_text_gets_its_own_program
-          for c in small-shared small-isolated; do
-            if [ "$c" = small-shared ]; then
-              env ALICE_SDF_DIAG_SMALL_DISPATCH=1 cargo test --lib --features "glsl,hlsl,gpu,texture-fit" "$t" -- --exact --nocapture > "m_$c.log" 2>&1; rc=$?
+          for e in asis none tags body; do
+            env ALICE_SDF_DIAG_FORCE_ISOLATED=1 ALICE_SDF_DIAG_EDIT=$e cargo test --lib --features "$F" "$t" -- --exact --nocapture > "e_$e.log" 2>&1; rc=$?
+            echo "CASE edit-$e exit=$rc"
+            grep -aoE "STEP [^\r]*|test result: [a-zA-Z]+\. [0-9]+ passed|STATUS_[A-Z_]+|panicked at [^ ]+" "e_$e.log"
+          done
+          r=sheet_field::gpu::tests::a_program_the_device_refuses_is_a_typed_error_and_is_not_cached
+          for c in shared isolated; do
+            if [ "$c" = shared ]; then
+              cargo test --lib --features "$F" "$r" -- --exact --nocapture > "r_$c.log" 2>&1; rc=$?
             else
-              env ALICE_SDF_DIAG_SMALL_DISPATCH=1 ALICE_SDF_DIAG_FORCE_ISOLATED=1 cargo test --lib --features "glsl,hlsl,gpu,texture-fit" "$t" -- --exact --nocapture > "m_$c.log" 2>&1; rc=$?
+              env ALICE_SDF_DIAG_FORCE_ISOLATED=1 cargo test --lib --features "$F" "$r" -- --exact --nocapture > "r_$c.log" 2>&1; rc=$?
             fi
-            echo "CASE matrix $c exit=$rc"
-            grep -aoE "test result: [a-zA-Z]+\. [0-9]+ passed|STATUS_[A-Z_]+|gpu-test: [a-z]+|panicked at [^ ]+" "m_$c.log" | head -3
+            echo "CASE refused-$c exit=$rc"
+            grep -aoE "STEP [^\r]*|test result: [a-zA-Z]+\. [0-9]+ passed|STATUS_[A-Z_]+|panicked at [^ ]+" "r_$c.log"
           done
       - name: Logs
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: matrix-logs
+          name: edit-logs
           path: "*.log"
           retention-days: 30
