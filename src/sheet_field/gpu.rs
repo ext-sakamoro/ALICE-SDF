@@ -1073,8 +1073,13 @@ pub fn storage_binding_limit() -> Result<u64, GpuError> {
 /// (software D3D12) the lib test process crashed (0xc0000374 / 0xc0000005) once fields were built through this cache
 /// and marched (CI runs 48731791925 to 48810126683, 2026-12-11); the cause is not identified. Measured so far: two
 /// march programs compiled on one WARP device without a dispatch ran clean (same text, comment-only, body-different),
-/// so holding two programs on one device is not the cause; fields on per-field devices march clean on WARP (main); on
-/// a real GPU (NVIDIA, Vulkan) two programs on one device and the marching tests ran clean.
+/// so holding two programs on one device is not the cause; the same test crashed with every field on a device of its own
+/// too (run 48827784571), so the cache is not the cause either. Finding: main's green Windows job never marched a
+/// field through this path on WARP: a field built with `new` is refused by admission there (WARP has no speed row) and
+/// its tests skip, and the tests that did march use devices of their own with many small dispatches. The crashing tests
+/// built with `build_on`, which skips admission, and marched one 2000-ray dispatch on an adapter production refuses;
+/// they now go through admission (the test helper `admitted`). On a real GPU (NVIDIA, Vulkan) two programs on one
+/// device and the marching tests ran clean.
 struct SharedSheetResources {
     layout: wgpu::BindGroupLayout,
     /// `eval_main` of the text
@@ -3340,6 +3345,21 @@ mod tests {
         }
     }
 
+    /// `built` admitted as production admits a field ([`GpuSheetField::new_with_mode`]: the adapter's speed row and
+    /// [`super::check_admission`]). A test that builds with `build_on` and marches goes through this, so it marches only on an
+    /// adapter production would use; on one production refuses it skips (through [`mark`]) as a `gpu_or_skip` test does.
+    /// On the hosted Windows runner's WARP, which production refuses, one march dispatch of such a field ended the
+    /// process (CI 2026-12-11/12); an admitted adapter is where these tests belong.
+    fn admitted(
+        built: Result<GpuSheetField, crate::compiled::GpuError>,
+    ) -> Result<GpuSheetField, crate::compiled::GpuError> {
+        let g = built?;
+        let rows = super::adapter_speeds()?;
+        let row = super::adapter_speed_row(&rows, g.context().adapter_info())?;
+        super::check_admission(row, super::DISPATCH_WAIT)?;
+        Ok(g)
+    }
+
     /// [`gpu_or_skip`] on a device of its own: for a test that fails or poisons its device or dispatch on purpose
     fn gpu_isolated_or_skip(f: &SheetField) -> Option<GpuSheetField> {
         mark(GpuSheetField::new_isolated(f))
@@ -3563,8 +3583,12 @@ mod tests {
         let tag_a = "// program cache test: key A\n";
         let tag_b = "// program cache test: key B\n";
         let out = "    OUT[4u * i] = vec4<f32>(t, f32(kind), f32(own), miss);";
-        let a = GpuSheetField::build_on(&f, &|src: String| format!("{tag_a}{src}"), false);
-        let b = GpuSheetField::build_on(
+        let a = admitted(GpuSheetField::build_on(
+            &f,
+            &|src: String| format!("{tag_a}{src}"),
+            false,
+        ));
+        let b = admitted(GpuSheetField::build_on(
             &f,
             &|src: String| {
                 assert_eq!(src.matches(out).count(), 1, "the march output line moved");
@@ -3577,7 +3601,7 @@ mod tests {
                 )
             },
             false,
-        );
+        ));
         let (Some(a), Some(b)) = (mark(a), mark(b)) else {
             return;
         };
@@ -3610,7 +3634,11 @@ mod tests {
     #[test]
     fn a_program_the_device_refuses_is_a_typed_error_and_is_not_cached() {
         let (f, os) = stack_and_rays(2_000);
-        let Some(clean) = mark(GpuSheetField::build_on(&f, &|src: String| src, false)) else {
+        let Some(clean) = mark(admitted(GpuSheetField::build_on(
+            &f,
+            &|src: String| src,
+            false,
+        ))) else {
             return;
         };
         let reference = clean.march_batch_decided(&os, -Vec3::Z, 10.0).unwrap();

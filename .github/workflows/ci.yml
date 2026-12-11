@@ -255,8 +255,19 @@ jobs:
 
       # Hard gate since 1.11.0: this used to be continue-on-error, which
       # made the transpiler unit tests a dead gate (external review 2026-09-15).
+      # On Windows the sheet field tests that march must not all skip: the build_on tests skip on WARP (production refuses
+      # that adapter), so at least one marching test (one that calls march_batch_decided) must report `gpu-test: ran`
       - name: Test (shader transpilers + texture-fit lib tests)
-        run: cargo test --lib --features "glsl,hlsl,gpu,texture-fit"
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --lib --features "glsl,hlsl,gpu,texture-fit" -- --nocapture > lib-gpu.log 2>&1 || { tail -80 lib-gpu.log; exit 1; }
+          grep -aE "^test result:" lib-gpu.log | tail -3
+          if [ "$RUNNER_OS" = Windows ]; then
+            marching=$(grep -aoE "gpu-test: ran (a_cut_dispatch_is_reissued_and_the_result_is_the_uncut_one|a_device_that_always_cuts_is_a_typed_error_after_the_rounds|a_live_list_out_of_order_is_an_error_not_a_wrong_pairing|a_different_program_text_gets_its_own_program|a_program_the_device_refuses_is_a_typed_error_and_is_not_cached)" lib-gpu.log | sort -u | wc -l | tr -d ' ')
+            echo "sheet field marching tests that ran on this runner: $marching"
+            test "$marching" -gt 0 || { echo "::error::no sheet field marching test ran on Windows"; exit 1; }
+          fi
 
       # The sheet field's GPU tests on this runner's GPU, by name: each must print `gpu-test: ran <name>`. A test whose
       # device was refused (no GPU slot, no adapter) reports `ok` to libtest, so only the marker tells a run from a
