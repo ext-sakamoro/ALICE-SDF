@@ -614,6 +614,20 @@ mod tests {
                 vec![circle(Vec2::new(-0.3, 0.0), 0.2, 32)],
                 vec![circle(Vec2::new(0.3, 0.1), 0.25, 32)],
             ),
+            // the box's top-right corner is a vertex of b, where |D| peaks with nearly its full slope
+            // along the diagonal: a cell bound from one corner (needing 2√2·side of slack) falls
+            // below the true maximum here
+            (
+                vec![sq(Vec2::ZERO, 0.01)],
+                vec![
+                    sq(Vec2::ZERO, 0.01),
+                    vec![
+                        Vec2::new(1.0, 1.0),
+                        Vec2::new(0.999, 0.99),
+                        Vec2::new(0.99, 0.999),
+                    ],
+                ],
+            ),
         ];
         for (a, b) in &cases {
             let bound = signed_difference_bound(a, b);
