@@ -1163,6 +1163,189 @@ pub(crate) fn closed_curve_distance(
     }
 }
 
+/// Curve sections: the certified distance's tolerance `τ` relative to the larger of 1 and the curve's
+/// bounding-box diagonal: the lower bound is within `τ` of the true distance
+pub const CURVE_TAU_REL: f32 = 3.0e-6;
+/// Curve sections: the sign polygon's tolerance `ε_f` relative to the same scale (the inscribed polygon
+/// is within `ε_f` of the curve)
+pub const CURVE_SIGN_EPS_REL: f32 = 3.0e-6;
+/// Curve sections: the most branch-and-bound nodes one distance may visit (`Σ_j 2^(D_j+1)`); a curve
+/// needing more is refused ([`CurveBudgetError`])
+pub const CURVE_NODE_CEILING: u64 = 1 << 16;
+/// Curve sections: the deepest split of a span (leaf or sign polygon)
+pub const CURVE_MAX_DEPTH: u32 = 24;
+
+/// A curve whose certified distance would need more work than [`CURVE_NODE_CEILING`]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CurveBudgetError {
+    /// The nodes one distance may visit (`Σ_j 2^(D_j+1)`)
+    pub nodes: u64,
+    /// The ceiling it exceeds
+    pub ceiling: u64,
+}
+
+impl std::fmt::Display for CurveBudgetError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the curve's certified distance needs up to {} nodes per point, over the ceiling {}",
+            self.nodes, self.ceiling
+        )
+    }
+}
+
+impl std::error::Error for CurveBudgetError {}
+
+/// What the certified distance of one closed curve needs, fixed when the shape is built
+///
+/// The tolerance `τ`, the sign polygon's depth, each span's leaf depth `D_j` and the bound `δ` on
+/// the difference between the returned and the true signed distance.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CurveCert {
+    /// `τ`: the lower bound is within `τ` (and the rounding [`CurveCert::rho`]) of the true distance
+    pub tau: f32,
+    /// `ε_f`: the sign polygon is within `ε_f` of the curve
+    pub eps_f: f32,
+    /// The scale `max(1, diag)` the rounding is taken against
+    pub scale: f32,
+    /// The sign polygon splits every span into `2^sign_depth` chords
+    pub sign_depth: u32,
+    /// `D_j` per span: a node at this depth has a chord gap of at most `τ / 2`
+    pub leaf_depth: Vec<u32>,
+    /// `Σ_j 2^(D_j+1)`, the most nodes one distance visits
+    pub nodes: u64,
+}
+
+/// The smallest depth `D` with `(1/8)·(h / 2^D)²·m ≤ bound` (`h` a parameter width, `m` a bound of
+/// `‖C''‖`), at most [`CURVE_MAX_DEPTH`]
+fn split_depth(h: f32, m: f32, bound: f32) -> u32 {
+    let mut d = 0u32;
+    let mut e = 0.125 * f64::from(h) * f64::from(h) * f64::from(m);
+    while e > f64::from(bound) && d < CURVE_MAX_DEPTH {
+        e *= 0.25;
+        d += 1;
+    }
+    d
+}
+
+impl CurveCert {
+    /// The certificate of a closed curve of `m` spans whose span `j` has knots `knot(j) … knot(j+1)`
+    /// and `‖C''‖ ≤ second(j)` on it, scaled by `diag` (the curve's bounding-box diagonal)
+    ///
+    /// # Errors
+    /// [`CurveBudgetError`] when `Σ_j 2^(D_j+1)` exceeds [`CURVE_NODE_CEILING`]
+    pub fn new(
+        m: isize,
+        knot: &impl Fn(isize) -> f32,
+        second: &impl Fn(isize) -> f32,
+        diag: f32,
+    ) -> Result<Self, CurveBudgetError> {
+        let scale = diag.law_max(1.0);
+        let tau = CURVE_TAU_REL * scale;
+        let eps_f = CURVE_SIGN_EPS_REL * scale;
+        let (mut leaf_depth, mut nodes, mut sign_depth) = (Vec::new(), 0u64, 0u32);
+        for j in 0..m {
+            let h = knot(j + 1) - knot(j);
+            let d = split_depth(h, second(j), 0.5 * tau);
+            nodes = nodes.saturating_add(1u64 << (d + 1));
+            leaf_depth.push(d);
+            sign_depth = sign_depth.max(split_depth(h, second(j), eps_f));
+        }
+        if nodes > CURVE_NODE_CEILING {
+            return Err(CurveBudgetError {
+                nodes,
+                ceiling: CURVE_NODE_CEILING,
+            });
+        }
+        Ok(Self {
+            tau,
+            eps_f,
+            scale,
+            sign_depth,
+            leaf_depth,
+            nodes,
+        })
+    }
+
+    /// `ρ` at a distance `d`: the f32 rounding of the chord distances, chord gaps and curve points the
+    /// bound is made of, `8 ε (scale + d)` (each is a handful of operations on values of size at
+    /// most `scale + d`; measured below one ε of that, see the module's oracle)
+    #[must_use]
+    pub fn rho(&self, d: f32) -> f32 {
+        8.0 * f32::EPSILON * (self.scale + d.abs())
+    }
+
+    /// `δ = ε_f + τ + ρ(d)`, rounded up: the returned value is the lower bound less `δ`
+    #[must_use]
+    pub fn delta(&self, d: f32) -> f32 {
+        (self.eps_f + self.tau + self.rho(d)) * (1.0 + 4.0 * f32::EPSILON)
+    }
+}
+
+/// The distance from `q` to the segment `a b`
+#[inline]
+fn segment_distance(q: Vec2, a: Vec2, b: Vec2) -> f32 {
+    let ab = b - a;
+    let l2 = ab.length_squared();
+    let t = if l2 > 0.0 {
+        ((q - a).dot(ab) / l2).law_max(0.0).law_min(1.0)
+    } else {
+        0.0
+    };
+    (q - (a + ab * t)).length()
+}
+
+/// `(lo, U, nodes)`: a lower and an upper bound of the distance from `q` to the closed curve, and the
+/// number of branch-and-bound nodes visited. `U` starts at the scan-and-Newton estimate `upper` (the
+/// distance to a point on the curve) and falls to the distance of every node end visited (also
+/// points on the curve). Per span, depth first (left child first): a node's bound is the distance to
+/// its chord less its chord gap `(1/8)h²·max‖C''‖` (`C''` is linear on a span, so its largest norm on
+/// a node is at one end); a node whose bound reaches `U − τ`, or at the span's leaf depth, is kept,
+/// otherwise split at its middle. `lo` is the smallest bound kept and `U`
+// `0.5 * (a + b)` is the split the shader writes too (bit-equal halves on every backend)
+#[allow(clippy::manual_midpoint)]
+pub(crate) fn closed_curve_bounds(
+    m: isize,
+    point: &impl Fn(isize) -> Vec2,
+    knot: &impl Fn(isize) -> f32,
+    q: Vec2,
+    upper: f32,
+    cert: &CurveCert,
+) -> (f32, f32, u64) {
+    let mut u_best = upper;
+    let mut lo = f32::INFINITY;
+    let mut nodes = 0u64;
+    let depth_cap = CURVE_MAX_DEPTH as usize + 1;
+    for j in 0..m {
+        let leaf = cert.leaf_depth[j as usize];
+        let (t0, t1) = (knot(j), knot(j + 1));
+        let (c0, _, dd0) = closed_curve_on_span(point, knot, j, t0);
+        let (c1, _, dd1) = closed_curve_on_span(point, knot, j, t1);
+        // (t0, t1, C(t0), C(t1), ‖C''(t0)‖, ‖C''(t1)‖, depth)
+        let mut stack: Vec<(f32, f32, Vec2, Vec2, f32, f32, u32)> = Vec::with_capacity(depth_cap);
+        stack.push((t0, t1, c0, c1, dd0.length(), dd1.length(), 0));
+        while let Some((a, b, ca, cb, ma, mb, d)) = stack.pop() {
+            nodes += 1;
+            u_best = u_best.law_min((q - ca).length()).law_min((q - cb).length());
+            let h = b - a;
+            let gap = 0.125 * h * h * ma.law_max(mb);
+            let lb = segment_distance(q, ca, cb) - gap;
+            if lb >= u_best - cert.tau || d >= leaf {
+                lo = lo.law_min(lb);
+                continue;
+            }
+            // the shader splits with the same expression, so the halves are the same bits there
+            let mid = 0.5 * (a + b);
+            let (cm, _, ddm) = closed_curve_on_span(point, knot, j, mid);
+            let mm = ddm.length();
+            // right child under the left, so the left is taken first
+            stack.push((mid, b, cm, cb, mm, mb, d + 1));
+            stack.push((a, mid, ca, cm, ma, mm, d + 1));
+        }
+    }
+    (lo.law_min(u_best).law_max(0.0), u_best, nodes)
+}
+
 /// A row's polar radius at the angle with cosine and sine `(c1, s1)`: the rotation recurrence
 #[inline]
 fn polar_radius(row: &[f32], c1: f32, s1: f32) -> f32 {
@@ -2124,6 +2307,182 @@ fn piece_planes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A closed uniform cubic B-spline with control points `ctrl`: (span count, point, knot)
+    fn uniform(ctrl: &[Vec2]) -> (isize, impl Fn(isize) -> Vec2 + '_, impl Fn(isize) -> f32) {
+        let m = ctrl.len() as isize;
+        (
+            m,
+            move |j: isize| ctrl[j.rem_euclid(m) as usize],
+            |i: isize| i as f32,
+        )
+    }
+
+    /// The certificate of a uniform curve, `‖C''‖` per span from its two end values
+    fn cert_of(ctrl: &[Vec2]) -> Result<CurveCert, CurveBudgetError> {
+        let (m, point, knot) = uniform(ctrl);
+        let (mut lo, mut hi) = (Vec2::splat(f32::INFINITY), Vec2::splat(f32::NEG_INFINITY));
+        for p in ctrl {
+            lo = lo.min(*p);
+            hi = hi.max(*p);
+        }
+        let second = |j: isize| {
+            let (_, _, a) = closed_curve_on_span(&point, &knot, j, knot(j));
+            let (_, _, b) = closed_curve_on_span(&point, &knot, j, knot(j + 1));
+            a.length().max(b.length())
+        };
+        CurveCert::new(m, &knot, &second, (hi - lo).length())
+    }
+
+    /// The true distance from `q` to the closed uniform cubic B-spline with control points `ctrl`,
+    /// independent of the crate's evaluator: the curve from the uniform basis in f64, sampled at 512
+    /// points per span, then every sample that is a local minimum refined by golden-section search
+    /// between its neighbours (the distance is unimodal there once the samples are this dense)
+    fn exact(ctrl: &[Vec2], q: Vec2) -> f64 {
+        let m = ctrl.len();
+        let at = |t: f64| -> (f64, f64) {
+            let j = t.floor();
+            let u = t - j;
+            let (w, u3) = (1.0 - u, u * u * u);
+            let b = [
+                w * w * w / 6.0,
+                (3.0 * u3 - 6.0 * u * u + 4.0) / 6.0,
+                (-3.0 * u3 + 3.0 * u * u + 3.0 * u + 1.0) / 6.0,
+                u3 / 6.0,
+            ];
+            let (mut x, mut y) = (0.0, 0.0);
+            for (k, bk) in b.iter().enumerate() {
+                let p = ctrl[((j as i64 - 1 + k as i64).rem_euclid(m as i64)) as usize];
+                x += bk * f64::from(p.x);
+                y += bk * f64::from(p.y);
+            }
+            (x, y)
+        };
+        let dist = |t: f64| {
+            let (x, y) = at(t);
+            let (dx, dy) = (x - f64::from(q.x), y - f64::from(q.y));
+            (dx * dx + dy * dy).sqrt()
+        };
+        let n = 512 * m;
+        let step = m as f64 / n as f64;
+        let d: Vec<f64> = (0..n).map(|k| dist(k as f64 * step)).collect();
+        let mut best = f64::INFINITY;
+        for k in 0..n {
+            let (l, r) = (d[(k + n - 1) % n], d[(k + 1) % n]);
+            if d[k] <= l && d[k] <= r {
+                let (mut a, mut b) = ((k as f64 - 1.0) * step, (k as f64 + 1.0) * step);
+                let g = 0.5 * (5f64.sqrt() - 1.0);
+                for _ in 0..80 {
+                    let (c, e) = (b - g * (b - a), a + g * (b - a));
+                    if dist(c) < dist(e) {
+                        b = e;
+                    } else {
+                        a = c;
+                    }
+                }
+                best = best.min(dist(f64::midpoint(a, b)));
+            }
+        }
+        best
+    }
+
+    fn star(arms: usize, r0: f32, r1: f32) -> Vec<Vec2> {
+        (0..2 * arms)
+            .map(|k| {
+                let a = k as f32 * std::f32::consts::PI / arms as f32;
+                let r = if k % 2 == 0 { r1 } else { r0 };
+                let (s, c) = alice_det_math::sin_cos(a);
+                Vec2::new(c, s) * r
+            })
+            .collect()
+    }
+
+    // oracle: the true distance from an independent f64 evaluation (`exact`); the certified lower
+    // bound must not exceed it and must be within τ of it, the upper bound U must not be below it
+    #[test]
+    fn the_certified_bounds_hold_the_true_distance() {
+        for ctrl in [star(5, 0.4, 1.0), star(3, 0.1, 2.0), star(8, 0.9, 1.0)] {
+            let cert = cert_of(&ctrl).expect("within the budget");
+            let (m, point, knot) = uniform(&ctrl);
+            let (mut worst_under, mut worst_over, mut most) = (0.0f64, f64::NEG_INFINITY, 0u64);
+            for i in -12..=12 {
+                for k in -12..=12 {
+                    let q = Vec2::new(i as f32 * 0.19, k as f32 * 0.17);
+                    let truth = exact(&ctrl, q);
+                    let upper = closed_curve_distance(m, &point, &knot, q).abs();
+                    let (lo, u, nodes) = closed_curve_bounds(m, &point, &knot, q, upper, &cert);
+                    // f32 rounding of the evaluated curve and distances: a few ulps of the scale
+                    let r = 1e-6 * (1.0 + truth);
+                    assert!(
+                        f64::from(lo) <= truth + r,
+                        "lo {lo} above the true {truth} at {q}"
+                    );
+                    assert!(
+                        f64::from(u) >= truth - r,
+                        "U {u} below the true {truth} at {q}"
+                    );
+                    assert!(
+                        nodes <= cert.nodes,
+                        "{nodes} nodes over the bound {}",
+                        cert.nodes
+                    );
+                    worst_under = worst_under.max(truth - f64::from(lo));
+                    worst_over = worst_over.max(f64::from(lo) - truth);
+                    most = most.max(nodes);
+                }
+            }
+            eprintln!(
+                "PROBE spans {} nodes-bound {} most {most} tau {} worst lo under truth {worst_under:e} over {worst_over:e}",
+                ctrl.len(), cert.nodes, cert.tau
+            );
+            // τ plus the rounding ρ at the largest distance sampled (about 3.5)
+            let allowed = f64::from(cert.tau) + f64::from(cert.rho(4.0));
+            assert!(
+                worst_under <= allowed,
+                "lo is {worst_under} under the truth, τ + ρ {allowed}"
+            );
+            // not vacuous: somewhere lo is strictly below the truth (it is a bound, not the value)
+            assert!(worst_under > 0.0);
+        }
+    }
+
+    // the equidistant point: at a circle's centre no node is cut early, every span is split to its
+    // leaves, and the count stays within the certificate's bound
+    #[test]
+    fn a_circles_centre_stays_within_the_node_bound() {
+        let ctrl: Vec<Vec2> = (0..16)
+            .map(|k| {
+                let (s, c) = alice_det_math::sin_cos(k as f32 * std::f32::consts::TAU / 16.0);
+                Vec2::new(c, s)
+            })
+            .collect();
+        let cert = cert_of(&ctrl).expect("within the budget");
+        let (m, point, knot) = uniform(&ctrl);
+        let upper = closed_curve_distance(m, &point, &knot, Vec2::ZERO).abs();
+        let (lo, u, nodes) = closed_curve_bounds(m, &point, &knot, Vec2::ZERO, upper, &cert);
+        eprintln!(
+            "PROBE centre nodes {nodes} of {} lo {lo} U {u} delta {}",
+            cert.nodes,
+            cert.delta(lo)
+        );
+        assert!(
+            nodes <= cert.nodes && nodes > m as u64,
+            "{nodes} of {}",
+            cert.nodes
+        );
+        assert!(lo <= u && u - lo <= cert.tau + 1e-6, "lo {lo} U {u}");
+    }
+
+    // a curve whose spans need more nodes than the ceiling is refused by name
+    #[test]
+    fn a_curve_over_the_node_ceiling_is_refused() {
+        let ctrl = star(256, 0.01, 50.0);
+        let e = cert_of(&ctrl).expect_err("over the ceiling");
+        assert!(
+            e.nodes > CURVE_NODE_CEILING && e.ceiling == CURVE_NODE_CEILING,
+            "{e}"
+        );
+    }
 
     /// The closest axis parameter (scan + bracketed Newton) against a dense brute-force argmin of the
     /// axis curve: the distance to the found point exceeds the true least distance by at most 1e-5
