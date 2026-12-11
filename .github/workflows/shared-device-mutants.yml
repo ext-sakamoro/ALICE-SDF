@@ -1,0 +1,63 @@
+# Localization (not for main): the Windows lib test process crashes (0xc0000005 / 0xc0000374) with the shared sheet
+# device. Each case runs on its own (continue-on-error) and prints its exit code, so every case is reported:
+# (a) the failing step single-threaded, (b) the failing step in parallel with the shared-device replacement disabled,
+# (c) each new shared-device test alone, (d) only sheet_field::gpu::tests in parallel.
+name: Shared device mutants
+on:
+  push:
+    branches: [wip/20261211-windows-shared-device]
+jobs:
+  localize:
+    runs-on: windows-latest
+    timeout-minutes: 180
+    env:
+      ALICE_GPU_SLOT: ci-hosted
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the lib tests
+        run: cargo test --lib --features "glsl,hlsl,gpu,texture-fit" --no-run
+      - name: (a) the failing step, single-threaded
+        continue-on-error: true
+        run: |
+          set +e
+          cargo test --lib --features "glsl,hlsl,gpu,texture-fit" -- --test-threads=1 > a.log 2>&1; echo "CASE a exit=$?"
+          grep -E "test result|STATUS_|exit code: 0x" a.log | tail -3
+      - name: (d) only sheet_field::gpu::tests, in parallel
+        continue-on-error: true
+        run: |
+          set +e
+          cargo test --lib --features "glsl,hlsl,gpu,texture-fit" sheet_field::gpu::tests > d.log 2>&1; echo "CASE d exit=$?"
+          grep -E "test result|STATUS_|exit code: 0x" d.log | tail -3
+      - name: (c) each new shared-device test alone
+        continue-on-error: true
+        run: |
+          set +e
+          for t in two_threads_building_the_same_program_compile_it_once a_different_program_text_gets_its_own_program a_refused_dispatch_on_the_shared_device_fails_only_its_own_side a_program_the_device_refuses_is_a_typed_error_and_is_not_cached; do
+            cargo test --lib --features "glsl,hlsl,gpu,texture-fit" "sheet_field::gpu::tests::$t" -- --exact > "c_$t.log" 2>&1; echo "CASE c $t exit=$?"
+            grep -E "test result|STATUS_|exit code: 0x" "c_$t.log" | tail -2
+          done
+      - name: (b) the failing step in parallel, shared-device replacement disabled
+        continue-on-error: true
+        run: |
+          set +e
+          python3 - <<'PY'
+          p = 'src/sheet_field/gpu.rs'; s = open(p).read()
+          old = '.is_some_and(|s| s.context().is_abandoned() || crate::gpu_context::device_lost_in_process())'
+          assert s.count(old) == 1
+          open(p, 'w').write(s.replace(old, '.is_some_and(|_| false)', 1))
+          PY
+          cargo test --lib --features "glsl,hlsl,gpu,texture-fit" > b.log 2>&1; echo "CASE b exit=$?"
+          grep -E "test result|STATUS_|exit code: 0x" b.log | tail -3
+          git checkout -- src/sheet_field/gpu.rs
+      - name: Logs
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: windows-localize-logs
+          path: "*.log"
+          retention-days: 30
