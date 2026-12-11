@@ -1,57 +1,32 @@
-# Mutant check (not for main): the shared sheet-field device's tests must turn red when the cache key misses part of the
-# program text, when the per-device error-scope lock is removed, and when a lost device is not dropped from the cache. Runs
-# the base first (green), then each mutant, on a hosted macOS runner's real GPU.
+# Measurement (not for main): the hosted macOS runner's GPU adapter identity and march speed, from 3 independent jobs,
+# to see whether the identity admission keys on is stable across runners. Each job prints the adapter speed table row.
 name: Shared device mutants
 on:
   push:
     branches: [wip/20261211-shared-device-mutants]
 jobs:
-  mutants:
+  adapter-speed:
     runs-on: macos-latest
-    timeout-minutes: 150
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        run: [1, 2, 3]
     env:
       ALICE_GPU_SLOT: ci-hosted
-      ALICE_SDF_REQUIRE_GPU: "1"
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Base and mutants
+      - name: Adapter identity and march speed
         shell: bash
         run: |
-          set -u +e +o pipefail
-          cp src/sheet_field/gpu.rs /tmp/gpu.rs.orig
-          run() {
-            find src tests -name '*.rs' -exec touch {} +
-            cargo test --lib --features "glsl,hlsl,gpu,texture-fit" sheet_field::gpu::tests -- --nocapture --test-threads=1 > "unit_$1.log" 2>&1; u=$?
-            cargo test --features gpu --test test_sheet_field_shared_loss -- --nocapture > "loss_$1.log" 2>&1; l=$?
-            echo "RESULT $1 unit rc=$u ran=$(grep -c 'gpu-test: ran' "unit_$1.log") skipped=$(grep -c 'gpu-test: skipped' "unit_$1.log") loss rc=$l"
-            grep -hE '^test .* FAILED$' "unit_$1.log" "loss_$1.log" | sed 's/^/  /'
-          }
-          run base
-          python3 - <<'PY'
-          p = 'src/sheet_field/gpu.rs'; s = open(p).read()
-          old = '    if !s.programs.contains_key(source) {'
-          assert s.count(old) == 1
-          s = s.replace(old, '    let key: String = source.lines().filter(|l| !l.trim_start().starts_with("//") && !l.contains("OUT[4u * i]")).collect();\n    let source = key.as_str();\n' + old, 1)
-          open(p, 'w').write(s)
-          PY
-          run m_key
-          cp /tmp/gpu.rs.orig src/sheet_field/gpu.rs
-          python3 - <<'PY'
-          p = 'src/sheet_field/gpu.rs'; s = open(p).read()
-          a = '        let scope = lock_recovering(&self.scope, "the device\'s error-scope lock");\n'
-          b = '        drop(scope);\n'
-          assert s.count(a) == 1 and s.count(b) == 1
-          open(p, 'w').write(s.replace(a, '', 1).replace(b, '', 1))
-          PY
-          run m_scope
-          cp /tmp/gpu.rs.orig src/sheet_field/gpu.rs
-          python3 - <<'PY'
-          p = 'src/sheet_field/gpu.rs'; s = open(p).read()
-          old = '.is_some_and(|s| s.context.is_abandoned() || crate::gpu_context::device_lost_in_process())'
-          assert s.count(old) == 1
-          open(p, 'w').write(s.replace(old, '.is_some_and(|_| false)', 1))
-          PY
-          run m_loss
-          cp /tmp/gpu.rs.orig src/sheet_field/gpu.rs
+          set -euo pipefail
+          system_profiler SPDisplaysDataType > displays.txt 2>&1 || true
+          grep -E "Chipset Model|Vendor|Device ID|Metal|Cores" displays.txt | sed 's/^/DISPLAY /' || true
+          sysctl -n machdep.cpu.brand_string | sed 's/^/CPU /'
+          cargo run --release --features gpu --example sheet_field_adapter_speed -- "$(date -u +%F)" > row.tsv 2> speed.err
+          sed 's/^/SPEED-ERR /' speed.err
+          test -s row.tsv
+          sed 's/^/ROW /' row.tsv
