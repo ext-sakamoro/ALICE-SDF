@@ -2800,6 +2800,120 @@ mod tests {
         inside
     }
 
+    /// oracle: the dome of the true section distance in f64 (`exact`, `exact_inside`: the f64 curve and an
+    /// f64 even-odd sign, independent of the crate's evaluator), at points next to the dome's zero inside
+    /// and outside. The dome of the certified distance is between 0 and that value (same sign, never larger
+    /// in magnitude, up to the f32 rounding of the formula), so the field stays two-sided where a
+    /// subtraction reads its inside as an outside step
+    #[test]
+    fn the_curve_dome_is_between_zero_and_the_true_dome() {
+        let ctrl = star(5, 0.5, 0.3);
+        let m = ctrl.len();
+        let knots: Vec<f32> = (0..=m).map(|j| j as f32).collect();
+        let hh = 0.4f32;
+        let (pts, b) = validate_curves(
+            &[Vec3::ZERO, Vec3::Y],
+            Vec3::X,
+            &knots,
+            &[ctrl.clone(), ctrl.clone()],
+            [[0.0; 3], [hh, 0.0, 0.0]],
+        )
+        .expect("valid");
+        let block = flatten(
+            &[Vec3::ZERO, Vec3::Y],
+            Vec3::X,
+            LoftSection::Curve(m as u32),
+            &pts,
+            &knots,
+            [0.0, hh],
+            &b,
+        );
+        let d = Loft::from_flat(&block);
+        let [_, _, w, sigma] = b.cap_curve[1];
+        let (w, sigma, hh64) = (f64::from(w), f64::from(sigma), f64::from(hh));
+        let truth = |p: Vec3| -> f64 {
+            // the end frame: centre (0, 1, 0), T = +Y, N = +X, B = −Z
+            let q = Vec2::new(p.x, -p.z);
+            let h = f64::from(p.y) - 1.0;
+            let dist = exact(&ctrl, q);
+            let ds = if exact_inside(&ctrl, q) { -dist } else { dist };
+            let x = (ds + w).max(0.0) / w;
+            let y = h / hh64;
+            (((x * x + y * y).sqrt() - 1.0) * w.min(hh64) / sigma).max(-h)
+        };
+        // the curve's points and outward normals in f64 (uniform knots)
+        let curve = |t: f64| -> ([f64; 2], [f64; 2]) {
+            let j = t.floor();
+            let u = t - j;
+            let (bw, db) = (
+                [
+                    (1.0 - u).powi(3) / 6.0,
+                    (3.0 * u.powi(3) - 6.0 * u * u + 4.0) / 6.0,
+                    (-3.0 * u.powi(3) + 3.0 * u * u + 3.0 * u + 1.0) / 6.0,
+                    u.powi(3) / 6.0,
+                ],
+                [
+                    -(1.0 - u).powi(2) / 2.0,
+                    (3.0 * u * u - 4.0 * u) / 2.0,
+                    (-3.0 * u * u + 2.0 * u + 1.0) / 2.0,
+                    u * u / 2.0,
+                ],
+            );
+            let (mut c, mut g) = ([0.0f64; 2], [0.0f64; 2]);
+            for k in 0..4 {
+                let pk = ctrl[(j as isize - 1 + k as isize).rem_euclid(m as isize) as usize];
+                c[0] += bw[k] * f64::from(pk.x);
+                c[1] += bw[k] * f64::from(pk.y);
+                g[0] += db[k] * f64::from(pk.x);
+                g[1] += db[k] * f64::from(pk.y);
+            }
+            let l = (g[0] * g[0] + g[1] * g[1]).sqrt();
+            (c, [g[1] / l, -g[0] / l])
+        };
+        let mut st: u64 = 21;
+        let mut rnd = || {
+            st = st
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            ((st >> 11) as f64) / ((1u64 << 53) as f64)
+        };
+        let slack = 2.0e-6;
+        let (mut band_in, mut band_out, mut compared) = (0usize, 0usize, 0usize);
+        for _ in 0..4000 {
+            let h = 0.002 + rnd() * (hh64 - 0.01);
+            let y = h / hh64;
+            let dstar = w * (1.0 - y * y).sqrt() - w;
+            let (c, n) = curve(rnd() * m as f64);
+            let off = dstar + (rnd() * 2.0 - 1.0) * 3.0e-5;
+            let q = [c[0] + n[0] * off, c[1] + n[1] * off];
+            let p = Vec3::new(q[0] as f32, (1.0 + h) as f32, -(q[1] as f32));
+            let t = truth(p);
+            let got = f64::from(d.curve_dome(p, 1));
+            if t < -slack {
+                assert!(got <= 0.0, "inside {p:?}: got {got}, true {t}");
+            }
+            if t > slack {
+                assert!(got >= 0.0, "outside {p:?}: got {got}, true {t}");
+            }
+            assert!(
+                got.abs() <= t.abs() + slack,
+                "{p:?}: |got| {got} over |true| {t}"
+            );
+            if t.abs() < 2.0e-5 {
+                if t < 0.0 {
+                    band_in += 1;
+                } else {
+                    band_out += 1;
+                }
+            }
+            compared += 1;
+        }
+        assert!(
+            compared == 4000 && band_in >= 200 && band_out >= 200,
+            "compared {compared}, near the zero inside {band_in}, outside {band_out}"
+        );
+    }
+
     /// oracle: the whole sign polygon (every chord, [`SignPolygon::inside`]); the box skipping of
     /// [`closed_curve_inside`] must give the same parity at every point, including points on the box
     /// edges and next to the curve
