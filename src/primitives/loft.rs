@@ -1346,6 +1346,57 @@ pub(crate) fn closed_curve_bounds(
     (lo.law_min(u_best).law_max(0.0), u_best, nodes)
 }
 
+/// Whether `q` is inside the closed curve by the even-odd rule on its inscribed polygon: every span
+/// split into `2^sign_depth` chords at even parameter steps (the polygon is within `ε_f` of the
+/// curve, so the answer is the curve's own wherever `q` is farther than `ε_f` from it)
+pub(crate) fn closed_curve_inside(
+    m: isize,
+    point: &impl Fn(isize) -> Vec2,
+    knot: &impl Fn(isize) -> f32,
+    q: Vec2,
+    sign_depth: u32,
+) -> bool {
+    let steps = 1u32 << sign_depth;
+    let mut inside = false;
+    let mut prev = closed_curve_on_span(point, knot, 0, knot(0)).0;
+    for j in 0..m {
+        let (k0, k1) = (knot(j), knot(j + 1));
+        for k in 1..=steps {
+            let t = k0 + (k1 - k0) * (k as f32 / steps as f32);
+            let c = closed_curve_on_span(point, knot, j, t).0;
+            // the same crossing test as the polygon sections (`sdf_loops_2d`)
+            if (prev.y > q.y) != (c.y > q.y)
+                && q.x < (c.x - prev.x) * (q.y - prev.y) / (c.y - prev.y) + prev.x
+            {
+                inside = !inside;
+            }
+            prev = c;
+        }
+    }
+    inside
+}
+
+/// The certified signed distance from `q` to the closed curve: negative inside (even-odd on the sign
+/// polygon), its magnitude the certified lower bound less `δ` and never below 0. So `|value|` never
+/// exceeds the true distance, and `value` is within `2δ` of the true signed distance (where the sign
+/// polygon can disagree with the curve the true distance is under `ε_f ≤ δ`, and the value is 0)
+pub(crate) fn closed_curve_signed(
+    m: isize,
+    point: &impl Fn(isize) -> Vec2,
+    knot: &impl Fn(isize) -> f32,
+    q: Vec2,
+    cert: &CurveCert,
+) -> f32 {
+    let upper = closed_curve_distance(m, point, knot, q).abs();
+    let (lo, _, _) = closed_curve_bounds(m, point, knot, q, upper, cert);
+    let mag = (lo - cert.delta(lo)).law_max(0.0);
+    if closed_curve_inside(m, point, knot, q, cert.sign_depth) {
+        -mag
+    } else {
+        mag
+    }
+}
+
 /// A row's polar radius at the angle with cosine and sine `(c1, s1)`: the rotation recurrence
 #[inline]
 fn polar_radius(row: &[f32], c1: f32, s1: f32) -> f32 {
@@ -2443,6 +2494,87 @@ mod tests {
             );
             // not vacuous: somewhere lo is strictly below the truth (it is a bound, not the value)
             assert!(worst_under > 0.0);
+        }
+    }
+
+    /// Inside the closed uniform B-spline `ctrl` by the even-odd rule on 512 f64 points per span
+    fn exact_inside(ctrl: &[Vec2], q: Vec2) -> bool {
+        let m = ctrl.len();
+        let n = 512 * m;
+        let at = |t: f64| -> (f64, f64) {
+            let j = t.floor();
+            let u = t - j;
+            let (w, u3) = (1.0 - u, u * u * u);
+            let b = [
+                w * w * w / 6.0,
+                (3.0 * u3 - 6.0 * u * u + 4.0) / 6.0,
+                (-3.0 * u3 + 3.0 * u * u + 3.0 * u + 1.0) / 6.0,
+                u3 / 6.0,
+            ];
+            let (mut x, mut y) = (0.0, 0.0);
+            for (k, bk) in b.iter().enumerate() {
+                let p = ctrl[((j as i64 - 1 + k as i64).rem_euclid(m as i64)) as usize];
+                x += bk * f64::from(p.x);
+                y += bk * f64::from(p.y);
+            }
+            (x, y)
+        };
+        let (qx, qy) = (f64::from(q.x), f64::from(q.y));
+        let mut inside = false;
+        let mut prev = at(0.0);
+        for k in 1..=n {
+            let c = at(k as f64 * m as f64 / n as f64);
+            if (prev.1 > qy) != (c.1 > qy)
+                && qx < (c.0 - prev.0) * (qy - prev.1) / (c.1 - prev.1) + prev.0
+            {
+                inside = !inside;
+            }
+            prev = c;
+        }
+        inside
+    }
+
+    // oracle: the true signed distance from the f64 evaluation and an f64 even-odd sign; the
+    // certified value never exceeds it in magnitude, has its sign wherever it is not 0, and is within
+    // 2δ of it
+    #[test]
+    fn the_signed_value_is_a_lower_bound_with_the_curves_sign() {
+        for ctrl in [star(5, 0.4, 1.0), star(3, 0.1, 2.0)] {
+            let cert = cert_of(&ctrl).expect("within the budget");
+            let (m, point, knot) = uniform(&ctrl);
+            let (mut zeros, mut worst) = (0, 0.0f64);
+            for i in -14..=14 {
+                for k in -14..=14 {
+                    // include points on and very near the curve: every eighth point is put on it
+                    let mut q = Vec2::new(i as f32 * 0.161, k as f32 * 0.143);
+                    if (i + k) % 8 == 0 {
+                        let t =
+                            ((i * 29 + k * 13_i32).rem_euclid(ctrl.len() as i32 * 7)) as f32 / 7.0;
+                        q = closed_curve_on_span(&point, &knot, t.floor() as isize, t).0
+                            + Vec2::new(1e-6, -2e-6) * (i % 3) as f32;
+                    }
+                    let d = exact(&ctrl, q);
+                    let truth = if exact_inside(&ctrl, q) { -d } else { d };
+                    let v = f64::from(closed_curve_signed(m, &point, &knot, q, &cert));
+                    assert!(
+                        v.abs() <= truth.abs() + 1e-7 * (1.0 + truth.abs()),
+                        "|{v}| over |{truth}| at {q}"
+                    );
+                    if v != 0.0 {
+                        assert_eq!(v < 0.0, truth < 0.0, "sign at {q}: {v} vs {truth}");
+                    } else {
+                        zeros += 1;
+                    }
+                    let delta = f64::from(cert.delta(v.abs() as f32));
+                    worst = worst.max((v - truth).abs() / delta);
+                }
+            }
+            eprintln!(
+                "PROBE sign_depth {} zeros {zeros} worst |v-truth|/δ {worst}",
+                cert.sign_depth
+            );
+            assert!(worst <= 2.0, "the value is {worst} δ from the truth");
+            assert!(zeros > 0, "the points on the curve read 0");
         }
     }
 
