@@ -1069,10 +1069,12 @@ pub fn storage_binding_limit() -> Result<u64, GpuError> {
 /// compile per distinct program text instead of a device and a 4-6 s compile per field). Every [`GpuSheetField::new`]
 /// uses it; [`GpuSheetField::new_isolated`] does not.
 ///
-/// Platform constraint: a device never holds two march programs. On the Windows hosted runner's D3D12 (WARP), a
-/// second, different march program compiled on a device that already held one corrupted the process heap (exit
-/// 0xc0000374, or 0xc0000005) in safe code, single-threaded as well as in parallel; one text per device ran clean
-/// (CI run 48780700357, 2026-12-11). Each text therefore gets its own device.
+/// Each text gets its own device, so a device never holds two march programs. On the Windows hosted runner's WARP
+/// (software D3D12) the lib test process crashed (0xc0000374 / 0xc0000005) once fields were built through this cache
+/// and marched (CI runs 48731791925 to 48810126683, 2026-12-11); the cause is not identified. Measured so far: two
+/// march programs compiled on one WARP device without a dispatch ran clean (same text, comment-only, body-different),
+/// so holding two programs on one device is not the cause; fields on per-field devices march clean on WARP (main); on
+/// a real GPU (NVIDIA, Vulkan) two programs on one device and the marching tests ran clean.
 struct SharedSheetResources {
     layout: wgpu::BindGroupLayout,
     /// `eval_main` of the text
