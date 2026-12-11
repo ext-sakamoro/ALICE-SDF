@@ -472,6 +472,19 @@ pub fn build_cell(
     hi: DVec3,
     depth: u32,
 ) -> Built {
+    build_cell_to(faces, rim_segs, lo, hi, depth, D_MAX)
+}
+
+/// [`build_cell`] with another deepest split than [`D_MAX`] (a census measures what a deeper split resolves).
+#[must_use]
+pub fn build_cell_to(
+    faces: &[Face],
+    rim_segs: &[[DVec3; 2]],
+    lo: DVec3,
+    hi: DVec3,
+    depth: u32,
+    d_max: u32,
+) -> Built {
     let polys: Vec<(Vec<DVec3>, DVec3)> = faces
         .iter()
         .filter_map(|f| {
@@ -500,7 +513,7 @@ pub fn build_cell(
     } else {
         "a pair of groups crosses inside the cell".to_string()
     };
-    if depth >= D_MAX {
+    if depth >= d_max {
         return Built::Error(why);
     }
     let m = 0.5 * (lo + hi);
@@ -514,12 +527,13 @@ pub fn build_cell(
                 }
             };
             let (x, y, z) = (pick(2, 0), pick(1, 1), pick(0, 2));
-            build_cell(
+            build_cell_to(
                 faces,
                 rim_segs,
                 DVec3::new(x.0, y.0, z.0),
                 DVec3::new(x.1, y.1, z.1),
                 depth + 1,
+                d_max,
             )
         })
         .collect();
