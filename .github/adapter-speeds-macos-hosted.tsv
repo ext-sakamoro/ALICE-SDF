@@ -1,0 +1,6 @@
+# Measured sheet field march speed of the GitHub-hosted macOS runner's adapter (the format of
+# src/sheet_field/adapter_speeds.tsv). Measured 2026-12-11 on 3 separate hosted runners: the identity below was the
+# same on all 3; ns_per_tick per runner 560.13 / 551.74 / 567.91 (each the slowest of 3 measurements, each the fastest
+# of 5 runs); the row keeps the slowest, 567.91 (full budget 1.191 s against the 1.333 s limit).
+# vendor	device	backend	name	driver_info	ns_per_tick	measured	command
+0	0x0000	Metal	Apple Paravirtual device		567.91	2026-12-11	cargo run --release --features gpu --example sheet_field_adapter_speed -- $(date -u +%F)

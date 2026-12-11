@@ -430,6 +430,32 @@ pub const ADAPTER_SPEED_COMMAND: &str =
 /// own file and names it here. With the variable unset only the crate's table is read.
 pub const ADAPTER_SPEEDS_VAR: &str = "ALICE_SDF_ADAPTER_SPEEDS";
 
+/// When set, each march call prints its largest dispatch time against the dispatch wait bound on stderr.
+///
+/// The line is `dispatch-wait-ratio: <ratio> max <s> s wait <s> s dispatches <n>`. Off by default; CI sets it (to
+/// anything) to watch how close the dispatches of a runner come to the hang guard ([`DISPATCH_WAIT`]).
+pub const DISPATCH_RATIO_LOG_VAR: &str = "ALICE_SDF_DISPATCH_RATIO_LOG";
+
+/// The line [`DISPATCH_RATIO_LOG_VAR`] asks for, for the dispatches of `stats` against `wait` (`None` without a
+/// dispatch or a positive wait).
+#[must_use]
+pub fn dispatch_ratio_line(stats: &MarchStats, wait: std::time::Duration) -> Option<String> {
+    let w = wait.as_secs_f64();
+    if stats.dispatches.is_empty() || w <= 0.0 {
+        return None;
+    }
+    let max = stats
+        .dispatches
+        .iter()
+        .map(|&(_, s)| s)
+        .fold(0.0_f64, f64::max);
+    Some(format!(
+        "dispatch-wait-ratio: {:.4} max {max:.3} s wait {w:.3} s dispatches {}",
+        max / w,
+        stats.dispatches.len()
+    ))
+}
+
 /// The measured march speeds of the software adapters (`src/sheet_field/adapter_speeds.tsv`).
 const ADAPTER_SPEEDS_TSV: &str = include_str!("adapter_speeds.tsv");
 
@@ -1982,9 +2008,7 @@ impl GpuSheetField {
                 }
                 round += 1;
                 if round > MAX_REISSUE_ROUNDS {
-                    if let Ok(mut c) = self.control.lock() {
-                        c.stats = stats;
-                    }
+                    self.store_stats(stats);
                     return Err(GpuError::DispatchLeftUnwritten {
                         unwritten: left.len(),
                         rays: size,
@@ -1999,10 +2023,20 @@ impl GpuSheetField {
             }
             at += size;
         }
+        self.store_stats(stats);
+        Ok(res)
+    }
+
+    /// Keep `stats` as the last march's, printing its dispatch-wait ratio when [`DISPATCH_RATIO_LOG_VAR`] is set.
+    fn store_stats(&self, stats: MarchStats) {
         if let Ok(mut c) = self.control.lock() {
+            if std::env::var_os(DISPATCH_RATIO_LOG_VAR).is_some() {
+                if let Some(line) = dispatch_ratio_line(&stats, c.wait) {
+                    eprintln!("{line}");
+                }
+            }
             c.stats = stats;
         }
-        Ok(res)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3915,6 +3949,25 @@ mod speed_bound_tests {
             rays: 1,
             limit_ms: 4000,
         }
+    }
+
+    #[test]
+    fn the_dispatch_ratio_line_is_the_largest_dispatch_over_the_wait() {
+        // oracle: hand values, the largest of 0.5 s, 2.0 s and 1.0 s over a 4 s wait is 0.5
+        let stats = MarchStats {
+            dispatches: vec![(1024, 0.5), (2048, 2.0), (512, 1.0)],
+            ..MarchStats::default()
+        };
+        assert_eq!(
+            dispatch_ratio_line(&stats, std::time::Duration::from_secs(4)).as_deref(),
+            Some("dispatch-wait-ratio: 0.5000 max 2.000 s wait 4.000 s dispatches 3")
+        );
+        // no dispatch, or no wait bound: no line (never a ratio of 0 or an infinity)
+        assert_eq!(
+            dispatch_ratio_line(&MarchStats::default(), std::time::Duration::from_secs(4)),
+            None
+        );
+        assert_eq!(dispatch_ratio_line(&stats, std::time::Duration::ZERO), None);
     }
 
     #[test]
