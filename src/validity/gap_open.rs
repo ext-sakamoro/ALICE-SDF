@@ -95,7 +95,7 @@ pub fn narrow_air_is_open(node: &SdfNode, seed: Vec3, limit: f32, build_axis: Ve
 /// `None` when the tree has no finite bound (then only the interval conditions are used).
 pub(super) fn lipschitz_bound(node: &SdfNode) -> Option<f32> {
     let k = crate::interval::eval_lipschitz(node);
-    (k.is_finite() && k > 0.0).then(|| k.max(1.0))
+    (k.is_finite() && k > 0.0).then(|| k.law_max(1.0))
 }
 
 /// Whether every point of the box `[lo, hi]` is open narrow air in its own layer (see "Boxes" in the

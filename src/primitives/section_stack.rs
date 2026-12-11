@@ -174,7 +174,7 @@ fn sdf_loops_2d_f64(q: [f64; 2], loops: &[Vec<Vec2>]) -> f64 {
                 0.0
             };
             let b = [w[0] - e[0] * t, w[1] - e[1] * t];
-            d = d.min(b[0] * b[0] + b[1] * b[1]);
+            d = d.law_min(b[0] * b[0] + b[1] * b[1]);
             let c = [q[1] >= vi[1], q[1] < vj[1], e[0] * w[1] > e[1] * w[0]];
             if c.iter().all(|x| *x) || c.iter().all(|x| !*x) {
                 s = -s;
@@ -207,15 +207,15 @@ pub fn signed_difference_bound(a: &[Vec<Vec2>], b: &[Vec<Vec2>]) -> f32 {
     let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
     for p in a.iter().chain(b).flatten() {
         for (k, c) in [f64::from(p.x), f64::from(p.y)].into_iter().enumerate() {
-            lo[k] = lo[k].min(c);
-            hi[k] = hi[k].max(c);
+            lo[k] = lo[k].law_min(c);
+            hi[k] = hi[k].law_max(c);
         }
     }
     let diff = |x: f64, y: f64| (sdf_loops_2d_f64([x, y], b) - sdf_loops_2d_f64([x, y], a)).abs();
-    let span = (hi[0] - lo[0]).max(hi[1] - lo[1]);
+    let span = (hi[0] - lo[0]).law_max(hi[1] - lo[1]);
     // square cells of side c tiling a box that covers [lo, hi] (its upper edges at or past hi: the nodes
     // include both ends of each axis)
-    let c0 = (span / SECTION_STACK_DIFF_GRID as f64).max(f64::from(SECTION_STACK_SAMPLE));
+    let c0 = (span / SECTION_STACK_DIFF_GRID as f64).law_max(f64::from(SECTION_STACK_SAMPLE));
     let nx = (((hi[0] - lo[0]) / c0).ceil() as usize).max(1);
     let ny = (((hi[1] - lo[1]) / c0).ceil() as usize).max(1);
     let mut best = 0.0_f64;
@@ -223,7 +223,7 @@ pub fn signed_difference_bound(a: &[Vec<Vec2>], b: &[Vec<Vec2>]) -> f32 {
     for ix in 0..=nx {
         for iy in 0..=ny {
             let v = diff(lo[0] + c0 * ix as f64, lo[1] + c0 * iy as f64);
-            best = best.max(v);
+            best = best.law_max(v);
             node[ix * (ny + 1) + iy] = v;
         }
     }
@@ -243,9 +243,9 @@ pub fn signed_difference_bound(a: &[Vec<Vec2>], b: &[Vec<Vec2>]) -> f32 {
     let mut split = 0usize;
     let mut done: f64 = 0.0;
     while let Some((x, y, c, k)) = cells.pop() {
-        let up = k[0].max(k[1]).max(k[2]).max(k[3]) + std::f64::consts::SQRT_2 * c;
+        let up = k[0].law_max(k[1]).law_max(k[2]).law_max(k[3]) + std::f64::consts::SQRT_2 * c;
         if up <= best + SECTION_STACK_DIFF_TOL || split >= SECTION_STACK_DIFF_MAX_CELLS {
-            done = done.max(up);
+            done = done.law_max(up);
             continue;
         }
         split += 1;
@@ -257,7 +257,12 @@ pub fn signed_difference_bound(a: &[Vec<Vec2>], b: &[Vec<Vec2>]) -> f32 {
             diff(x + c, y + h),
             diff(x + h, y + c),
         ];
-        best = best.max(bm).max(lm).max(ce).max(rm).max(tm);
+        best = best
+            .law_max(bm)
+            .law_max(lm)
+            .law_max(ce)
+            .law_max(rm)
+            .law_max(tm);
         let [ll, lr, ul, ur] = k;
         cells.push((x, y, h, [ll, bm, lm, ce]));
         cells.push((x + h, y, h, [bm, lr, ce, rm]));
