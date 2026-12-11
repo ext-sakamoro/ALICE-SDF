@@ -1,17 +1,16 @@
-# Evidence (not for main): on the hosted runner's WARP D3D12, the tests that crashed, with each shared device dropped
-# when its field is dropped (ALICE_SDF_DIAG_DROP_SHARED=1, the per-field lifetime of main). Each case prints
-# `CASE <name> exit=<code>`; a step never stops the job.
+# Evidence (not for main): one-variable matrix on the hosted runner's WARP D3D12, each case on one marching test alone
+# (a_different_program_text_gets_its_own_program): base, every field isolated (the control), the shared path with the
+# wait limit set, the shared path with pipelines compiled per field. Each case prints `CASE <name> exit=<code>`.
 name: Shared device mutants
 on:
   push:
-    branches: [wip/20261212-windows-device-lifetime]
+    branches: [wip/20261212-windows-matrix]
 jobs:
   warp:
     runs-on: windows-latest
     timeout-minutes: 240
     env:
       ALICE_GPU_SLOT: ci-hosted
-      ALICE_SDF_DIAG_DROP_SHARED: "1"
     defaults:
       run:
         shell: bash
@@ -25,16 +24,20 @@ jobs:
         continue-on-error: true
         run: |
           set +e
-          for t in a_different_program_text_gets_its_own_program a_program_the_device_refuses_is_a_typed_error_and_is_not_cached; do
-            cargo test --lib --features "glsl,hlsl,gpu,texture-fit" "sheet_field::gpu::tests::$t" -- --exact --nocapture > "l_$t.log" 2>&1; echo "CASE lifetime $t exit=$?"
-            grep -aoE "test result: [a-zA-Z]+\. [0-9]+ passed|STATUS_[A-Z_]+|gpu-test: [a-z]+" "l_$t.log" | head -3
+          t=sheet_field::gpu::tests::a_different_program_text_gets_its_own_program
+          for c in base ALICE_SDF_DIAG_FORCE_ISOLATED ALICE_SDF_DIAG_SHARED_WAIT ALICE_SDF_DIAG_COMPILE_PER_FIELD; do
+            if [ "$c" = base ]; then
+              cargo test --lib --features "glsl,hlsl,gpu,texture-fit" "$t" -- --exact --nocapture > "m_$c.log" 2>&1; rc=$?
+            else
+              env "$c=1" cargo test --lib --features "glsl,hlsl,gpu,texture-fit" "$t" -- --exact --nocapture > "m_$c.log" 2>&1; rc=$?
+            fi
+            echo "CASE matrix $c exit=$rc"
+            grep -aoE "test result: [a-zA-Z]+\. [0-9]+ passed|STATUS_[A-Z_]+|gpu-test: [a-z]+|panicked at [^ ]+" "m_$c.log" | head -3
           done
-          cargo test --lib --features "glsl,hlsl,gpu,texture-fit" > l_full.log 2>&1; echo "CASE lifetime full-lib-step exit=$?"
-          grep -aoE "test result: [a-zA-Z]+\. [0-9]+ passed; [0-9]+ failed|STATUS_[A-Z_]+" l_full.log | tail -2
       - name: Logs
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: lifetime-logs
+          name: matrix-logs
           path: "*.log"
           retention-days: 30

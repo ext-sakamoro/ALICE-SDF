@@ -1280,6 +1280,14 @@ fn programs_for(source: &str, isolated: bool) -> Result<Programs, GpuError> {
     let s = shared
         .get(source)
         .ok_or_else(|| GpuError::DeviceCreation("the shared sheet field device".to_string()))?;
+    // wip branch only: ALICE_SDF_DIAG_COMPILE_PER_FIELD compiles a fresh pipeline pair (and layouts) per field
+    if std::env::var_os("ALICE_SDF_DIAG_COMPILE_PER_FIELD").is_some() {
+        let (layout, pl) = sheet_layouts(s.context().device());
+        let (eval, march) = compile_programs(s.context(), &pl, source, &s.scope)?;
+        let fresh = (s.context().clone(), layout, eval, march, s.scope.clone());
+        drop(shared);
+        return Ok(fresh);
+    }
     let out = (
         s.context().clone(),
         s.layout.clone(),
@@ -1379,6 +1387,8 @@ impl GpuSheetField {
         edit: &dyn Fn(String) -> String,
         isolated: bool,
     ) -> Result<Self, GpuError> {
+        // wip branch only: ALICE_SDF_DIAG_FORCE_ISOLATED builds every field on a device of its own
+        let isolated = isolated || std::env::var_os("ALICE_SDF_DIAG_FORCE_ISOLATED").is_some();
         let mut sheets = Vec::new();
         let mut levels = Vec::new();
         let (mut index, mut rows, mut qbytes, mut scoff) = (
@@ -1594,7 +1604,8 @@ impl GpuSheetField {
             }),
             marker: std::sync::atomic::AtomicU32::new(0),
         };
-        if isolated {
+        // wip branch only: ALICE_SDF_DIAG_SHARED_WAIT sets the wait limit on the shared path too
+        if isolated || std::env::var_os("ALICE_SDF_DIAG_SHARED_WAIT").is_some() {
             context.set_wait_limit(DISPATCH_WAIT);
         }
         Ok(context.hold(resources))
