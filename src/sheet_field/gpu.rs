@@ -436,6 +436,46 @@ pub const ADAPTER_SPEEDS_VAR: &str = "ALICE_SDF_ADAPTER_SPEEDS";
 /// anything) to watch how close the dispatches of a runner come to the hang guard ([`DISPATCH_WAIT`]).
 pub const DISPATCH_RATIO_LOG_VAR: &str = "ALICE_SDF_DISPATCH_RATIO_LOG";
 
+/// When set to a file path, each sheet-field program compile appends one line to it.
+///
+/// The line is tab-separated: `compile`, the process id, `ok` or `refused`, the seconds it took and the first 16 hex
+/// digits of the program text's hash (SHA-256). Every
+/// process of a test run appends to the same file, so a line's number is the compile's place among all of a machine's
+/// compiles (CI keeps the file to see whether refusals come early or late). Off by default.
+const COMPILE_LOG_VAR: &str = "ALICE_SDF_COMPILE_LOG";
+
+/// Append `line` to the file [`COMPILE_LOG_VAR`] names, when it is set (a failed write is reported on stderr, never
+/// an error of the compile).
+fn note_compile(source: &str, ok: bool, secs: f64) {
+    let Some(path) = std::env::var_os(COMPILE_LOG_VAR) else {
+        return;
+    };
+    use sha2::{Digest, Sha256};
+    use std::io::Write as _;
+    let hash = Sha256::digest(source.as_bytes());
+    let short = hash[..8].iter().fold(String::new(), |mut out, b| {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{b:02x}");
+        out
+    });
+    let line = format!(
+        "compile\t{}\t{}\t{secs:.3}\t{short}\n",
+        std::process::id(),
+        if ok { "ok" } else { "refused" },
+    );
+    let wrote = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .and_then(|mut f| f.write_all(line.as_bytes()));
+    if let Err(e) = wrote {
+        eprintln!(
+            "sheet field: {COMPILE_LOG_VAR} {}: {e}",
+            path.to_string_lossy()
+        );
+    }
+}
+
 /// The line [`DISPATCH_RATIO_LOG_VAR`] asks for, for the dispatches of `stats` against `wait` (`None` without a
 /// dispatch or a positive wait).
 #[must_use]
@@ -1114,7 +1154,58 @@ fn sheet_layouts(device: &wgpu::Device) -> (wgpu::BindGroupLayout, wgpu::Pipelin
 }
 
 /// Compile the (eval_main, march_main) pair of `source` on `context`.
+///
+/// The module and both pipelines are created inside one validation and one internal error scope, held under the
+/// device's error-scope lock `scope` (a scope is per device, not per thread): a compile the device refuses (a Metal
+/// "Compilation failed", a missing entry point) is a [`GpuError::ShaderCompilation`] naming the device's reason,
+/// never a panic of wgpu's uncaptured-error handler, and the caller caches nothing for it, so the next build compiles
+/// again. On wasm the scopes cannot be awaited here; there a refusal stays the device's own report.
 fn compile_programs(
+    context: &GpuContext,
+    pl: &wgpu::PipelineLayout,
+    source: &str,
+    scope: &std::sync::Mutex<()>,
+) -> Result<(wgpu::ComputePipeline, wgpu::ComputePipeline), GpuError> {
+    let device = context.device();
+    #[cfg(not(target_arch = "wasm32"))]
+    let held = lock_recovering(scope, "the device's error-scope lock");
+    #[cfg(target_arch = "wasm32")]
+    let _ = scope;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        device.push_error_scope(wgpu::ErrorFilter::Validation);
+        device.push_error_scope(wgpu::ErrorFilter::Internal);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the compile's duration is only written to the compile log; the program does not depend on it"
+    )]
+    let t0 = std::time::Instant::now();
+    let built = compile_unscoped(context, pl, source);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let internal = pollster::block_on(device.pop_error_scope());
+        let validation = pollster::block_on(device.pop_error_scope());
+        drop(held);
+        let refused = internal.or(validation);
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "the compile's duration is only written to the compile log; the program does not depend on it"
+        )]
+        let secs = std::time::Instant::now().duration_since(t0).as_secs_f64();
+        note_compile(source, refused.is_none() && built.is_ok(), secs);
+        if let Some(e) = refused {
+            return Err(GpuError::ShaderCompilation(format!(
+                "the sheet field march program was refused by the device: {e}"
+            )));
+        }
+    }
+    built
+}
+
+/// The module and pipelines of [`compile_programs`], without its error scopes.
+fn compile_unscoped(
     context: &GpuContext,
     pl: &wgpu::PipelineLayout,
     source: &str,
@@ -1156,14 +1247,9 @@ fn programs_for(source: &str, isolated: bool) -> Result<Programs, GpuError> {
     if isolated || cfg!(target_arch = "wasm32") {
         let context = sheet_context("ALICE-SDF sheet field (isolated)")?;
         let (layout, pl) = sheet_layouts(context.device());
-        let (eval, march) = compile_programs(&context, &pl, source)?;
-        return Ok((
-            context,
-            layout,
-            eval,
-            march,
-            std::sync::Arc::new(std::sync::Mutex::new(())),
-        ));
+        let scope = std::sync::Arc::new(std::sync::Mutex::new(()));
+        let (eval, march) = compile_programs(&context, &pl, source, &scope)?;
+        return Ok((context, layout, eval, march, scope));
     }
     let mut shared = lock_recovering(&SHARED_SHEET_GPU, "the shared sheet field program cache");
     if shared
@@ -1191,7 +1277,7 @@ fn programs_for(source: &str, isolated: bool) -> Result<Programs, GpuError> {
         .as_mut()
         .ok_or_else(|| GpuError::DeviceCreation("the shared sheet field device".to_string()))?;
     if !s.programs.contains_key(source) {
-        let pair = compile_programs(s.context(), &s.pipeline_layout, source)?;
+        let pair = compile_programs(s.context(), &s.pipeline_layout, source, &s.scope)?;
         #[cfg(test)]
         {
             let mut c = lock_recovering(&SHARED_COMPILES, "the compile counts");
@@ -3511,6 +3597,47 @@ mod tests {
             }
         }
         assert!(hits > 0, "no hits: the scene is wrong");
+    }
+
+    /// A program the device refuses to compile (here an entry point renamed, which parses and passes the loop check
+    /// but has no `eval_main` for its pipeline) is a typed [`GpuError::ShaderCompilation`] naming the device's refusal,
+    /// not a panic of wgpu's uncaptured-error handler (a hosted-runner "Compilation failed" on 2026-12-11 panicked
+    /// inside the program cache's lock). Nothing is cached for it: the same text is refused again, and a
+    /// clean build on the same shared device afterwards compiles and marches.
+    #[test]
+    fn a_program_the_device_refuses_is_a_typed_error_and_is_not_cached() {
+        let (f, os) = stack_and_rays(2_000);
+        let Some(clean) = mark(GpuSheetField::build_on(&f, &|src: String| src, false)) else {
+            return;
+        };
+        let reference = clean.march_batch_decided(&os, -Vec3::Z, 10.0).unwrap();
+        let bad = |src: String| {
+            assert_eq!(
+                src.matches("fn eval_main(").count(),
+                1,
+                "the eval entry point moved"
+            );
+            format!(
+                "// program refused test\n{}",
+                src.replace("fn eval_main(", "fn eval_main_renamed(")
+            )
+        };
+        for attempt in 0..2 {
+            match GpuSheetField::build_on(&f, &bad, false) {
+                Err(GpuError::ShaderCompilation(m)) => assert!(
+                    m.contains("refused by the device"),
+                    "attempt {attempt}: refused, but not by the device's error scope: {m}"
+                ),
+                Err(e) => panic!("attempt {attempt}: another error than a refused compile: {e}"),
+                Ok(_) => panic!("attempt {attempt}: a program without eval_main was built"),
+            }
+        }
+        let again = GpuSheetField::build_on(&f, &|src: String| src, false).unwrap();
+        assert_eq!(
+            again.march_batch_decided(&os, -Vec3::Z, 10.0).unwrap(),
+            reference,
+            "a clean build after a refused one marches differently"
+        );
     }
 
     /// Two threads dispatch on the shared device at once, one valid and one the device refuses (a workgroup count over
