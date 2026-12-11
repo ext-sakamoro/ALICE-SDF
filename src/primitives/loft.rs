@@ -2951,6 +2951,105 @@ pub(crate) mod tests {
         );
     }
 
+    /// oracle: a straight curve loft with equal rows and no caps has bound 1 and no local correction, so
+    /// between its end planes and near its side its true field is the section's true signed distance
+    /// (`exact`, `exact_inside`: f64, independent of the crate's evaluator). Under a Round and a
+    /// SmoothUnion the computed value stays within the tree's value error `E` ([`eval_value_error`]) of
+    /// the same tree on the true field, and the error is not vacuous (some point uses a part of `E`)
+    #[test]
+    fn a_curve_loft_under_round_and_smooth_union_stays_within_its_value_error() {
+        use crate::interval::eval_value_error;
+        use crate::operations::sdf_smooth_union;
+        use crate::types::SdfNode;
+        let ctrl = star(5, 0.5, 0.3);
+        let m = ctrl.len();
+        let loft = SdfNode::loft_curves(
+            vec![Vec3::ZERO, Vec3::Y],
+            Vec3::X,
+            vec![ctrl.clone(), ctrl.clone()],
+        )
+        .expect("valid");
+        let (r, k) = (0.03f32, 0.1f32);
+        let sphere_c = Vec3::new(0.45, 0.5, 0.0);
+        let rounded = loft.clone().round(r);
+        let blended = loft.clone().smooth_union(
+            SdfNode::sphere(0.3).translate(sphere_c.x, sphere_c.y, sphere_c.z),
+            k,
+        );
+        let (e_round, e_blend) = (eval_value_error(&rounded), eval_value_error(&blended));
+        assert!(
+            e_round > 0.0 && e_round.is_finite() && e_blend > 0.0,
+            "E {e_round} {e_blend}"
+        );
+        let curve = |t: f64| -> ([f64; 2], [f64; 2]) {
+            let j = t.floor();
+            let u = t - j;
+            let bw = [
+                (1.0 - u).powi(3) / 6.0,
+                (3.0 * u.powi(3) - 6.0 * u * u + 4.0) / 6.0,
+                (-3.0 * u.powi(3) + 3.0 * u * u + 3.0 * u + 1.0) / 6.0,
+                u.powi(3) / 6.0,
+            ];
+            let db = [
+                -(1.0 - u).powi(2) / 2.0,
+                (3.0 * u * u - 4.0 * u) / 2.0,
+                (-3.0 * u * u + 2.0 * u + 1.0) / 2.0,
+                u * u / 2.0,
+            ];
+            let (mut c, mut g) = ([0.0f64; 2], [0.0f64; 2]);
+            for i in 0..4 {
+                let pk = ctrl[(j as isize - 1 + i as isize).rem_euclid(m as isize) as usize];
+                c[0] += bw[i] * f64::from(pk.x);
+                c[1] += bw[i] * f64::from(pk.y);
+                g[0] += db[i] * f64::from(pk.x);
+                g[1] += db[i] * f64::from(pk.y);
+            }
+            let l = (g[0] * g[0] + g[1] * g[1]).sqrt();
+            (c, [g[1] / l, -g[0] / l])
+        };
+        let mut st: u64 = 33;
+        let mut rnd = || {
+            st = st
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            ((st >> 11) as f64) / ((1u64 << 53) as f64)
+        };
+        let slack = 1e-6f64;
+        let (mut worst_r, mut worst_b, mut n) = (0.0f64, 0.0f64, 0usize);
+        for _ in 0..600 {
+            let (c, nrm) = curve(rnd() * m as f64);
+            let off = (rnd() * 2.0 - 1.0) * 0.04;
+            let q = [c[0] + nrm[0] * off, c[1] + nrm[1] * off];
+            let y = 0.2 + rnd() * 0.6;
+            // the section frame: T = +Y, N = +X, B = −Z
+            let p = Vec3::new(q[0] as f32, y as f32, -(q[1] as f32));
+            let qv = Vec2::new(q[0] as f32, q[1] as f32);
+            let dist = exact(&ctrl, qv);
+            let g = if exact_inside(&ctrl, qv) { -dist } else { dist };
+            let g_round = g - f64::from(r);
+            let s = f64::from((p - sphere_c).length() - 0.3);
+            let g_blend = f64::from(sdf_smooth_union(g as f32, s as f32, k));
+            let v_round = f64::from(crate::eval::eval(&rounded, p));
+            let v_blend = f64::from(crate::eval::eval(&blended, p));
+            let (dr, db) = ((v_round - g_round).abs(), (v_blend - g_blend).abs());
+            assert!(
+                dr <= f64::from(e_round) + slack,
+                "Round at {p:?}: |v − g| {dr} over E {e_round}"
+            );
+            assert!(
+                db <= f64::from(e_blend) + slack,
+                "SmoothUnion at {p:?}: |v − g| {db} over E {e_blend}"
+            );
+            worst_r = worst_r.max(dr / f64::from(e_round));
+            worst_b = worst_b.max(db / f64::from(e_blend));
+            n += 1;
+        }
+        assert!(
+            n == 600 && worst_r > 0.05 && worst_b > 0.05,
+            "n {n}, largest |v − g| / E: round {worst_r}, blend {worst_b}"
+        );
+    }
+
     /// oracle: the whole sign polygon (every chord, [`SignPolygon::inside`]); the box skipping of
     /// [`closed_curve_inside`] must give the same parity at every point, including points on the box
     /// edges and next to the curve
