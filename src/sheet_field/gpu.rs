@@ -1008,8 +1008,7 @@ pub fn storage_binding_limit() -> Result<u64, GpuError> {
 /// The process's shared sheet-field device and its compiled programs (design: one device and one compile per distinct
 /// program text, instead of a device and a 4-6 s compile per field). Every [`GpuSheetField::new`] uses it;
 /// [`GpuSheetField::new_isolated`] does not.
-struct SharedSheetGpu {
-    context: GpuContext,
+struct SharedSheetResources {
     layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
     /// The compiled (eval_main, march_main) pair per program text. The key is the whole WGSL text after any edit: it
@@ -1024,7 +1023,8 @@ struct SharedSheetGpu {
 /// Lock order: [`SHARED_SHEET_GPU`] before a field's error-scope lock; a dispatch takes the scope lock only, and nothing
 /// takes [`SHARED_SHEET_GPU`] while holding a scope lock. Lookup and compile both run under it, so the process compiles at
 /// most one march program at a time.
-static SHARED_SHEET_GPU: std::sync::Mutex<Option<SharedSheetGpu>> = std::sync::Mutex::new(None);
+static SHARED_SHEET_GPU: std::sync::Mutex<Option<Held<SharedSheetResources>>> =
+    std::sync::Mutex::new(None);
 
 /// The first field whose dispatch ended in an abandoned device (the thread's name: the test's name under cargo test)
 static FIRST_DEVICE_LOSS: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
@@ -1142,7 +1142,7 @@ fn programs_for(source: &str, isolated: bool) -> Result<Programs, GpuError> {
     let mut shared = lock_recovering(&SHARED_SHEET_GPU, "the shared sheet field program cache");
     if shared
         .as_ref()
-        .is_some_and(|s| s.context.is_abandoned() || crate::gpu_context::device_lost_in_process())
+        .is_some_and(|s| s.context().is_abandoned() || crate::gpu_context::device_lost_in_process())
     {
         *shared = None;
     }
@@ -1154,19 +1154,18 @@ fn programs_for(source: &str, isolated: bool) -> Result<Programs, GpuError> {
             other => other,
         })?;
         let (layout, pipeline_layout) = sheet_layouts(context.device());
-        *shared = Some(SharedSheetGpu {
-            context,
+        *shared = Some(context.hold(SharedSheetResources {
             layout,
             pipeline_layout,
             programs: std::collections::BTreeMap::new(),
             scope: std::sync::Arc::new(std::sync::Mutex::new(())),
-        });
+        }));
     }
     let s = shared
         .as_mut()
         .ok_or_else(|| GpuError::DeviceCreation("the shared sheet field device".to_string()))?;
     if !s.programs.contains_key(source) {
-        let pair = compile_programs(&s.context, &s.pipeline_layout, source)?;
+        let pair = compile_programs(s.context(), &s.pipeline_layout, source)?;
         #[cfg(test)]
         {
             let mut c = lock_recovering(&SHARED_COMPILES, "the compile counts");
@@ -1178,7 +1177,7 @@ fn programs_for(source: &str, isolated: bool) -> Result<Programs, GpuError> {
     }
     let (eval, march) = s.programs[source].clone();
     let out = (
-        s.context.clone(),
+        s.context().clone(),
         s.layout.clone(),
         eval,
         march,
@@ -3779,13 +3778,14 @@ mod shader_validate {
             bind_group_layouts: &[&layout],
             push_constant_ranges: &[],
         });
+        use super::MARCH_KERNEL;
         let mut ml = super::MAX_LIVE_SHEETS;
         while ml <= super::MAX_LIVE_CAP {
             for rep in 0..3 {
                 let t0 = std::time::Instant::now();
                 let module = context
                     .shader_module_with_ceiling(
-                        super::MARCH_KERNEL,
+                        MARCH_KERNEL,
                         wgpu::ShaderSource::Wgsl(super::march_shader_margin(ml, 0.0).into()),
                         &super::march_maxima(),
                         super::march_ceiling(),
