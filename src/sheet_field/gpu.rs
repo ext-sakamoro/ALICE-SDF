@@ -3594,6 +3594,11 @@ mod tests {
         let (Some(a), Some(b)) = (mark(a), mark(b)) else {
             return;
         };
+        // wip branch only: ALICE_SDF_DIAG_SMALL_DISPATCH marches in the smallest dispatches (as a_cut_dispatch does)
+        if std::env::var_os("ALICE_SDF_DIAG_SMALL_DISPATCH").is_some() {
+            a.set_dispatch_target(std::time::Duration::from_nanos(1));
+            b.set_dispatch_target(std::time::Duration::from_nanos(1));
+        }
         // the platform constraint (SharedSheetResources): a device never holds two march programs
         assert!(
             !a.context().same_device(b.context()),

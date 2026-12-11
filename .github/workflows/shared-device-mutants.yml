@@ -1,10 +1,10 @@
-# Evidence (not for main): one-variable matrix on the hosted runner's WARP D3D12, each case on one marching test alone
+# Evidence (not for main): on the hosted runner's WARP D3D12, the crashing test marched in the smallest dispatches (shared and isolated), one marching test alone
 # (a_different_program_text_gets_its_own_program): base, every field isolated (the control), the shared path with the
 # wait limit set, the shared path with pipelines compiled per field. Each case prints `CASE <name> exit=<code>`.
 name: Shared device mutants
 on:
   push:
-    branches: [wip/20261212-windows-matrix]
+    branches: [wip/20261212-windows-small-dispatch]
 jobs:
   warp:
     runs-on: windows-latest
@@ -25,11 +25,11 @@ jobs:
         run: |
           set +e
           t=sheet_field::gpu::tests::a_different_program_text_gets_its_own_program
-          for c in base ALICE_SDF_DIAG_FORCE_ISOLATED ALICE_SDF_DIAG_SHARED_WAIT ALICE_SDF_DIAG_COMPILE_PER_FIELD; do
-            if [ "$c" = base ]; then
-              cargo test --lib --features "glsl,hlsl,gpu,texture-fit" "$t" -- --exact --nocapture > "m_$c.log" 2>&1; rc=$?
+          for c in small-shared small-isolated; do
+            if [ "$c" = small-shared ]; then
+              env ALICE_SDF_DIAG_SMALL_DISPATCH=1 cargo test --lib --features "glsl,hlsl,gpu,texture-fit" "$t" -- --exact --nocapture > "m_$c.log" 2>&1; rc=$?
             else
-              env "$c=1" cargo test --lib --features "glsl,hlsl,gpu,texture-fit" "$t" -- --exact --nocapture > "m_$c.log" 2>&1; rc=$?
+              env ALICE_SDF_DIAG_SMALL_DISPATCH=1 ALICE_SDF_DIAG_FORCE_ISOLATED=1 cargo test --lib --features "glsl,hlsl,gpu,texture-fit" "$t" -- --exact --nocapture > "m_$c.log" 2>&1; rc=$?
             fi
             echo "CASE matrix $c exit=$rc"
             grep -aoE "test result: [a-zA-Z]+\. [0-9]+ passed|STATUS_[A-Z_]+|gpu-test: [a-z]+|panicked at [^ ]+" "m_$c.log" | head -3
