@@ -1510,6 +1510,60 @@ mod tests {
         assert!((hit_std.unwrap().distance - hit_rel.unwrap().distance).abs() < 0.05);
     }
 
+    /// An exact field (value error 0) marches as before: `with_error(0)` leaves the configuration's bits
+    /// unchanged, and the stepper's trusted value is `d` to the bit for every `d` (signed zeros,
+    /// infinities and NaN included); a positive error shrinks the step and raises the hit threshold
+    #[test]
+    fn a_zero_value_error_changes_nothing_and_a_positive_one_shrinks_the_step() {
+        let base = RaymarchConfig::default();
+        let same = base.with_error(0.0);
+        assert_eq!(
+            (
+                base.max_steps,
+                base.epsilon.to_bits(),
+                base.min_step.to_bits(),
+                base.omega.to_bits(),
+                base.lipschitz.to_bits(),
+                base.value_error.to_bits()
+            ),
+            (
+                same.max_steps,
+                same.epsilon.to_bits(),
+                same.min_step.to_bits(),
+                same.omega.to_bits(),
+                same.lipschitz.to_bits(),
+                same.value_error.to_bits()
+            )
+        );
+        let stepper = RelaxedStepper::new(&same);
+        for d in [
+            0.0f32,
+            -0.0,
+            1e-30,
+            -1e-30,
+            0.5,
+            -0.5,
+            1e30,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NAN,
+        ] {
+            assert_eq!(stepper.safe(d).to_bits(), d.to_bits(), "{d}");
+        }
+        let e = 1e-3;
+        let cert = base.with_error(e);
+        assert_eq!(cert.value_error, e);
+        assert!(cert.epsilon >= HIT_PER_ERROR * e && cert.epsilon > base.epsilon);
+        let s = RelaxedStepper::new(&cert);
+        assert_eq!(s.safe(0.5), 0.5 - e);
+        assert_eq!(s.safe(-0.5), -(0.5 - e));
+        assert_eq!(s.safe(0.5 * e), 0.0);
+        // an infinite error (no bound) leaves the configuration as it is
+        let unbounded = base.with_error(f32::INFINITY);
+        assert_eq!(unbounded.value_error, 0.0);
+        assert_eq!(unbounded.epsilon.to_bits(), base.epsilon.to_bits());
+    }
+
     #[test]
     fn test_relaxed_config_lipschitz() {
         let sphere = SdfNode::sphere(1.0);
