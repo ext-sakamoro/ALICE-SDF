@@ -53,7 +53,7 @@ float alice_stack_0(float3 p) {
         h = max(y0 - p.y, p.y - yn);
     }
     precise float raw = min(max(d, h), 0.0) + length(float2(max(d, 0.0), max(h, 0.0)));
-    { precise float alice_ret = raw / 1.1136409; return alice_ret; }
+    { precise float alice_ret = raw / 1.3110169; return alice_ret; }
 }
 float sdf_eval(float3 p) {
     precise float d1 = alice_stack_0(p);

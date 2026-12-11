@@ -17,7 +17,7 @@
 //! # Hex form (earlier `alice-det-math` generations in [`SDF_SEMANTICS_BY_DET_MATH`])
 //!
 //! ```text
-//! 443238e4a561285522719dad6a7cec11e988f39406108593c375cd5762cb133d
+//! 49aeb0c421fc884c81ffe8303b95f5dd14695e65a2df5ba38c82af469d2c50d4
 //! ```
 //!
 //! # Fold
@@ -67,7 +67,7 @@ pub const MUL_ADD_RULE: &str = "alice-sdf: Real::mul_add is a * b + c with two r
 pub const SDF_SEMANTICS_PINS: &[(&str, [u8; 32])] = &[
     (
         "golden tests/test_det_golden.rs GOLDEN",
-        hex32("dac26797b8e948882ae85036ba6dcd0c8596d50d61907915af9e917b3bc4cf7f"),
+        hex32("ff80fd7875882c868cbcdbc627e70c19bdef94bae90293e89e855782a6aec15b"),
     ),
     (
         "tag max / min rule",
@@ -335,15 +335,18 @@ pub const SDF_SEMANTICS_BY_DET_MATH: &[([u8; 32], [u8; 32])] = &[
 
 /// The identifier of what alice-sdf computes, in this build
 ///
-/// Hex: `443238e4a561285522719dad6a7cec11e988f39406108593c375cd5762cb133d`, the fold of
+/// Hex: `49aeb0c421fc884c81ffe8303b95f5dd14695e65a2df5ba38c82af469d2c50d4`, the fold of
 /// [`SDF_SEMANTICS_PINS`] and [`DET_MATH_PINS`]. The same value in every build, whatever cargo
 /// features are enabled.
 pub const SDF_SEMANTICS_ID: [u8; 32] =
-    hex32("443238e4a561285522719dad6a7cec11e988f39406108593c375cd5762cb133d");
+    hex32("49aeb0c421fc884c81ffe8303b95f5dd14695e65a2df5ba38c82af469d2c50d4");
 
 /// Earlier identifiers whose distances this build still computes to the same bits, newest first
 ///
-/// None: the repeat_finite fix (a finite repetition clamps its cell index to ±floor(count/2), so
+/// None: the section stack's Lipschitz bound counts its levels' signed distance difference (a
+/// loop inside a loop at one level only), which moved the `section_stack` golden row that every
+/// earlier build holds, so `443238e4…` (after the repeat_finite fix) reads as a mismatch. The
+/// repeat_finite fix (a finite repetition clamps its cell index to ±floor(count/2), so
 /// an odd count draws whole copies only) moved the three repeat_finite golden rows, which every
 /// earlier build holds. `d7389231…` (after the cell repetition), `db7ff4a4…` (after the bell
 /// pull) and `dca9b092…` (after the heightmap face blend) read as a mismatch;
