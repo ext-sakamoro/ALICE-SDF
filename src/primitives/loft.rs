@@ -1346,9 +1346,87 @@ pub(crate) fn closed_curve_bounds(
     (lo.law_min(u_best).law_max(0.0), u_best, nodes)
 }
 
-/// Whether `q` is inside the closed curve by the even-odd rule on its inscribed polygon: every span
-/// split into `2^sign_depth` chords at even parameter steps (the polygon is within `ε_f` of the
-/// curve, so the answer is the curve's own wherever `q` is farther than `ε_f` from it)
+/// The closed curve's inscribed sign polygon: every span split into `2^sign_depth` chords at even
+/// parameter steps, starting at `C(knot(0))` (the polygon is within `ε_f` of the curve); the last point
+/// closes the loop onto the first
+pub(crate) fn closed_curve_sign_polygon(
+    m: isize,
+    point: &impl Fn(isize) -> Vec2,
+    knot: &impl Fn(isize) -> f32,
+    sign_depth: u32,
+) -> Vec<Vec2> {
+    let steps = 1u32 << sign_depth;
+    let mut poly = Vec::with_capacity(m as usize * steps as usize + 1);
+    poly.push(closed_curve_on_span(point, knot, 0, knot(0)).0);
+    for j in 0..m {
+        let (k0, k1) = (knot(j), knot(j + 1));
+        for k in 1..=steps {
+            let t = k0 + (k1 - k0) * (k as f32 / steps as f32);
+            poly.push(closed_curve_on_span(point, knot, j, t).0);
+        }
+    }
+    poly
+}
+
+/// Chords per block of a [`SignPolygon`]
+pub const SIGN_BLOCK: usize = 16;
+
+/// A closed polyline for the even-odd test, its chords in blocks of [`SIGN_BLOCK`]
+///
+/// Each block keeps its `y` range: a block whose range does not straddle `q.y` has no chord the ray
+/// from `q` can cross, so skipping it leaves the parity unchanged
+#[derive(Debug, Clone, PartialEq)]
+pub struct SignPolygon {
+    /// `pts[0] … pts[n]`, consecutive points joined
+    pub pts: Vec<Vec2>,
+    /// Per block `(min y, max y)` over its chords' end points
+    pub blocks: Vec<(f32, f32)>,
+}
+
+impl SignPolygon {
+    /// The polygon of `pts` with its blocks
+    #[must_use]
+    pub fn new(pts: Vec<Vec2>) -> Self {
+        let chords = pts.len().saturating_sub(1);
+        let blocks = (0..chords.div_ceil(SIGN_BLOCK))
+            .map(|b| {
+                let end = ((b + 1) * SIGN_BLOCK).min(chords);
+                pts[b * SIGN_BLOCK..=end]
+                    .iter()
+                    .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), p| {
+                        (lo.law_min(p.y), hi.law_max(p.y))
+                    })
+            })
+            .collect();
+        Self { pts, blocks }
+    }
+
+    /// Whether `q` is inside by the even-odd rule, the same crossing test as the polygon sections
+    /// (`sdf_loops_2d`)
+    #[must_use]
+    pub fn inside(&self, q: Vec2) -> bool {
+        let mut inside = false;
+        for (b, &(lo, hi)) in self.blocks.iter().enumerate() {
+            // every end point above q.y, or every one at or below it: no chord straddles
+            if q.y < lo || q.y >= hi {
+                continue;
+            }
+            let end = ((b + 1) * SIGN_BLOCK).min(self.pts.len() - 1);
+            for w in self.pts[b * SIGN_BLOCK..=end].windows(2) {
+                let (prev, c) = (w[0], w[1]);
+                if (prev.y > q.y) != (c.y > q.y)
+                    && q.x < (c.x - prev.x) * (q.y - prev.y) / (c.y - prev.y) + prev.x
+                {
+                    inside = !inside;
+                }
+            }
+        }
+        inside
+    }
+}
+
+/// Whether `q` is inside the closed curve by the even-odd rule on its sign polygon
+/// ([`closed_curve_sign_polygon`]; the answer is the curve's own wherever `q` is farther than `ε_f` from it)
 pub(crate) fn closed_curve_inside(
     m: isize,
     point: &impl Fn(isize) -> Vec2,
@@ -1356,24 +1434,7 @@ pub(crate) fn closed_curve_inside(
     q: Vec2,
     sign_depth: u32,
 ) -> bool {
-    let steps = 1u32 << sign_depth;
-    let mut inside = false;
-    let mut prev = closed_curve_on_span(point, knot, 0, knot(0)).0;
-    for j in 0..m {
-        let (k0, k1) = (knot(j), knot(j + 1));
-        for k in 1..=steps {
-            let t = k0 + (k1 - k0) * (k as f32 / steps as f32);
-            let c = closed_curve_on_span(point, knot, j, t).0;
-            // the same crossing test as the polygon sections (`sdf_loops_2d`)
-            if (prev.y > q.y) != (c.y > q.y)
-                && q.x < (c.x - prev.x) * (q.y - prev.y) / (c.y - prev.y) + prev.x
-            {
-                inside = !inside;
-            }
-            prev = c;
-        }
-    }
-    inside
+    SignPolygon::new(closed_curve_sign_polygon(m, point, knot, sign_depth)).inside(q)
 }
 
 /// The certified signed distance from `q` to the closed curve: negative inside (even-odd on the sign

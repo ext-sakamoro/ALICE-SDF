@@ -162,7 +162,7 @@ pub use shapes_2d::{
     sdf_polygon_2d_xy, sdf_rect_2d, sdf_rounded_rect_2d, sdf_segment_2d,
 };
 pub use smooth_section_stack::{
-    levels_hausdorff_bound, sdf_spline_loops_2d, SmoothSectionStack, SMOOTH_STACK_HAUSDORFF_SAMPLES,
+    sdf_spline_loops_2d, SmoothSectionStack, SMOOTH_STACK_HAUSDORFF_SAMPLES,
 };
 pub use solid_angle::sdf_solid_angle;
 pub use sphere::{sdf_sphere, sdf_sphere_at, sdf_sphere_r};

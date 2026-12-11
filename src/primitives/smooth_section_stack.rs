@@ -32,13 +32,30 @@
 //!
 //! Author: Moroya Sakamoto
 
-use super::loft::closed_curve_distance;
+use super::loft::{
+    closed_curve_bounds, closed_curve_distance, closed_curve_sign_polygon, CurveBudgetError,
+    CurveCert, SignPolygon,
+};
+use super::section_stack::refined_cell_bound;
 use crate::compiled::real::LawMinMax;
 use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
 /// Samples per span when bounding the Hausdorff distance between two levels' curves
 pub const SMOOTH_STACK_HAUSDORFF_SAMPLES: usize = 32;
+/// A level's certified values at grid nodes, by the node's coordinates' bits
+type NodeMemo = std::cell::RefCell<std::collections::BTreeMap<(u64, u64), (f32, f32)>>;
+
+/// Grid nodes per box side for the bound of the difference of two levels (see [`refined_cell_bound`]):
+/// every node costs two certified level values, so coarser than the polygon stack's
+pub const SMOOTH_STACK_DIFF_GRID: usize = 64;
+/// The difference bound's cells are refined until within this fraction of the box's longer side plus
+/// [`SMOOTH_STACK_DIFF_TOL_REL`] of the largest node value (an upper bound either way; a looser one only
+/// slows the march). Above `√2/64`, so the base grid settles it and no cell is split: the nodes are
+/// certified level values, too costly to chase a difference near 0 (equal levels) down to its errors
+pub const SMOOTH_STACK_DIFF_TOL_SPAN: f64 = 1.0 / 32.0;
+/// See [`SMOOTH_STACK_DIFF_TOL_SPAN`]
+pub const SMOOTH_STACK_DIFF_TOL_REL: f64 = 0.25;
 /// Samples of the interval parameter when bounding the interpolation weights
 const WEIGHT_SAMPLES: usize = 400;
 
@@ -61,6 +78,13 @@ pub struct SmoothSectionStack {
     /// The near-field radius r₀ and the knot slope limit ε
     r0: f32,
     eps: f32,
+    /// Per level and loop, the certified distance's certificate (one scale for the whole stack);
+    /// recomputed from the loops, never stored
+    #[serde(skip)]
+    certs: Vec<Vec<CurveCert>>,
+    /// Per level and loop, its sign polygon ([`closed_curve_sign_polygon`]); recomputed, never stored
+    #[serde(skip)]
+    polys: Vec<Vec<SignPolygon>>,
 }
 
 /// The stored form of a [`SmoothSectionStack`], checked on load
@@ -137,7 +161,10 @@ fn hermite(levels: &[f32], i: usize, t: f32) -> ([f32; 4], [f32; 4]) {
     )
 }
 
-/// The signed distance from `q` to a level's loops: the nearest curve, negative inside an odd number
+/// The signed distance from `q` to a level's loops by the scan-and-Newton closest point
+///
+/// The nearest curve, negative inside an odd number. Its magnitude is the distance to a point on a curve, so never
+/// below the true distance (an upper bound, not a certified value; the field uses [`level_value`])
 pub fn sdf_spline_loops_2d(q: Vec2, loops: &[Vec<Vec2>]) -> f32 {
     let mut best = f32::INFINITY;
     let mut inside = false;
@@ -159,6 +186,37 @@ pub fn sdf_spline_loops_2d(q: Vec2, loops: &[Vec<Vec2>]) -> f32 {
     } else {
         best
     }
+}
+
+/// A level's certified value at `q` and its error: `(v, e)` with `v = ±lo` (`lo` the smallest certified
+/// lower bound over the loops, negative inside an odd number of the loops' sign polygons) and
+/// `|v − d| ≤ e` for the level's true signed distance `d`
+///
+/// `lo ≤ dist ≤ lo + τ + ρ`; where a sign polygon disagrees with its curve the point is within `ε_f` of
+/// that curve, so `dist ≤ ε_f` and `|v − d| ≤ lo + dist ≤ 2ε_f`. So `e = 2ε_f + τ + ρ(|v| + τ)`, rounded up
+/// (every loop's certificate has the stack's one scale)
+fn level_value(
+    q: Vec2,
+    loops: &[Vec<Vec2>],
+    certs: &[CurveCert],
+    polys: &[SignPolygon],
+) -> (f32, f32) {
+    let mut lo = f32::INFINITY;
+    let mut inside = false;
+    for ((lp, cert), poly) in loops.iter().zip(certs).zip(polys) {
+        let m = lp.len() as isize;
+        let point = |j: isize| lp[j.rem_euclid(m) as usize];
+        let knot = |i: isize| i as f32;
+        let upper = closed_curve_distance(m, &point, &knot, q).abs();
+        let (l, _, _) = closed_curve_bounds(m, &point, &knot, q, upper, cert);
+        lo = lo.law_min(l);
+        if poly.inside(q) {
+            inside = !inside;
+        }
+    }
+    let c = &certs[0];
+    let e = (2.0 * c.eps_f + c.tau + c.rho(lo + c.tau)) * (1.0 + 4.0 * f32::EPSILON);
+    (if inside { -lo } else { lo }, e)
 }
 
 /// A point of a closed uniform cubic B-spline at parameter `u ∈ [0, m)`
@@ -203,30 +261,18 @@ fn curve_area(lp: &[Vec2]) -> f32 {
     0.5 * a
 }
 
-/// An upper bound of the Hausdorff distance between two levels' curves
-///
-/// Each curve sampled at
-/// [`SMOOTH_STACK_HAUSDORFF_SAMPLES`] per span, each sample's distance to the other level, the largest
-/// plus half the largest sampling chord
-pub fn levels_hausdorff_bound(a: &[Vec<Vec2>], b: &[Vec<Vec2>]) -> f32 {
-    let one = |x: &[Vec<Vec2>], y: &[Vec<Vec2>]| -> f32 {
-        let (mut h, mut chord) = (0.0f32, 0.0f32);
-        for lp in x {
-            let n = lp.len() * SMOOTH_STACK_HAUSDORFF_SAMPLES;
-            let mut prev = spline_point(lp, 0.0);
-            for s in 1..=n {
-                let p = spline_point(
-                    lp,
-                    s as f32 / SMOOTH_STACK_HAUSDORFF_SAMPLES as f32 % lp.len() as f32,
-                );
-                chord = chord.law_max((p - prev).length());
-                h = h.law_max(sdf_spline_loops_2d(p, y).abs());
-                prev = p;
-            }
-        }
-        h + 0.5 * chord
+/// The certificate of a loop (uniform knots), `‖C''‖` per span from its two ends (`C''` is linear on a
+/// span), scaled by the stack's `diag`
+fn loop_cert(lp: &[Vec2], diag: f32) -> Result<CurveCert, CurveBudgetError> {
+    let m = lp.len() as isize;
+    let point = |j: isize| lp[j.rem_euclid(m) as usize];
+    let knot = |i: isize| i as f32;
+    let second = |j: isize| {
+        let (_, _, a) = super::loft::closed_curve_on_span(&point, &knot, j, knot(j));
+        let (_, _, b) = super::loft::closed_curve_on_span(&point, &knot, j, knot(j + 1));
+        a.length().law_max(b.length())
     };
-    one(a, b).law_max(one(b, a))
+    CurveCert::new(m, &knot, &second, diag)
 }
 
 impl SmoothSectionStack {
@@ -293,9 +339,81 @@ impl SmoothSectionStack {
                 }
             }
         }
-        let hs: Vec<f32> = (0..n - 1)
-            .map(|j| levels_hausdorff_bound(&loops[j], &loops[j + 1]))
+        // one scale for every loop: the diagonal of the box of all control points (each curve lies in
+        // the hull of its control points, so the box holds every level's curves)
+        let (mut blo, mut bhi) = (Vec2::splat(f32::INFINITY), Vec2::splat(f32::NEG_INFINITY));
+        for p in loops.iter().flatten().flatten() {
+            blo = blo.law_min(*p);
+            bhi = bhi.law_max(*p);
+        }
+        let diag = (bhi - blo).length();
+        let certs: Vec<Vec<CurveCert>> = loops
+            .iter()
+            .map(|lv| lv.iter().map(|lp| loop_cert(lp, diag)).collect())
+            .collect::<Result<_, CurveBudgetError>>()
+            .map_err(|e| format!("smooth section stack: {e}"))?;
+        let polys: Vec<Vec<SignPolygon>> = loops
+            .iter()
+            .zip(&certs)
+            .map(|(lv, cs)| {
+                lv.iter()
+                    .zip(cs)
+                    .map(|(lp, c)| {
+                        let m = lp.len() as isize;
+                        SignPolygon::new(closed_curve_sign_polygon(
+                            m,
+                            &|j: isize| lp[j.rem_euclid(m) as usize],
+                            &|i: isize| i as f32,
+                            c.sign_depth,
+                        ))
+                    })
+                    .collect()
+            })
             .collect();
+        // H_j ≥ sup |d_{j+1} − d_j| over the plane: inside the box of all control points the
+        // 2-Lipschitz difference is bounded on refined cells from the certified values plus both errors;
+        // outside it both levels are positive (every loop lies in the box) and the difference is at most
+        // the curves' Hausdorff distance, which is attained on the curves, inside the box
+        // one box for every pair (the box of all control points, [blo, bhi]): the grid nodes are then the
+        // same for every pair, and each level's value at a node is computed once
+        let lo = [f64::from(blo.x), f64::from(blo.y)];
+        let hi = [f64::from(bhi.x), f64::from(bhi.y)];
+        let span = (hi[0] - lo[0]).law_max(hi[1] - lo[1]);
+        let mut memo: Vec<std::collections::BTreeMap<(u64, u64), (f32, f32)>> =
+            vec![std::collections::BTreeMap::new(); n];
+        let mut hs = Vec::with_capacity(n - 1);
+        for j in 0..n - 1 {
+            let cell = std::cell::RefCell::new(std::mem::take(&mut memo[j]));
+            let next = std::cell::RefCell::new(std::mem::take(&mut memo[j + 1]));
+            let value = |m: &NodeMemo, lv: usize, q: Vec2| {
+                let key = (f64::from(q.x).to_bits(), f64::from(q.y).to_bits());
+                if let Some(v) = m.borrow().get(&key) {
+                    return *v;
+                }
+                let v = level_value(q, &loops[lv], &certs[lv], &polys[lv]);
+                m.borrow_mut().insert(key, v);
+                v
+            };
+            hs.push(refined_cell_bound(
+                lo,
+                hi,
+                SMOOTH_STACK_DIFF_GRID,
+                span * SMOOTH_STACK_DIFF_TOL_SPAN,
+                SMOOTH_STACK_DIFF_TOL_REL,
+                |x, y| {
+                    let q = Vec2::new(x as f32, y as f32);
+                    let (va, ea) = value(&cell, j, q);
+                    let (vb, eb) = value(&next, j + 1, q);
+                    // the node rounded to f32: its distance to (x, y) is below one ulp of the box, added
+                    // twice (the difference is 2-Lipschitz)
+                    let (sx, sy) = (f64::from(q.x) - x, f64::from(q.y) - y);
+                    let snap = 2.0 * (sx * sx + sy * sy).sqrt();
+                    f64::from((vb - va).abs()) + f64::from(ea) + f64::from(eb) + snap
+                },
+            ));
+            memo[j] = cell.into_inner();
+            memo[j + 1] = next.into_inner();
+        }
         // per-interval bounds on [y_i, y_{i+1}], i = 1 .. n−3
         let mut li = vec![0.0f32; n - 1];
         for i in 1..n - 2 {
@@ -331,6 +449,8 @@ impl SmoothSectionStack {
             lmax,
             r0,
             eps,
+            certs,
+            polys,
         })
     }
 
@@ -364,10 +484,21 @@ impl SmoothSectionStack {
             .law_max(0.0)
             .law_min(1.0);
         let (w, _) = hermite(&self.levels, i, t);
-        let mut f = 0.0f32;
+        // f from the levels' certified values, then shrunk by its error Σ|w_k| e_k: |f̃| never exceeds
+        // the field of the true distances and keeps its sign
+        let (mut f, mut e) = (0.0f32, 0.0f32);
         for (k, wk) in w.iter().enumerate() {
-            f += wk * sdf_spline_loops_2d(q, &self.loops[i - 1 + k]);
+            let (v, ek) = level_value(
+                q,
+                &self.loops[i - 1 + k],
+                &self.certs[i - 1 + k],
+                &self.polys[i - 1 + k],
+            );
+            f += wk * v;
+            e += wk.abs() * ek;
         }
+        let e = e * (1.0 + 8.0 * f32::EPSILON) + 4.0 * f32::EPSILON * f.abs();
+        let f = f.signum() * (f.abs() - e).law_max(0.0);
         let l = ((1.0 - t) * self.knots[i] + t * self.knots[i + 1]) * (1.0 + 2.0 * self.eps);
         (f, l)
     }
