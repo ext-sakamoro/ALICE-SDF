@@ -269,10 +269,12 @@ jobs:
         shell: bash
         env:
           ALICE_SDF_ADAPTER_SPEEDS: .github/adapter-speeds-macos-hosted.tsv
-          ALICE_SDF_COMPILE_LOG: ${{ github.workspace }}/compile-log.tsv
+          ALICE_SDF_COMPILE_LOG: "1"
         run: |
           set -euo pipefail
-          cargo test --lib --features "glsl,hlsl,gpu,texture-fit" sheet_field::gpu::tests -- --nocapture --test-threads=1 > sheet-gpu.log 2>&1 || { tail -60 sheet-gpu.log; exit 1; }
+          cargo test --lib --features "glsl,hlsl,gpu,texture-fit" sheet_field::gpu::tests -- --nocapture --test-threads=1 > sheet-gpu.log 2>&1 || { grep -o 'sheet-compile: [a-z]* [0-9a-f]*' sheet-gpu.log >> compile-log.tsv || true; tail -60 sheet-gpu.log; exit 1; }
+          # the compile markers in the order the tests compiled (matched anywhere on a line: --nocapture splits lines)
+          grep -o 'sheet-compile: [a-z]* [0-9a-f]*' sheet-gpu.log >> compile-log.tsv || true
           python3 scripts/gpu_test_count.py sheet-gpu.log --ran 9 --max-skipped 0
 
       # The GPU receipt suites (scripts/gpu-receipt-suites.txt) on this runner's GPU: each at least its listed number of
@@ -286,14 +288,16 @@ jobs:
           ALICE_SDF_ADAPTER_SPEEDS: .github/adapter-speeds-macos-hosted.tsv
           ALICE_SDF_REQUIRE_GPU: "1"
           ALICE_SDF_DISPATCH_RATIO_LOG: "1"
-          ALICE_SDF_COMPILE_LOG: ${{ github.workspace }}/compile-log.tsv
+          ALICE_SDF_COMPILE_LOG: "1"
         run: |
           set -euo pipefail
           n=0
           while read -r suite min; do
             n=$((n + 1))
             log="gpu-suite-$suite.log"
-            cargo test --release --features asdf,gpu --test "$suite" -- --nocapture > "$log" 2>&1 || { tail -60 "$log"; echo "::error::$suite failed"; exit 1; }
+            rc=0; cargo test --release --features asdf,gpu --test "$suite" -- --nocapture > "$log" 2>&1 || rc=$?
+            grep -o 'sheet-compile: [a-z]* [0-9a-f]*' "$log" >> compile-log.tsv || true
+            if [ "$rc" != 0 ]; then tail -60 "$log"; echo "::error::$suite failed"; exit 1; fi
             python3 scripts/libtest_count.py "$log" --min "$min" --what "$suite"
             # the marker is printed by the test after libtest's `test <name> ... ` on the same line (--nocapture):
             # matched anywhere on a line, never at its start
@@ -317,14 +321,15 @@ jobs:
             echo "::warning::dispatch-wait ratio $ratio is over 0.5 of the hang guard"
           fi
 
-      # Every sheet-field program compile of the two steps above, in the machine's order (ALICE_SDF_COMPILE_LOG): the
+      # Every sheet-field program compile of the two steps above, in the machine's order (the ALICE_SDF_COMPILE_LOG
+      # markers each step appends to compile-log.tsv as its tests ran): the
       # place of each refused compile tells whether refusals come at the first compiles of a machine or later
       - name: Sheet field compiles in order (macOS)
         if: always() && matrix.os == 'macos-latest' && hashFiles('compile-log.tsv') != ''
         shell: bash
         run: |
           set -euo pipefail
-          awk -F '\t' '{ n++; if ($3 == "refused") printf "refused compile: %d of the machine (text %s)\n", n, $4 } END { printf "sheet field compiles on this machine: %d\n", n }' compile-log.tsv
+          awk '{ n++; if ($2 == "refused") printf "refused compile: %d of the machine (text %s)\n", n, $3 } END { printf "sheet field compiles on this machine: %d\n", n }' compile-log.tsv
 
       - name: Sheet field compile log (macOS)
         if: always() && matrix.os == 'macos-latest' && hashFiles('compile-log.tsv') != ''

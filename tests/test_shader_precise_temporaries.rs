@@ -766,10 +766,16 @@ const EMITTERS: [Emitter; 17] = [
     (
         "src/sheet_field/gpu.rs",
         &[],
-        &[(
-            "tsv",
-            "a row of the device speed table (tab-separated text), not shader text",
-        )],
+        &[
+            (
+                "tsv",
+                "a row of the device speed table (tab-separated text), not shader text",
+            ),
+            (
+                "dispatch_ratio_line",
+                "a log line of this run's dispatch times against the wait bound, not shader text",
+            ),
+        ],
     ),
     (
         "src/volume/gpu_bake.rs",

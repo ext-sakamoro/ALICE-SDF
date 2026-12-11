@@ -436,44 +436,30 @@ pub const ADAPTER_SPEEDS_VAR: &str = "ALICE_SDF_ADAPTER_SPEEDS";
 /// anything) to watch how close the dispatches of a runner come to the hang guard ([`DISPATCH_WAIT`]).
 pub const DISPATCH_RATIO_LOG_VAR: &str = "ALICE_SDF_DISPATCH_RATIO_LOG";
 
-/// When set to a file path, each sheet-field program compile appends one line to it.
+/// When set (to anything), each sheet-field program compile prints one marker on stderr.
 ///
-/// The line is tab-separated: `compile`, the process id, `ok` or `refused` and the first 16 hex digits of the program
-/// text's hash (SHA-256). Every
-/// process of a test run appends to the same file, so a line's number is the compile's place among all of a machine's
-/// compiles (CI keeps the file to see whether refusals come early or late). Off by default.
+/// The marker is `sheet-compile: ok <hash>` or `sheet-compile: refused <hash>`, the hash being the first 16 hex digits
+/// of the program text's SHA-256. CI collects the markers of a machine's test runs in their order, so a refused
+/// compile's place among all of a machine's compiles can be read (whether refusals come early or late). Off by
+/// default; nothing is written to a file.
 const COMPILE_LOG_VAR: &str = "ALICE_SDF_COMPILE_LOG";
 
-/// Append `line` to the file [`COMPILE_LOG_VAR`] names, when it is set (a failed write is reported on stderr, never
-/// an error of the compile).
+/// The marker [`COMPILE_LOG_VAR`] asks for.
 fn note_compile(source: &str, ok: bool) {
-    let Some(path) = std::env::var_os(COMPILE_LOG_VAR) else {
+    if std::env::var_os(COMPILE_LOG_VAR).is_none() {
         return;
-    };
+    }
     use sha2::{Digest, Sha256};
-    use std::io::Write as _;
     let hash = Sha256::digest(source.as_bytes());
     let short = hash[..8].iter().fold(String::new(), |mut out, b| {
         use std::fmt::Write as _;
         let _ = write!(out, "{b:02x}");
         out
     });
-    let line = format!(
-        "compile\t{}\t{}\t{short}\n",
-        std::process::id(),
-        if ok { "ok" } else { "refused" },
+    eprintln!(
+        "sheet-compile: {} {short}",
+        if ok { "ok" } else { "refused" }
     );
-    let wrote = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-        .and_then(|mut f| f.write_all(line.as_bytes()));
-    if let Err(e) = wrote {
-        eprintln!(
-            "sheet field: {COMPILE_LOG_VAR} {}: {e}",
-            path.to_string_lossy()
-        );
-    }
 }
 
 /// The line [`DISPATCH_RATIO_LOG_VAR`] asks for, for the dispatches of `stats` against `wait` (`None` without a
@@ -488,7 +474,8 @@ pub fn dispatch_ratio_line(stats: &MarchStats, wait: std::time::Duration) -> Opt
         .dispatches
         .iter()
         .map(|&(_, s)| s)
-        .fold(0.0_f64, f64::max);
+        // a log ratio: the plain comparison, never a value of the crate's arithmetic
+        .fold(0.0_f64, |m, s| if s > m { s } else { m });
     Some(format!(
         "dispatch-wait-ratio: {:.4} max {max:.3} s wait {w:.3} s dispatches {}",
         max / w,
