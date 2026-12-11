@@ -269,10 +269,11 @@ jobs:
         shell: bash
         env:
           ALICE_SDF_ADAPTER_SPEEDS: .github/adapter-speeds-macos-hosted.tsv
+          ALICE_SDF_COMPILE_LOG: ${{ github.workspace }}/compile-log.tsv
         run: |
           set -euo pipefail
           cargo test --lib --features "glsl,hlsl,gpu,texture-fit" sheet_field::gpu::tests -- --nocapture --test-threads=1 > sheet-gpu.log 2>&1 || { tail -60 sheet-gpu.log; exit 1; }
-          python3 scripts/gpu_test_count.py sheet-gpu.log --ran 8 --max-skipped 0
+          python3 scripts/gpu_test_count.py sheet-gpu.log --ran 9 --max-skipped 0
 
       # The GPU receipt suites (scripts/gpu-receipt-suites.txt) on this runner's GPU: each at least its listed number of
       # passed tests, with ALICE_SDF_REQUIRE_GPU=1 (a test without an admitted adapter fails instead of skipping), and,
@@ -285,6 +286,7 @@ jobs:
           ALICE_SDF_ADAPTER_SPEEDS: .github/adapter-speeds-macos-hosted.tsv
           ALICE_SDF_REQUIRE_GPU: "1"
           ALICE_SDF_DISPATCH_RATIO_LOG: "1"
+          ALICE_SDF_COMPILE_LOG: ${{ github.workspace }}/compile-log.tsv
         run: |
           set -euo pipefail
           n=0
@@ -293,8 +295,10 @@ jobs:
             log="gpu-suite-$suite.log"
             cargo test --release --features asdf,gpu --test "$suite" -- --nocapture > "$log" 2>&1 || { tail -60 "$log"; echo "::error::$suite failed"; exit 1; }
             python3 scripts/libtest_count.py "$log" --min "$min" --what "$suite"
-            r=$(grep -c '^gpu-test: ran ' "$log" || true)
-            if grep -qE '^gpu-test: (ran|skipped) ' "$log"; then
+            # the marker is printed by the test after libtest's `test <name> ... ` on the same line (--nocapture):
+            # matched anywhere on a line, never at its start
+            r=$(grep -c 'gpu-test: ran ' "$log" || true)
+            if grep -qE 'gpu-test: (ran|skipped) ' "$log"; then
               python3 scripts/gpu_test_count.py "$log" --ran 1 --max-skipped 0
             fi
             echo "$suite: min $min, gpu-test ran $r"
@@ -312,6 +316,23 @@ jobs:
           if awk -v r="$ratio" 'BEGIN { exit !(r > 0.5) }'; then
             echo "::warning::dispatch-wait ratio $ratio is over 0.5 of the hang guard"
           fi
+
+      # Every sheet-field program compile of the two steps above, in the machine's order (ALICE_SDF_COMPILE_LOG): the
+      # place of each refused compile tells whether refusals come at the first compiles of a machine or later
+      - name: Sheet field compiles in order (macOS)
+        if: always() && matrix.os == 'macos-latest' && hashFiles('compile-log.tsv') != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          awk -F '\t' '{ n++; if ($3 == "refused") printf "refused compile: %d of the machine (text %s)\n", n, $4 } END { printf "sheet field compiles on this machine: %d\n", n }' compile-log.tsv
+
+      - name: Sheet field compile log (macOS)
+        if: always() && matrix.os == 'macos-latest' && hashFiles('compile-log.tsv') != ''
+        uses: actions/upload-artifact@v6
+        with:
+          name: sheet-compile-log-macos
+          path: compile-log.tsv
+          retention-days: 90
 
       - name: Dispatch-wait ratio (macOS)
         if: always() && matrix.os == 'macos-latest' && hashFiles('dispatch-ratio.tsv') != ''

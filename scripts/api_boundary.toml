@@ -25,7 +25,7 @@ parsers = [
 parser_crates = ["naga", "wgpu", "image", "alice-codec", "libasp", "vdb-rs"]
 
 # [boundary] is grouped by decision reason; each group starts with a comment "<count> <decision>".
-# 841 items (0 Linux-only): 99 handshake, 742 local, 0 pending. Groups (count, decision):
+# 842 items (0 Linux-only): 99 handshake, 743 local, 0 pending. Groups (count, decision):
 #      3  local: creates a device on this machine; takes a label and reads no stored form
 #      3  local: the GPU work guard; decides adapters or walks a parsed module, and parses no text
 #      1  handshake: shader_text_over_the_size_maximum_is_refused_before_parsing
@@ -1158,6 +1158,9 @@ parser_crates = ["naga", "wgpu", "image", "alice-codec", "libasp", "vdb-rs"]
 "fn::sheet_field::gpu::parse_adapter_speeds" = "local: this crate's own device speed table; no Law value crosses it"
 "fn::AdapterSpeed::tsv" = "local: this crate's own device speed table; no Law value crosses it"
 "fn::sheet_field::gpu::measure_adapter_speed" = "local: this crate's own device speed table; no Law value crosses it"
+
+# 1 local: formats this run's own dispatch times as a log line; reads no stored form and no Law value crosses it
+"fn::sheet_field::gpu::dispatch_ratio_line" = "local: formats this run's own dispatch times as a log line; reads no stored form and no Law value crosses it"
 
 # 1 local: maps this crate's own rule name; refuses anything else
 "fn::ValidRule::from_name" = "local: maps this crate's own rule name; refuses anything else"
