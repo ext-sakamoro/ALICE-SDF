@@ -1287,6 +1287,10 @@ fn programs_for(source: &str, isolated: bool) -> Result<Programs, GpuError> {
         s.march.clone(),
         s.scope.clone(),
     );
+    // wip branch only: drop the cache entry so the device lives only as long as its field (the per-field lifetime)
+    if std::env::var_os("ALICE_SDF_DIAG_DROP_SHARED").is_some() {
+        shared.remove(source);
+    }
     drop(shared);
     Ok(out)
 }
