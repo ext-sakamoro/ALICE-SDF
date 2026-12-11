@@ -350,103 +350,7 @@ pub fn kink_sheet(geom: &SheetGeom, sheet: &Sheet, eps: f64) -> (Option<KinkReco
     // normal): there the interpolated attribute blends the two sides, so the march takes the exact closest point's
     mark_x1(&mut cells, vs, levels, &seams(geom), CELL_ATTR);
     // s cells: the raster of every triangle, flagged by the position bound
-    for (li, lv) in levels.iter().enumerate() {
-        let (h, lo) = (f64::from(lv.h), lv.lo.as_dvec3());
-        // cell -> (its active brick, the faces whose triangle meets it)
-        let mut pairs: BTreeMap<[i64; 3], (usize, Vec<usize>)> = BTreeMap::new();
-        for (f, t) in fs.iter().enumerate() {
-            let v = t.map(|i| vs[i as usize]);
-            let mn = ((v[0].law_min(v[1]).law_min(v[2]) - lo) / h).floor();
-            let mx = ((v[0].law_max(v[1]).law_max(v[2]) - lo) / h).floor();
-            for x in mn.x as i64..=mx.x as i64 {
-                for y in mn.y as i64..=mx.y as i64 {
-                    for z in mn.z as i64..=mx.z as i64 {
-                        let g = [x, y, z];
-                        let Some(k) = brick_at(lv, g.map(|q| floor_div(q, b))) else {
-                            continue;
-                        };
-                        let c = lo + (DVec3::new(x as f64, y as f64, z as f64) + 0.5) * h;
-                        if tri_box(v, c, h / 2.0) {
-                            pairs.entry(g).or_insert_with(|| (k, Vec::new())).1.push(f);
-                        }
-                    }
-                }
-            }
-        }
-        st.surface += pairs.len();
-        let ch = &lv.channels[0];
-        for (g, &(k, ref flist)) in &pairs {
-            let row = ch.rows[k];
-            if row < 0 {
-                // a surface cell whose brick stores no s: no certified bound, flag it
-                cells.entry((li, *g)).or_insert((k, 0)).1 |= CELL_S;
-                st.s_slope_le0 += 1;
-                continue;
-            }
-            let r = row as usize;
-            let (sc, off) = (f64::from(ch.scale[r]), f64::from(ch.offset[r]));
-            let cc = g.map(|q| q - floor_div(q, b) * b);
-            let mut s8 = [0.0f64; 8];
-            let mut nodes = [DVec3::ZERO; 8];
-            for (i, (sv, nd)) in s8.iter_mut().zip(nodes.iter_mut()).enumerate() {
-                let (dx, dy, dz) = ((i >> 2) & 1, (i >> 1) & 1, i & 1);
-                let n = super::NODES;
-                let qi = r * n * n * n
-                    + ((cc[0] as usize + dx) * n + cc[1] as usize + dy) * n
-                    + cc[2] as usize
-                    + dz;
-                *sv = f64::from(ch.q[qi]) * sc + off;
-                *nd = lo
-                    + DVec3::new(
-                        (g[0] + dx as i64) as f64,
-                        (g[1] + dy as i64) as f64,
-                        (g[2] + dz as i64) as f64,
-                    ) * h;
-            }
-            let at = |dx: usize, dy: usize, dz: usize| s8[(dx << 2) | (dy << 1) | dz];
-            let mut glo = [f64::INFINITY; 3];
-            let mut ghi = [f64::NEG_INFINITY; 3];
-            for u in 0..2 {
-                for w in 0..2 {
-                    let d = [
-                        (at(1, u, w) - at(0, u, w)) / h,
-                        (at(u, 1, w) - at(u, 0, w)) / h,
-                        (at(u, w, 1) - at(u, w, 0)) / h,
-                    ];
-                    for k3 in 0..3 {
-                        glo[k3] = glo[k3].law_min(d[k3]);
-                        ghi[k3] = ghi[k3].law_max(d[k3]);
-                    }
-                }
-            }
-            let mut flag = false;
-            let mut slope = false;
-            for &f in flist {
-                let n = fnrm[f];
-                let a = vs[fs[f][0] as usize];
-                let dev = s8
-                    .iter()
-                    .zip(&nodes)
-                    .map(|(sv, nd)| (sv - n.dot(*nd - a)).abs())
-                    .fold(0.0, law_max_f64);
-                let gf: f64 = (0..3)
-                    .map(|k3| (n[k3] * glo[k3]).law_min(n[k3] * ghi[k3]))
-                    .sum();
-                if gf <= 0.0 {
-                    flag = true;
-                    slope = true;
-                } else if dev / gf > eps {
-                    flag = true;
-                }
-            }
-            if flag {
-                cells.entry((li, *g)).or_insert((k, 0)).1 |= CELL_S;
-                if slope {
-                    st.s_slope_le0 += 1;
-                }
-            }
-        }
-    }
+    mark_s_cells(&mut cells, &mut st, vs, fs, &fnrm, levels, eps);
     if cells.is_empty() {
         return (None, st);
     }
@@ -583,6 +487,149 @@ pub fn kink_sheet(geom: &SheetGeom, sheet: &Sheet, eps: f64) -> (Option<KinkReco
     rec.cells = recs;
     rec.refs = refs;
     (Some(rec), st)
+}
+
+/// The s cells of a sheet: every surface cell whose trilinear `s` may put its zero farther than `eps` from the faces
+/// crossing it (the position bound of the module doc), flagged in `cells` with [`CELL_S`]; counts into `st`.
+fn mark_s_cells(
+    cells: &mut KinkCells,
+    st: &mut KinkStats,
+    vs: &[DVec3],
+    fs: &[[u32; 3]],
+    fnrm: &[DVec3],
+    levels: &[super::Level],
+    eps: f64,
+) {
+    let b = BRICK as i64;
+    for (li, lv) in levels.iter().enumerate() {
+        let (h, lo) = (f64::from(lv.h), lv.lo.as_dvec3());
+        // cell -> (its active brick, the faces whose triangle meets it)
+        let mut pairs: BTreeMap<[i64; 3], (usize, Vec<usize>)> = BTreeMap::new();
+        for (f, t) in fs.iter().enumerate() {
+            let v = t.map(|i| vs[i as usize]);
+            let mn = ((v[0].law_min(v[1]).law_min(v[2]) - lo) / h).floor();
+            let mx = ((v[0].law_max(v[1]).law_max(v[2]) - lo) / h).floor();
+            for x in mn.x as i64..=mx.x as i64 {
+                for y in mn.y as i64..=mx.y as i64 {
+                    for z in mn.z as i64..=mx.z as i64 {
+                        let g = [x, y, z];
+                        let Some(k) = brick_at(lv, g.map(|q| floor_div(q, b))) else {
+                            continue;
+                        };
+                        let c = lo + (DVec3::new(x as f64, y as f64, z as f64) + 0.5) * h;
+                        if tri_box(v, c, h / 2.0) {
+                            pairs.entry(g).or_insert_with(|| (k, Vec::new())).1.push(f);
+                        }
+                    }
+                }
+            }
+        }
+        st.surface += pairs.len();
+        let ch = &lv.channels[0];
+        for (g, &(k, ref flist)) in &pairs {
+            let row = ch.rows[k];
+            if row < 0 {
+                // a surface cell whose brick stores no s: no certified bound, flag it
+                cells.entry((li, *g)).or_insert((k, 0)).1 |= CELL_S;
+                st.s_slope_le0 += 1;
+                continue;
+            }
+            let r = row as usize;
+            let (sc, off) = (f64::from(ch.scale[r]), f64::from(ch.offset[r]));
+            let cc = g.map(|q| q - floor_div(q, b) * b);
+            let mut s8 = [0.0f64; 8];
+            let mut nodes = [DVec3::ZERO; 8];
+            for (i, (sv, nd)) in s8.iter_mut().zip(nodes.iter_mut()).enumerate() {
+                let (dx, dy, dz) = ((i >> 2) & 1, (i >> 1) & 1, i & 1);
+                let n = super::NODES;
+                let qi = r * n * n * n
+                    + ((cc[0] as usize + dx) * n + cc[1] as usize + dy) * n
+                    + cc[2] as usize
+                    + dz;
+                *sv = f64::from(ch.q[qi]) * sc + off;
+                *nd = lo
+                    + DVec3::new(
+                        (g[0] + dx as i64) as f64,
+                        (g[1] + dy as i64) as f64,
+                        (g[2] + dz as i64) as f64,
+                    ) * h;
+            }
+            let at = |dx: usize, dy: usize, dz: usize| s8[(dx << 2) | (dy << 1) | dz];
+            let mut glo = [f64::INFINITY; 3];
+            let mut ghi = [f64::NEG_INFINITY; 3];
+            for u in 0..2 {
+                for w in 0..2 {
+                    let d = [
+                        (at(1, u, w) - at(0, u, w)) / h,
+                        (at(u, 1, w) - at(u, 0, w)) / h,
+                        (at(u, w, 1) - at(u, w, 0)) / h,
+                    ];
+                    for k3 in 0..3 {
+                        glo[k3] = glo[k3].law_min(d[k3]);
+                        ghi[k3] = ghi[k3].law_max(d[k3]);
+                    }
+                }
+            }
+            let mut flag = false;
+            let mut slope = false;
+            for &f in flist {
+                let n = fnrm[f];
+                let a = vs[fs[f][0] as usize];
+                let dev = s8
+                    .iter()
+                    .zip(&nodes)
+                    .map(|(sv, nd)| (sv - n.dot(*nd - a)).abs())
+                    .fold(0.0, law_max_f64);
+                let gf: f64 = (0..3)
+                    .map(|k3| (n[k3] * glo[k3]).law_min(n[k3] * ghi[k3]))
+                    .sum();
+                if gf <= 0.0 {
+                    flag = true;
+                    slope = true;
+                } else if dev / gf > eps {
+                    flag = true;
+                }
+            }
+            if flag {
+                cells.entry((li, *g)).or_insert((k, 0)).1 |= CELL_S;
+                if slope {
+                    st.s_slope_le0 += 1;
+                }
+            }
+        }
+    }
+}
+
+/// The boxes (lower corner, size) of a sheet's s cells, the cells where the trilinear `s` cannot follow the surface
+/// within `eps`: the cells a surface record must cover. In level, cell order.
+#[must_use]
+pub fn s_cell_boxes(geom: &SheetGeom, sheet: &Sheet, eps: f64) -> Vec<(DVec3, f64)> {
+    if geom.faces.is_empty() {
+        return Vec::new();
+    }
+    let (fnrm, _, _) = derived_normals(geom);
+    let mut cells: KinkCells = BTreeMap::new();
+    let mut st = KinkStats::default();
+    mark_s_cells(
+        &mut cells,
+        &mut st,
+        geom.verts,
+        geom.faces,
+        &fnrm,
+        &sheet.levels,
+        eps,
+    );
+    cells
+        .keys()
+        .map(|&(li, g)| {
+            let lv = &sheet.levels[li];
+            let h = f64::from(lv.h);
+            (
+                lv.lo.as_dvec3() + DVec3::new(g[0] as f64, g[1] as f64, g[2] as f64) * h,
+                h,
+            )
+        })
+        .collect()
 }
 
 /// Write the ASKC v4 sidecar (v2 plus per sheet the attribute flags and per face the corner UVs / author normals, and
