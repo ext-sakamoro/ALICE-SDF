@@ -278,7 +278,8 @@ pub mod slot_guard {
 fn instance(held: &mut Lifecycle) -> &wgpu::Instance {
     held.instance.get_or_insert_with(|| {
         wgpu::Instance::new(&wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::all(),
+            // wip branch only: WGPU_BACKEND picks the backend for the D3D12 evidence run
+            backends: wgpu::Backends::from_env().unwrap_or_else(wgpu::Backends::all),
             ..Default::default()
         })
     })
