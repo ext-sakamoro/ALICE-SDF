@@ -1,0 +1,110 @@
+# Mutant check (not for main): on the hosted macOS runner's GPU, the base must be green (9 sheet_field::gpu tests ran,
+# 0 skipped, the shared-loss test passed); then each mutant must turn its named test red (a mutant that only fails to
+# compile is not counted as killed). The job fails when the base is not green or a mutant survives.
+name: Shared device mutants
+on:
+  push:
+    branches: [wip/20261211-shared-device-mutants5]
+jobs:
+  mutants:
+    runs-on: macos-latest
+    timeout-minutes: 150
+    env:
+      ALICE_GPU_SLOT: ci-hosted
+      ALICE_SDF_REQUIRE_GPU: "1"
+      ALICE_SDF_ADAPTER_SPEEDS: .github/adapter-speeds-macos-hosted.tsv
+      ALICE_SDF_COMPILE_LOG: "1"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Base and mutants
+        shell: bash
+        run: |
+          set -u +e +o pipefail
+          cp src/sheet_field/gpu.rs /tmp/gpu.rs.orig
+          run() {
+            find src tests -name '*.rs' -exec touch {} +
+            cargo test --lib --features "glsl,hlsl,gpu,texture-fit" sheet_field::gpu::tests -- --nocapture --test-threads=1 > "unit_$1.log" 2>&1; u=$?
+            cargo test --features gpu --test test_sheet_field_shared_loss -- --nocapture > "loss_$1.log" 2>&1; l=$?
+            cat "unit_$1.log" "loss_$1.log" | grep -o 'sheet-compile: [a-z]* [0-9a-f]*' >> compile-log.tsv || true
+            echo "RESULT $1 unit rc=$u ran=$(grep -c 'gpu-test: ran ' "unit_$1.log") skipped=$(grep -c 'gpu-test: skipped ' "unit_$1.log") loss rc=$l"
+            failed "unit_$1.log" "loss_$1.log" | sed 's/^/  failed: /'
+          }
+          # libtest's own list of failed tests (the indented names after the second `failures:` header): under
+          # --nocapture the inline `test <name> ... FAILED` is split by the test's output, so it is never read
+          failed() { awk '/^failures:$/ { f++ } f >= 2 && /^    [A-Za-z_:]+$/ { sub(/^ +/, ""); print }' "$@"; }
+          killed() {  # $1 mutant, $2 the test that must be red
+            if failed "unit_$1.log" "loss_$1.log" | grep -qE "(^|::)$2\$"; then echo "KILLED $1 by $2"; return 0; fi
+            if grep -hqE '^error(\[E[0-9]+\])?:' "unit_$1.log" "loss_$1.log"; then echo "::error::$1 did not compile: not counted as killed"; return 1; fi
+            echo "::error::$1 survived: $2 did not fail"; return 1
+          }
+          run base
+          if [ "$u" != 0 ] || [ "$l" != 0 ] || [ "$(grep -c 'gpu-test: ran ' unit_base.log)" -lt 9 ] || [ "$(grep -c 'gpu-test: skipped ' unit_base.log)" != 0 ]; then
+            tail -40 unit_base.log; tail -20 loss_base.log
+            echo "::error::the base is not green (9 ran, 0 skipped, both rc 0): no mutant is run"; exit 1
+          fi
+          fail=0
+          python3 - <<'PY'
+          p = 'src/sheet_field/gpu.rs'; s = open(p).read()
+          old = '    if !s.programs.contains_key(source) {'
+          assert s.count(old) == 1
+          s = s.replace(old, '    let key: String = source.lines().filter(|l| !l.trim_start().starts_with("//") && !l.contains("OUT[4u * i]")).collect();\n    let source = key.as_str();\n' + old, 1)
+          open(p, 'w').write(s)
+          PY
+          run m_key; killed m_key a_different_program_text_gets_its_own_program || fail=1
+          cp /tmp/gpu.rs.orig src/sheet_field/gpu.rs
+          python3 - <<'PY'
+          p = 'src/sheet_field/gpu.rs'; s = open(p).read()
+          a = '        let scope = lock_recovering(&self.scope, "the device\'s error-scope lock");\n'
+          b = '        drop(scope);\n'
+          assert s.count(a) == 1 and s.count(b) == 1
+          open(p, 'w').write(s.replace(a, '', 1).replace(b, '', 1))
+          PY
+          run m_scope; killed m_scope a_refused_dispatch_on_the_shared_device_fails_only_its_own_side || fail=1
+          cp /tmp/gpu.rs.orig src/sheet_field/gpu.rs
+          python3 - <<'PY'
+          p = 'src/sheet_field/gpu.rs'; s = open(p).read()
+          old = '.is_some_and(|s| s.context().is_abandoned() || crate::gpu_context::device_lost_in_process())'
+          assert s.count(old) == 1
+          open(p, 'w').write(s.replace(old, '.is_some_and(|_| false)', 1))
+          PY
+          run m_loss; killed m_loss the_next_shared_field_after_a_loss_is_not_handed_the_abandoned_device || fail=1
+          cp /tmp/gpu.rs.orig src/sheet_field/gpu.rs
+          python3 - <<'PY'
+          p = 'src/sheet_field/gpu.rs'; s = open(p).read()
+          push = '        device.push_error_scope(wgpu::ErrorFilter::Validation);\n        device.push_error_scope(wgpu::ErrorFilter::Internal);\n'
+          pop = '        let internal = pollster::block_on(device.pop_error_scope());\n        let validation = pollster::block_on(device.pop_error_scope());\n'
+          assert s.count(push) == 1 and s.count(pop) == 1
+          s = s.replace(push, '', 1).replace(pop, '        let (internal, validation): (Option<wgpu::Error>, Option<wgpu::Error>) = (None, None);\n', 1)
+          open(p, 'w').write(s)
+          PY
+          run m_noscope; killed m_noscope a_program_the_device_refuses_is_a_typed_error_and_is_not_cached || fail=1
+          cp /tmp/gpu.rs.orig src/sheet_field/gpu.rs
+          exit $fail
+
+      - name: Sheet field compiles in order
+        if: always() && hashFiles('compile-log.tsv') != ''
+        shell: bash
+        run: |
+          awk '{ n++; if ($2 == "refused") printf "refused compile: %d of the machine (text %s)\n", n, $3 } END { printf "sheet field compiles on this machine: %d\n", n }' compile-log.tsv
+
+      - name: Metal compiler log after a failure
+        if: failure()
+        shell: bash
+        run: |
+          log show --last 2h --style compact --predicate 'process CONTAINS[c] "MTLCompiler" OR subsystem BEGINSWITH "com.apple.Metal"' > metal-compiler.log 2>&1 || true
+          grep -iE "error|fail|crash|timeout|abort" metal-compiler.log | tail -80 || true
+
+      - name: Logs
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: mutant-logs
+          path: |
+            unit_*.log
+            loss_*.log
+            compile-log.tsv
+            metal-compiler.log
+          if-no-files-found: ignore
+          retention-days: 30
