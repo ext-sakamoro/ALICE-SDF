@@ -1,0 +1,87 @@
+# Evidence (not for main): two march program compiles on one device, on the hosted runner's WARP D3D12 and on a real
+# D3D12 GPU, bypassing the shared cache (diag_*), and the two tests that crashed alone on WARP, now on one device per
+# program text. Each case prints `CASE <name> exit=<code>`; a step never stops the job.
+name: Shared device mutants
+on:
+  push:
+    branches: [wip/20261211-windows-two-programs]
+jobs:
+  warp:
+    runs-on: windows-latest
+    timeout-minutes: 240
+    env:
+      ALICE_GPU_SLOT: ci-hosted
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the lib tests
+        run: cargo test --lib --features "glsl,hlsl,gpu,texture-fit" --no-run
+      - name: Cases
+        continue-on-error: true
+        run: |
+          set +e
+          for t in diag_same_text_twice_on_one_device diag_comment_only_second_text_on_one_device diag_body_different_second_text_on_one_device; do
+            cargo test --lib --features "glsl,hlsl,gpu,texture-fit" "sheet_field::gpu::tests::$t" -- --exact --ignored --nocapture > "w_$t.log" 2>&1; echo "CASE warp $t exit=$?"
+            grep -aoE "DIAG [a-z]+ [a-z ]+|STATUS_[A-Z_]+" "w_$t.log" | head -6
+          done
+          for t in a_different_program_text_gets_its_own_program a_program_the_device_refuses_is_a_typed_error_and_is_not_cached; do
+            cargo test --lib --features "glsl,hlsl,gpu,texture-fit" "sheet_field::gpu::tests::$t" -- --exact --nocapture > "w_$t.log" 2>&1; echo "CASE warp $t exit=$?"
+            grep -aoE "test result: [a-zA-Z]+\. [0-9]+ passed|STATUS_[A-Z_]+|gpu-test: [a-z]+" "w_$t.log" | head -3
+          done
+          cargo test --lib --features "glsl,hlsl,gpu,texture-fit" > w_full.log 2>&1; echo "CASE warp full-lib-step exit=$?"
+          grep -aoE "test result: [a-zA-Z]+\. [0-9]+ passed; [0-9]+ failed|STATUS_[A-Z_]+" w_full.log | tail -2
+      - name: Logs
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: warp-logs
+          path: "*.log"
+          retention-days: 30
+
+  rtx:
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 240
+    env:
+      ALICE_GPU_SLOT: ci-hosted
+      CARGO_TARGET_DIR: F:\ci-work\sdf-two-programs-target
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v5
+      - name: Cases on the real GPU
+        continue-on-error: true
+        run: |
+          $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
+          cargo --version
+          nvidia-smi -L
+          cargo run --release --features gpu --example sheet_field_adapter_speed -- (Get-Date -AsUTC -Format yyyy-MM-dd) > rtx_row.tsv 2> rtx_speed.err
+          Write-Output "CASE rtx speed-row exit=$LASTEXITCODE"
+          Get-Content rtx_row.tsv
+          $env:ALICE_SDF_ADAPTER_SPEEDS = (Resolve-Path rtx_row.tsv).Path
+          foreach ($t in @("diag_same_text_twice_on_one_device", "diag_comment_only_second_text_on_one_device", "diag_body_different_second_text_on_one_device")) {
+            cargo test --lib --features "glsl,hlsl,gpu,texture-fit" "sheet_field::gpu::tests::$t" -- --exact --ignored --nocapture *> "r_$t.log"
+            Write-Output "CASE rtx $t exit=$LASTEXITCODE"
+            Select-String -Path "r_$t.log" -Pattern "DIAG [a-z]+ [a-z ]+|STATUS_[A-Z_]+" | Select-Object -First 6 | ForEach-Object { $_.Matches.Value }
+          }
+          $env:ALICE_SDF_REQUIRE_GPU = "1"
+          foreach ($t in @("a_different_program_text_gets_its_own_program", "a_program_the_device_refuses_is_a_typed_error_and_is_not_cached")) {
+            cargo test --lib --features "glsl,hlsl,gpu,texture-fit" "sheet_field::gpu::tests::$t" -- --exact --nocapture *> "r_$t.log"
+            Write-Output "CASE rtx $t exit=$LASTEXITCODE"
+            Select-String -Path "r_$t.log" -Pattern "test result: [a-zA-Z]+\. [0-9]+ passed|STATUS_[A-Z_]+|gpu-test: [a-z]+" | Select-Object -First 3 | ForEach-Object { $_.Matches.Value }
+          }
+          exit 0
+      - name: Logs
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: rtx-logs
+          path: "*.log"
+          retention-days: 30
+      - name: Remove the target directory
+        if: always()
+        run: if (Test-Path $env:CARGO_TARGET_DIR) { Remove-Item -Recurse -Force $env:CARGO_TARGET_DIR }

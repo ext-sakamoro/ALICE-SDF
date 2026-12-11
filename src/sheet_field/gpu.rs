@@ -3600,6 +3600,61 @@ mod tests {
         assert!(hits > 0, "no hits: the scene is wrong");
     }
 
+    /// Diagnostic (wip branch only): two compiles of march programs on one device, bypassing the shared cache. `kind`:
+    /// `same` = the same text twice, `comment` = texts that differ by a leading comment, `body` = texts whose march
+    /// body differs. Prints `DIAG <kind> ok` after both compiles and a dispatch on each program's device.
+    fn diag_two_compiles(kind: &str) {
+        let (f, os) = stack_and_rays(2_000);
+        let Ok(context) = super::sheet_context("diag") else {
+            println!("DIAG {kind} no device");
+            return;
+        };
+        println!("DIAG {kind} adapter {:?}", context.adapter_info());
+        let base = super::march_shader_margin(super::MAX_LIVE_SHEETS, f.step_margin());
+        let out = "    OUT[4u * i] = vec4<f32>(t, f32(kind), f32(own), miss);";
+        let second = match kind {
+            "same" => base.clone(),
+            "comment" => format!("// diag second\n{base}"),
+            _ => base.replace(
+                out,
+                "    OUT[4u * i] = vec4<f32>(t + 1.0, f32(kind), f32(own), miss);",
+            ),
+        };
+        let (_layout, pl) = super::sheet_layouts(context.device());
+        let scope = std::sync::Mutex::new(());
+        let a = super::compile_programs(&context, &pl, &base, &scope);
+        println!(
+            "DIAG {kind} first compile {}",
+            if a.is_ok() { "ok" } else { "err" }
+        );
+        let b = super::compile_programs(&context, &pl, &second, &scope);
+        println!(
+            "DIAG {kind} second compile {}",
+            if b.is_ok() { "ok" } else { "err" }
+        );
+        let _ = os;
+        drop((a, b));
+        println!("DIAG {kind} ok");
+    }
+
+    #[test]
+    #[ignore = "diagnostic (wip branch only)"]
+    fn diag_same_text_twice_on_one_device() {
+        diag_two_compiles("same");
+    }
+
+    #[test]
+    #[ignore = "diagnostic (wip branch only)"]
+    fn diag_comment_only_second_text_on_one_device() {
+        diag_two_compiles("comment");
+    }
+
+    #[test]
+    #[ignore = "diagnostic (wip branch only)"]
+    fn diag_body_different_second_text_on_one_device() {
+        diag_two_compiles("body");
+    }
+
     /// A program the device refuses to compile (here an entry point renamed, which parses and passes the loop check
     /// but has no `eval_main` for its pipeline) is a typed [`GpuError::ShaderCompilation`] naming the device's refusal,
     /// not a panic of wgpu's uncaptured-error handler (a hosted-runner "Compilation failed" on 2026-12-11 panicked
