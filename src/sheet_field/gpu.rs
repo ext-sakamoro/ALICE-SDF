@@ -1065,26 +1065,34 @@ pub fn storage_binding_limit() -> Result<u64, GpuError> {
     Ok(u64::from(l.max_storage_buffer_binding_size).min(l.max_buffer_size))
 }
 
-/// The process's shared sheet-field device and its compiled programs (design: one device and one compile per distinct
-/// program text, instead of a device and a 4-6 s compile per field). Every [`GpuSheetField::new`] uses it;
-/// [`GpuSheetField::new_isolated`] does not.
+/// One program text's device and compiled programs, shared by every field that compiles the same text (design: one
+/// compile per distinct program text instead of a device and a 4-6 s compile per field). Every [`GpuSheetField::new`]
+/// uses it; [`GpuSheetField::new_isolated`] does not.
+///
+/// Platform constraint: a device never holds two march programs. On the Windows hosted runner's D3D12 (WARP), a
+/// second, different march program compiled on a device that already held one corrupted the process heap (exit
+/// 0xc0000374, or 0xc0000005) in safe code, single-threaded as well as in parallel; one text per device ran clean
+/// (CI run 48780700357, 2026-12-11). Each text therefore gets its own device.
 struct SharedSheetResources {
     layout: wgpu::BindGroupLayout,
-    pipeline_layout: wgpu::PipelineLayout,
-    /// The compiled (eval_main, march_main) pair per program text. The key is the whole WGSL text after any edit: it
-    /// carries every compile input (max_live, the step margin, MIN_STEP, the masked floors, the walk cap, the level
-    /// and kink caps, the BVH leaf, a test's edit), so two fields share a program only when they would compile the
-    /// same text.
-    programs: std::collections::BTreeMap<String, (wgpu::ComputePipeline, wgpu::ComputePipeline)>,
-    /// The shared device's error-scope lock (see [`SheetFieldResources`])
+    /// `eval_main` of the text
+    eval: wgpu::ComputePipeline,
+    /// `march_main` of the text
+    march: wgpu::ComputePipeline,
+    /// The device's error-scope lock (see [`SheetFieldResources`])
     scope: std::sync::Arc<std::sync::Mutex<()>>,
 }
 
+/// The shared programs by program text. The key is the whole WGSL text after any edit: it carries every compile input
+/// (max_live, the step margin, MIN_STEP, the masked floors, the walk cap, the level and kink caps, the BVH leaf, a
+/// test's edit), so two fields share a device and a program only when they would compile the same text.
+///
 /// Lock order: [`SHARED_SHEET_GPU`] before a field's error-scope lock; a dispatch takes the scope lock only, and nothing
-/// takes [`SHARED_SHEET_GPU`] while holding a scope lock. Lookup and compile both run under it, so the process compiles at
-/// most one march program at a time.
-static SHARED_SHEET_GPU: std::sync::Mutex<Option<Held<SharedSheetResources>>> =
-    std::sync::Mutex::new(None);
+/// takes [`SHARED_SHEET_GPU`] while holding a scope lock. Lookup and compile both run under it, so the process compiles
+/// at most one march program at a time.
+static SHARED_SHEET_GPU: std::sync::Mutex<
+    std::collections::BTreeMap<String, Held<SharedSheetResources>>,
+> = std::sync::Mutex::new(std::collections::BTreeMap::new());
 
 /// The first field whose dispatch ended in an abandoned device (the thread's name: the test's name under cargo test)
 static FIRST_DEVICE_LOSS: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
@@ -1235,13 +1243,14 @@ fn programs_for(source: &str, isolated: bool) -> Result<Programs, GpuError> {
         return Ok((context, layout, eval, march, scope));
     }
     let mut shared = lock_recovering(&SHARED_SHEET_GPU, "the shared sheet field program cache");
+    let lost = crate::gpu_context::device_lost_in_process();
     if shared
-        .as_ref()
-        .is_some_and(|s| s.context().is_abandoned() || crate::gpu_context::device_lost_in_process())
+        .get(source)
+        .is_some_and(|s| s.context().is_abandoned() || lost)
     {
-        *shared = None;
+        shared.remove(source);
     }
-    if shared.is_none() {
+    if !shared.contains_key(source) {
         let context = sheet_context("ALICE-SDF sheet field (shared)").map_err(|e| match e {
             GpuError::DeviceCreation(m) => {
                 GpuError::DeviceCreation(format!("{m}{}", first_loss_note()))
@@ -1249,18 +1258,8 @@ fn programs_for(source: &str, isolated: bool) -> Result<Programs, GpuError> {
             other => other,
         })?;
         let (layout, pipeline_layout) = sheet_layouts(context.device());
-        *shared = Some(context.hold(SharedSheetResources {
-            layout,
-            pipeline_layout,
-            programs: std::collections::BTreeMap::new(),
-            scope: std::sync::Arc::new(std::sync::Mutex::new(())),
-        }));
-    }
-    let s = shared
-        .as_mut()
-        .ok_or_else(|| GpuError::DeviceCreation("the shared sheet field device".to_string()))?;
-    if !s.programs.contains_key(source) {
-        let pair = compile_programs(s.context(), &s.pipeline_layout, source, &s.scope)?;
+        let scope = std::sync::Arc::new(std::sync::Mutex::new(()));
+        let (eval, march) = compile_programs(&context, &pipeline_layout, source, &scope)?;
         #[cfg(test)]
         {
             let mut c = lock_recovering(&SHARED_COMPILES, "the compile counts");
@@ -1268,14 +1267,24 @@ fn programs_for(source: &str, isolated: bool) -> Result<Programs, GpuError> {
                 .entry(source.to_string())
                 .or_insert(0) += 1;
         }
-        s.programs.insert(source.to_string(), pair);
+        shared.insert(
+            source.to_string(),
+            context.hold(SharedSheetResources {
+                layout,
+                eval,
+                march,
+                scope,
+            }),
+        );
     }
-    let (eval, march) = s.programs[source].clone();
+    let s = shared
+        .get(source)
+        .ok_or_else(|| GpuError::DeviceCreation("the shared sheet field device".to_string()))?;
     let out = (
         s.context().clone(),
         s.layout.clone(),
-        eval,
-        march,
+        s.eval.clone(),
+        s.march.clone(),
         s.scope.clone(),
     );
     drop(shared);
@@ -3536,6 +3545,10 @@ mod tests {
             1,
             "the same program text was compiled more than once"
         );
+        assert!(
+            built[0].context().same_device(built[1].context()),
+            "two fields of one program text are on different devices"
+        );
     }
 
     /// A field whose program text differs only in the march body (an edit that moves every hit 1 mm along the ray)
@@ -3566,6 +3579,11 @@ mod tests {
         let (Some(a), Some(b)) = (mark(a), mark(b)) else {
             return;
         };
+        // the platform constraint (SharedSheetResources): a device never holds two march programs
+        assert!(
+            !a.context().same_device(b.context()),
+            "two program texts share one device"
+        );
         let ra = a.march_batch_decided(&os, -Vec3::Z, 10.0).unwrap();
         let rb = b.march_batch_decided(&os, -Vec3::Z, 10.0).unwrap();
         let mut hits = 0;

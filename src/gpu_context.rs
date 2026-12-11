@@ -698,6 +698,12 @@ impl GpuContext {
         }
     }
 
+    /// Whether `self` and `other` are the same device (clones of one context)
+    #[cfg(test)]
+    pub(crate) fn same_device(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     /// Whether a wait on this device went over its limit (the device is kept and not used again)
     pub(crate) fn is_abandoned(&self) -> bool {
         self.0.abandoned.load(Ordering::Acquire)
