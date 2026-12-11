@@ -130,7 +130,7 @@ use crate::types::SdfNode;
 use glam::{DVec3, Vec3};
 
 mod gap_open;
-use gap_open::box_is_open;
+use gap_open::{box_is_open, lipschitz_bound};
 pub use gap_open::{narrow_air_beside_is_open, narrow_air_is_open, OPEN_REACH_LIMITS};
 
 /// Smallest march step, so a ray starting exactly on a surface still advances.
@@ -497,6 +497,10 @@ pub struct GapProof {
     pub build_axis: Option<Vec3>,
     /// Boxes a layered proof certified open in their layer and did not subdivide (0 for [`prove_gaps`]).
     pub open_boxes: usize,
+    /// The field's Lipschitz bound the layered proof's open-air certificates were taken with
+    /// (`max(1, eval_lipschitz)`, see the `gap_open` MODEL); `None` for [`prove_gaps`] and for a tree
+    /// without a finite bound (no box is certified open then).
+    pub lipschitz: Option<f32>,
 }
 
 /// Lower bound of `a · b` over two vectors whose components lie in `g` (each axis independently).
@@ -656,7 +660,11 @@ fn prove(
         tree: tree_hash(node),
         build_axis,
         open_boxes: 0,
+        lipschitz: None,
     };
+    // the field's Lipschitz bound, read once for the open-air certificates (`gap_open` MODEL)
+    let lipschitz = build_axis.and_then(|_| lipschitz_bound(node));
+    proof.lipschitz = lipschitz;
     let mut m = Meter::new(node);
     let mut cover = CoverTree::new(bmin, bmax, half);
     let mut stack: Vec<(Vec3, Vec3, u32)> = vec![(bmin, bmax, 0)];
@@ -680,7 +688,7 @@ fn prove(
         }
         // a box of air that is open narrow air in every point's own layer is a neck, not a gap
         if let Some(axis) = build_axis.filter(|_| iv.lo > 0.0) {
-            let (open, evals) = box_is_open(node, lo, hi, limit, axis);
+            let (open, evals) = box_is_open(node, lo, hi, limit, axis, lipschitz);
             m.charge(evals);
             if open {
                 proof.open_boxes += 1;

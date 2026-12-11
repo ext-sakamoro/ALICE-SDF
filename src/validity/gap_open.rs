@@ -8,18 +8,25 @@
 //!
 //! ## MODEL
 //!
-//! * Input: the field `f` (an SDF whose distance is exact or underestimated: `|∇f| ≤ 1`), a point of
-//!   narrow air, the printer's limit `L` and the build axis `a` (the direction layers stack in).
+//! * Input: the field `f`, a point of narrow air, the printer's limit `L` and the build axis `a` (the
+//!   direction layers stack in). The field's Lipschitz bound `K = max(1, eval_lipschitz(f))` is read at
+//!   entry (`|∇f| ≤ K`; `K = 1` for an exact or underestimating distance). Twist, bend, displacement and
+//!   non-uniform scale give `K > 1`: their value can exceed the distance to the surface by up to `K`
+//!   times, so every condition below that leans on the bound uses `f / K`, the distance it guarantees
+//!   (Hart 1996: sphere tracing divides by the Lipschitz constant). A tree whose bound is not finite
+//!   (taper, a heightmap, an arbitrary repeated child) uses only the interval conditions (ii), and a
+//!   box (below) is then not certified at all: enclosed, so the failure stands.
 //! * The layer is the plane through the point perpendicular to `a`. It is sampled on a square grid of
 //!   pitch `h = L / OPEN_PITCH_PER_LIMIT`, centred on the point, inside the disc of radius
 //!   `R = OPEN_REACH_LIMITS · L`.
 //! * Two neighbouring samples `p`, `q` (distance `h`) are joined when the segment between them is air,
-//!   shown by either of two sufficient conditions: (i) `f(p) + f(q) > h` (with `|∇f| ≤ 1` every point
-//!   `x` of the segment has `f(x) ≥ max(f(p) − |x−p|, f(q) − |x−q|) > 0`), or (ii) the interval bound
+//!   shown by either of two sufficient conditions: (i) `f(p) + f(q) > K·h` (with `|∇f| ≤ K` every point
+//!   `x` of the segment has `f(x) ≥ max(f(p) − K|x−p|, f(q) − K|x−q|) > 0`), or (ii) the interval bound
 //!   of `f` over the segment's bounding box is positive. Either way a join never crosses material,
 //!   however thin the wall.
 //! * The point is **open** when a sample `e` joined to it has a disc of diameter `L` of air in the
-//!   layer around it, shown by either (i) `f(e) ≥ L / 2` (a ball, so also a disc) or (ii) the interval
+//!   layer around it, shown by either (i) `f(e) ≥ K·L / 2` (a ball of radius `f(e)/K`, so also a disc)
+//!   or (ii) the interval
 //!   bound of `f` over the bounding box of the in-layer square of side `L` centred on `e` is positive
 //!   (the square holds the disc). Otherwise it is **enclosed**.
 //! * Why (ii): `f` is a 3D distance, so near a floor or a ceiling it stays below `L/2` however wide the
@@ -36,13 +43,14 @@
 //!   seed that is not air.
 //! * **Boxes** (used by [`prove_gaps_in_layers`] to stop subdividing open narrow air): a box of centre
 //!   `c` and half-diagonal `hd` is certified open when the search from `c` succeeds with every
-//!   condition taken `hd` stronger: `f(c) > hd`; a step by (i) needs `f(p) + f(q) > h + 2·hd`, by (ii)
-//!   a positive bound over the segment's bounding box grown by `hd` on every side; the end by (i) needs
-//!   `f(e) ≥ L/2 + hd`, by (ii) a positive bound over the square's bounding box grown by `hd`. Proof:
+//!   condition taken `hd` stronger: `f(c) > K·hd`; a step by (i) needs `f(p) + f(q) > K·(h + 2·hd)`, by
+//!   (ii) a positive bound over the segment's bounding box grown by `hd` on every side; the end by (i)
+//!   needs `f(e) ≥ K·(L/2 + hd)`, by (ii) a positive bound over the square's bounding box grown by `hd`.
+//!   With `K` not finite no box is certified. Proof:
 //!   take any point `x = c + δ` of the box, `|δ| ≤ hd`, and translate the centre's path by `δ`. It
 //!   lies in `x`'s own layer (the plane through `c` moved by `δ`) and stays within `R` of `x`. Since
-//!   `f` is 1-Lipschitz, the start has `f(x) > 0`, a translated step by (i) has
-//!   `f(p+δ) + f(q+δ) > h`, and an end by (i) has `f(e+δ) ≥ L/2`. A translated segment or square lies
+//!   `f` is `K`-Lipschitz, the start has `f(x) > 0`, a translated step by (i) has
+//!   `f(p+δ) + f(q+δ) > K·h`, and an end by (i) has `f(e+δ) ≥ K·L/2`. A translated segment or square lies
 //!   inside the original bounding box grown by `|δ| ≤ hd` on every side, so a positive bound over the
 //!   grown box shows it is air. So every translated step is air and the translated end has a disc of
 //!   diameter `L` of air in `x`'s layer: `x` is open, for every `x` in the box. No assumption on the
@@ -50,7 +58,8 @@
 //! * Verified by: `gap_open_tests` (open slot vs closed pocket of the same width, the vertical
 //!   through-hole, the reach boundary just inside and just outside, a non-Z build axis, the box
 //!   margin against a case that passes only without it, a neck just above a floor (open) and a pocket
-//!   standing on a floor (enclosed), the layered proof end to end).
+//!   standing on a floor (enclosed), the layered proof end to end, an enclosed pocket in a twisted
+//!   thin-walled shell that the bound `K = 1` reads open, and a tree without a finite bound).
 
 use super::*;
 use crate::compiled::real::LawMinMax;
@@ -79,20 +88,29 @@ const IN_LAYER_MIN: f32 = 0.5;
 /// not air, a limit that is not finite positive, or a build axis that is zero or not finite.
 #[must_use]
 pub fn narrow_air_is_open(node: &SdfNode, seed: Vec3, limit: f32, build_axis: Vec3) -> bool {
-    open_with_margin(node, seed, limit, build_axis, 0.0).0
+    open_with_margin(node, seed, limit, build_axis, 0.0, lipschitz_bound(node)).0
+}
+
+/// The field's Lipschitz bound for the conditions that lean on it: `max(1, eval_lipschitz(node))`, or
+/// `None` when the tree has no finite bound (then only the interval conditions are used).
+pub(super) fn lipschitz_bound(node: &SdfNode) -> Option<f32> {
+    let k = crate::interval::eval_lipschitz(node);
+    (k.is_finite() && k > 0.0).then(|| k.max(1.0))
 }
 
 /// Whether every point of the box `[lo, hi]` is open narrow air in its own layer (see "Boxes" in the
-/// module's MODEL), and the number of field evaluations spent.
+/// module's MODEL), and the number of field evaluations spent. `lipschitz` is [`lipschitz_bound`] of
+/// `node` (read once by the caller); `None` certifies no box.
 pub(super) fn box_is_open(
     node: &SdfNode,
     lo: Vec3,
     hi: Vec3,
     limit: f32,
     axis: Vec3,
+    lipschitz: Option<f32>,
 ) -> (bool, u64) {
     let hd = 0.5 * (hi - lo).length();
-    open_with_margin(node, 0.5 * (lo + hi), limit, axis, hd)
+    open_with_margin(node, 0.5 * (lo + hi), limit, axis, hd, lipschitz)
 }
 
 /// The layer search from `seed`, with the box margin `margin` (0 for the point test, the box's
@@ -100,13 +118,17 @@ pub(super) fn box_is_open(
 /// `f(p) + f(q) > h + 2·margin` or the interval bound of `f` over the segment's bounding box grown by
 /// `margin` is positive; the search ends open at a sample `e` where either `f(e) ≥ L/2 + margin` or
 /// the interval bound over the bounding box of the in-layer square of side `L` centred on `e`, grown
-/// by `margin`, is positive. The seed needs `f > margin`.
+/// by `margin`, is positive. The seed needs `f > margin`. Every value condition is taken against
+/// `lipschitz` (`K`: `f(p) + f(q) > K·(h + 2·margin)`, `f(e) ≥ K·(L/2 + margin)`, `f(seed) > K·margin`);
+/// with `None` they are off, only the interval conditions remain, and a box (`margin > 0`) is not
+/// certified.
 fn open_with_margin(
     node: &SdfNode,
     seed: Vec3,
     limit: f32,
     build_axis: Vec3,
     margin: f32,
+    lipschitz: Option<f32>,
 ) -> (bool, u64) {
     if !limit.is_finite() || limit <= 0.0 || !seed.is_finite() || margin.is_nan() || margin < 0.0 {
         return (false, 0);
@@ -114,17 +136,20 @@ fn open_with_margin(
     let Some(axis) = unit(build_axis) else {
         return (false, 0);
     };
+    // without a finite bound no value condition holds (k = ∞): only the interval conditions, and a box
+    // (margin > 0) is refused at the seed test below, its points other than the centre having no proof
+    let k = lipschitz.unwrap_or(f32::INFINITY);
     let mut evals = 1u64;
     // the seed test is also what the rest implies: with f(seed) ≤ margin no step passes (f(q) ≤ f + h by
     // the Lipschitz bound, and every grown box holds the seed's wall) and no end passes, so `<= 0.0`
     // here would answer the same
-    if eval(node, seed) <= margin {
+    if eval(node, seed) <= k_times(k, margin) {
         return (false, evals);
     }
     let (u, v) = layer_basis(axis);
     let h = limit / OPEN_PITCH_PER_LIMIT;
-    let wide = 0.5 * limit + margin;
-    let join = h + 2.0 * margin;
+    let wide = k_times(k, 0.5 * limit + margin);
+    let join = k_times(k, h + 2.0 * margin);
     // the disc radius in grid steps (OPEN_REACH_LIMITS · OPEN_PITCH_PER_LIMIT = 16)
     let n = (OPEN_REACH_LIMITS * OPEN_PITCH_PER_LIMIT) as i32;
     let side = (2 * n + 1) as usize;
@@ -212,6 +237,16 @@ pub fn narrow_air_beside_is_open(node: &SdfNode, at: Vec3, limit: f32, build_axi
     }
     let seed = at + in_layer.normalize() * (limit / OPEN_PITCH_PER_LIMIT);
     narrow_air_is_open(node, seed, limit, build_axis)
+}
+
+/// `k · x` for the bound conditions, `x ≥ 0`: `0` stays `0` (the point test's seed needs only `f > 0`),
+/// and an infinite `k` makes every other condition unreachable
+fn k_times(k: f32, x: f32) -> f32 {
+    if x == 0.0 {
+        0.0
+    } else {
+        k * x
+    }
 }
 
 fn unit(v: Vec3) -> Option<Vec3> {
@@ -335,10 +370,10 @@ mod gap_open_tests {
         // a box around that centre reaching above z = 0 (half-diagonal 1.31): its top points are enclosed
         let (lo, hi) = (Vec3::new(-0.2, -0.2, -2.48), Vec3::new(0.2, 0.2, 0.08));
         assert_eq!(0.5 * (lo + hi), centre);
-        assert!(!box_is_open(&node, lo, hi, L, Vec3::Z).0);
+        assert!(!box_is_open(&node, lo, hi, L, Vec3::Z, lipschitz_bound(&node)).0);
         // a box wholly in the open half is certified
         let (lo, hi) = (Vec3::new(-0.1, -0.1, -2.2), Vec3::new(0.1, 0.1, -2.0));
-        assert!(box_is_open(&node, lo, hi, L, Vec3::Z).0);
+        assert!(box_is_open(&node, lo, hi, L, Vec3::Z, lipschitz_bound(&node)).0);
     }
 
     /// A block of material with the air boxes `(centre, half extents)` cut out.
@@ -382,7 +417,7 @@ mod gap_open_tests {
         ]);
         assert!(narrow_air_is_open(&neck, Vec3::ZERO, L, Vec3::Z));
         assert!(!narrow_air_is_open(&neck, top, L, Vec3::Z));
-        assert!(!box_is_open(&neck, lo, hi, L, Vec3::Z).0);
+        assert!(!box_is_open(&neck, lo, hi, L, Vec3::Z, lipschitz_bound(&neck)).0);
         // wide end: the slot (1.8 wide) ends in a sphere of radius 1.4 (f = 1.4 at its centre, ≥ L/2 but
         // below L/2 + hd); a layer 0.5 off its centre holds no air L wide
         let (lo2, hi2) = (lo + Vec3::new(0.0, 2.5, 0.0), hi + Vec3::new(0.0, 2.5, 0.0));
@@ -400,7 +435,196 @@ mod gap_open_tests {
             L,
             Vec3::Z
         ));
-        assert!(!box_is_open(&ball, lo2, hi2, L, Vec3::Z).0);
+        assert!(!box_is_open(&ball, lo2, hi2, L, Vec3::Z, lipschitz_bound(&ball)).0);
+    }
+
+    /// Whether the air around `seed` in its layer (perpendicular to z) reaches a disc of diameter `L`
+    /// of air within `2L`, by a flood fill on the sign of the field at pitch `pitch` (the sign is exact
+    /// for every node, the value need not be a distance): an independent reading for fields that are
+    /// not 1-Lipschitz
+    fn flood_reaches_wide_air(node: &SdfNode, seed: Vec3, pitch: f32) -> bool {
+        let n = (OPEN_REACH_LIMITS * L / pitch) as i32;
+        let side = (2 * n + 1) as usize;
+        let mut seen = vec![false; side * side];
+        let idx = |i: i32, j: i32| ((i + n) as usize) * side + (j + n) as usize;
+        let at = |i: i32, j: i32| seed + Vec3::new(i as f32 * pitch, j as f32 * pitch, 0.0);
+        let disc = |c: Vec3| {
+            (0..64).all(|k| {
+                let (sa, ca) = alice_det_math::sin_cos(k as f32 * std::f32::consts::TAU / 64.0);
+                (1..=10)
+                    .all(|r| eval(node, c + Vec3::new(ca, sa, 0.0) * (0.05 * L * r as f32)) > 0.0)
+            })
+        };
+        let mut stack = vec![(0, 0)];
+        seen[idx(0, 0)] = true;
+        while let Some((i, j)) = stack.pop() {
+            if disc(at(i, j)) {
+                return true;
+            }
+            for (di, dj) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let (a, b) = (i + di, j + dj);
+                if a * a + b * b <= n * n && !seen[idx(a, b)] && eval(node, at(a, b)) > 0.0 {
+                    seen[idx(a, b)] = true;
+                    stack.push((a, b));
+                }
+            }
+        }
+        false
+    }
+
+    /// A slot 1.5 × 2 closed on all four sides by walls `t` thick, 3 off the twist axis along z
+    fn shell(t: f32) -> SdfNode {
+        solid(&[
+            (
+                Vec3::new(-0.75 - t / 2.0, 0.0, 3.0),
+                Vec3::new(t / 2.0, 1.0 + t, 5.0),
+            ),
+            (
+                Vec3::new(0.75 + t / 2.0, 0.0, 3.0),
+                Vec3::new(t / 2.0, 1.0 + t, 5.0),
+            ),
+            (
+                Vec3::new(0.0, -1.0 - t / 2.0, 3.0),
+                Vec3::new(0.75 + t, t / 2.0, 5.0),
+            ),
+            (
+                Vec3::new(0.0, 1.0 + t / 2.0, 3.0),
+                Vec3::new(0.75 + t, t / 2.0, 5.0),
+            ),
+        ])
+    }
+
+    /// A twist makes the field overstate the distance (here `K ≈ 3.5`): with the bound taken as 1 a step
+    /// crosses the 0.06 wall and the closed pocket reads open; with `K` read at entry it stays enclosed.
+    /// The pocket is checked enclosed by a flood fill on the field's sign. The cost: `K` is one bound for
+    /// the whole tree, so a twisted open slot (open by the flood fill) can read enclosed too, the side
+    /// that keeps a failure
+    #[test]
+    fn a_twisted_thin_walled_pocket_stays_enclosed() {
+        let pocket = shell(0.06).twist(0.4);
+        let seed = Vec3::new(0.0, 0.0, 3.0);
+        let k = crate::interval::eval_lipschitz(&pocket);
+        assert!(k > 3.0 && k.is_finite(), "K = {k}");
+        assert!(eval(&pocket, seed) > 0.0);
+        assert!(
+            !flood_reaches_wide_air(&pocket, seed, 0.02),
+            "the pocket is enclosed"
+        );
+        // the reading this fixes: the bound 1 opens it
+        assert!(open_with_margin(&pocket, seed, L, Vec3::Z, 0.0, Some(1.0)).0);
+        assert!(!narrow_air_is_open(&pocket, seed, L, Vec3::Z));
+        // and every box in it stays uncertified
+        let half = Vec3::splat(0.05);
+        assert!(
+            !box_is_open(
+                &pocket,
+                seed - half,
+                seed + half,
+                L,
+                Vec3::Z,
+                lipschitz_bound(&pocket)
+            )
+            .0
+        );
+
+        // the layered proof reads the bound once for its box certificates: the pocket is not passed
+        let (_, layered, proof) = verdicts(&pocket, Vec3::new(5.0, 3.0, 9.0));
+        assert!(
+            !matches!(layered, GapVerdict::Pass(_)),
+            "{layered:?} {proof:?}"
+        );
+
+        // walls thick enough that no step crosses them (0.5 > h): the bound 1 still opens the pocket by its
+        // wide end, a sample whose overstated value reaches L/2; the layered proof must not pass it either
+        let thick = shell(0.5).twist(0.8);
+        assert!(!flood_reaches_wide_air(&thick, seed, 0.02));
+        assert!(open_with_margin(&thick, seed, L, Vec3::Z, 0.0, Some(1.0)).0);
+        assert!(!narrow_air_is_open(&thick, seed, L, Vec3::Z));
+        let (_, layered, proof) = verdicts(&thick, Vec3::new(6.0, 3.0, 10.0));
+        assert!(
+            !matches!(layered, GapVerdict::Pass(_)),
+            "{layered:?} {proof:?}"
+        );
+
+        let slot = open_slot(1.0).translate(0.0, 0.0, 3.0).twist(0.4);
+        assert!(flood_reaches_wide_air(&slot, seed, 0.02));
+        assert!(open_with_margin(&slot, seed, L, Vec3::Z, 0.0, Some(1.0)).0);
+    }
+
+    /// A tree without a finite bound (taper) uses only the interval conditions: the open slot is still
+    /// read open at a point, the closed pocket enclosed, and no box is certified
+    #[test]
+    fn without_a_finite_bound_only_the_interval_conditions_count() {
+        let slot = open_slot(1.0).taper(0.01);
+        assert!(crate::interval::eval_lipschitz(&slot).is_infinite());
+        assert_eq!(lipschitz_bound(&slot), None);
+        assert!(flood_reaches_wide_air(&slot, Vec3::ZERO, 0.02));
+        assert!(narrow_air_is_open(&slot, Vec3::ZERO, L, Vec3::Z));
+        let pocket = closed_pocket().taper(0.01);
+        assert!(!narrow_air_is_open(
+            &pocket,
+            Vec3::new(0.0, 0.0, 9.0),
+            L,
+            Vec3::Z
+        ));
+        let half = Vec3::splat(0.05);
+        assert!(!box_is_open(&slot, -half, half, L, Vec3::Z, None).0);
+        assert!(box_is_open(&open_slot(1.0), -half, half, L, Vec3::Z, Some(1.0)).0);
+    }
+
+    /// A displacement raises the field inside the pocket above its distance (`K = 4`): with the bound 1 a
+    /// sample's value reaches `L/2` and the end condition (i) opens the closed pocket (its walls are far
+    /// too thick for any step); with `K` read at entry it stays enclosed. The layered proof records the
+    /// bound it certified its boxes with
+    #[test]
+    fn a_displaced_pocket_is_not_opened_by_its_wide_end() {
+        let node = closed_pocket().displacement(0.6);
+        let seed = Vec3::new(0.0, 0.0, 8.478);
+        assert_eq!(lipschitz_bound(&node), Some(4.0));
+        assert!(!flood_reaches_wide_air(&node, seed, 0.02));
+        let wide = (-14..=14)
+            .flat_map(|i| (-58..=58).map(move |j| (i, j)))
+            .any(|(i, j)| {
+                eval(
+                    &node,
+                    seed + Vec3::new(i as f32 * 0.05, j as f32 * 0.05, 0.0),
+                ) >= 0.5 * L
+            });
+        assert!(wide, "a sample in the pocket reads at least L/2");
+        assert!(open_with_margin(&node, seed, L, Vec3::Z, 0.0, Some(1.0)).0);
+        assert!(!narrow_air_is_open(&node, seed, L, Vec3::Z));
+        let proof = prove_gaps_in_layers(
+            &node,
+            L,
+            Vec3::splat(-11.0),
+            Vec3::splat(11.0),
+            8,
+            GAP_PROOF_WORK / 64,
+            Vec3::Z,
+        )
+        .expect("proof");
+        assert_eq!(proof.lipschitz, Some(4.0));
+        let exact = prove_gaps_in_layers(
+            &closed_pocket(),
+            L,
+            Vec3::splat(-11.0),
+            Vec3::splat(11.0),
+            8,
+            GAP_PROOF_WORK / 64,
+            Vec3::Z,
+        )
+        .expect("proof");
+        assert_eq!(exact.lipschitz, Some(1.0));
+        let plain = prove_gaps(
+            &node,
+            L,
+            Vec3::splat(-11.0),
+            Vec3::splat(11.0),
+            8,
+            GAP_PROOF_WORK / 64,
+        )
+        .expect("proof");
+        assert_eq!(plain.lipschitz, None);
     }
 
     /// A step never crosses material, however thin: a pocket closed by a wall 0.1 thick (thinner than
@@ -476,10 +700,30 @@ mod gap_open_tests {
             Vec3::Z
         ));
         let half = Vec3::new(0.2, 0.2, 0.5);
-        assert!(!box_is_open(&scene, c - half, c + half, L, Vec3::Z).0);
+        assert!(
+            !box_is_open(
+                &scene,
+                c - half,
+                c + half,
+                L,
+                Vec3::Z,
+                lipschitz_bound(&scene)
+            )
+            .0
+        );
         // a box held within the chamber's height is certified
         let thin = Vec3::new(0.05, 0.05, 0.05);
-        assert!(box_is_open(&scene, c - thin, c + thin, L, Vec3::Z).0);
+        assert!(
+            box_is_open(
+                &scene,
+                c - thin,
+                c + thin,
+                L,
+                Vec3::Z,
+                lipschitz_bound(&scene)
+            )
+            .0
+        );
     }
 
     #[test]
@@ -490,7 +734,7 @@ mod gap_open_tests {
         let scene = carved(&[(Vec3::ZERO, Vec3::new(1.25, 1.25, 0.8))]);
         assert!(narrow_air_is_open(&scene, Vec3::ZERO, L, Vec3::Z));
         let half = Vec3::splat(0.3);
-        assert!(!box_is_open(&scene, -half, half, L, Vec3::Z).0);
+        assert!(!box_is_open(&scene, -half, half, L, Vec3::Z, lipschitz_bound(&scene)).0);
     }
 
     #[test]
@@ -506,7 +750,7 @@ mod gap_open_tests {
         .union(SdfNode::box3d_half_extents(0.2, 0.6, 0.275).translate(1.0, 0.0, -0.425));
         assert!(narrow_air_is_open(&scene, Vec3::ZERO, L, Vec3::Z));
         let half = Vec3::splat(0.2);
-        assert!(!box_is_open(&scene, -half, half, L, Vec3::Z).0);
+        assert!(!box_is_open(&scene, -half, half, L, Vec3::Z, lipschitz_bound(&scene)).0);
     }
 
     fn verdicts(node: &SdfNode, half: Vec3) -> (GapVerdict, GapVerdict, GapProof) {
