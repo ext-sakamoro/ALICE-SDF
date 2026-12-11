@@ -1102,7 +1102,13 @@ pub fn curve_loft_value_error(b: &LoftBounds) -> f32 {
         return 0.0;
     }
     let cert = CurveCert::from_flat(&b.cert[1..]);
-    4.0 * cert.delta(b.cert[0]) * (1.0 + 4.0 * f32::EPSILON)
+    // a curve cap (erosion depth w > 0) moves by up to 4δ, the body by up to 2δ
+    let k = if b.cap_curve.iter().any(|c| c[2] > 0.0) {
+        4.0
+    } else {
+        2.0
+    };
+    k * cert.delta(b.cert[0]) * (1.0 + 4.0 * f32::EPSILON)
 }
 
 /// The section curve on span `j` (`K_j ≤ t ≤ K_{j+1}`) by de Boor's algorithm with the span's
@@ -3044,6 +3050,7 @@ pub(crate) mod tests {
             worst_b = worst_b.max(db / f64::from(e_blend));
             n += 1;
         }
+        println!("n {n}, largest |v − g| / E: round {worst_r}, blend {worst_b}");
         assert!(
             n == 600 && worst_r > 0.05 && worst_b > 0.05,
             "n {n}, largest |v − g| / E: round {worst_r}, blend {worst_b}"
