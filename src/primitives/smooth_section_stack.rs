@@ -774,6 +774,112 @@ mod tests {
     }
 
     // determinism: the same input gives the same bits
+    /// oracle: the interpolation of the levels' true signed distances (`exact` / `exact_inside`: each
+    /// loop's curve in f64 and an f64 even-odd sign, independent of the crate's evaluator), with the
+    /// stack's own weights; the interpolated value from the certified levels lies between 0 and it (same
+    /// sign, never larger in magnitude). One level holds a loop inside a loop (a hole), where a sign taken
+    /// per loop from the tangent side used to disagree with the even-odd count
+    #[test]
+    fn the_interpolated_value_is_between_zero_and_the_true_one() {
+        use crate::primitives::loft::tests::{exact, exact_inside};
+        let m = 12;
+        let mut loops: Vec<Vec<Vec<Vec2>>> = (0..6)
+            .map(|i| {
+                vec![circle(
+                    0.9 + 0.05 * i as f32,
+                    Vec2::new(0.02 * i as f32, 0.0),
+                    m,
+                )]
+            })
+            .collect();
+        loops[2].push(circle(0.4, Vec2::new(0.1, 0.05), m));
+        let levels = vec![0.0, 0.5, 1.0, 1.5, 2.0, 2.5];
+        let st = SmoothSectionStack::new(levels.clone(), loops, 0.5, 0.1).unwrap();
+        let truth_level = |lv: &[Vec<Vec2>], q: Vec2| -> f64 {
+            let mut d = f64::INFINITY;
+            let mut inside = false;
+            for lp in lv {
+                d = d.min(exact(lp, q));
+                inside ^= exact_inside(lp, q);
+            }
+            if inside {
+                -d
+            } else {
+                d
+            }
+        };
+        let n = levels.len();
+        let truth_at = |y: f32, q: Vec2| -> f64 {
+            let mut i = 1;
+            while i < n - 3 && y > levels[i + 1] {
+                i += 1;
+            }
+            let t = ((y - levels[i]) / (levels[i + 1] - levels[i])).clamp(0.0, 1.0);
+            let (w, _) = hermite(&levels, i, t);
+            (0..4)
+                .map(|j| f64::from(w[j]) * truth_level(&st.loops[i - 1 + j], q))
+                .sum()
+        };
+        let mut s: u64 = 5;
+        // anywhere, then next to the surface: the outer zero found by bisecting the true value along a ray
+        // from r = 0.6 (inside the outer loop, outside the hole) to r = 1.4 (outside), then moved off it
+        let mut pts: Vec<(f32, Vec2)> = (0..1200)
+            .map(|_| {
+                (
+                    0.5 + lcg(&mut s) * 1.5,
+                    Vec2::new(lcg(&mut s) * 3.0 - 1.5, lcg(&mut s) * 3.0 - 1.5),
+                )
+            })
+            .collect();
+        for _ in 0..240 {
+            let y = 0.5 + lcg(&mut s) * 1.5;
+            let (sn, cs) = alice_det_math::sin_cos(lcg(&mut s) * std::f32::consts::TAU);
+            let dir = Vec2::new(cs, sn);
+            let (mut a, mut b) = (0.6f32, 1.4f32);
+            for _ in 0..18 {
+                let mid = 0.5 * (a + b);
+                if truth_at(y, dir * mid) < 0.0 {
+                    a = mid;
+                } else {
+                    b = mid;
+                }
+            }
+            pts.push((y, dir * (a + (lcg(&mut s) - 0.5) * 4e-5)));
+        }
+        let (mut compared, mut near) = (0usize, 0usize);
+        for (y, q) in pts {
+            let truth = truth_at(y, q);
+            let got = f64::from(st.raw(y, q).0);
+            // f32 rounding of the interpolation only (the certified values sit about e ≈ 1e-5 inside, so a
+            // value that is merely the scan-and-Newton distance, larger by its own error, fails)
+            let slack = 2e-8 * (1.0 + truth.abs());
+            if truth < -slack {
+                assert!(
+                    got <= 0.0,
+                    "inside at ({q:?}, {y}): got {got}, true {truth}"
+                );
+            }
+            if truth > slack {
+                assert!(
+                    got >= 0.0,
+                    "outside at ({q:?}, {y}): got {got}, true {truth}"
+                );
+            }
+            assert!(
+                got.abs() <= truth.abs() + slack,
+                "({q:?}, {y}): |got| {got} over |true| {truth}"
+            );
+            if truth.abs() < 1e-4 {
+                near += 1;
+            }
+            compared += 1;
+        }
+        assert!(
+            compared == 1440 && near >= 120,
+            "compared {compared}, near the surface {near}"
+        );
+    }
+
     #[test]
     fn evaluation_is_deterministic() {
         let lv: Vec<Vec<Vec<Vec2>>> = (0..6)

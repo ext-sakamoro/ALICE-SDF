@@ -2622,7 +2622,7 @@ fn piece_planes(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A closed uniform cubic B-spline with control points `ctrl`: (span count, point, knot)
@@ -2655,7 +2655,7 @@ mod tests {
     /// independent of the crate's evaluator: the curve from the uniform basis in f64, sampled at 512
     /// points per span, then every sample that is a local minimum refined by golden-section search
     /// between its neighbours (the distance is unimodal there once the samples are this dense)
-    fn exact(ctrl: &[Vec2], q: Vec2) -> f64 {
+    pub(crate) fn exact(ctrl: &[Vec2], q: Vec2) -> f64 {
         let m = ctrl.len();
         let at = |t: f64| -> (f64, f64) {
             let j = t.floor();
@@ -2764,7 +2764,7 @@ mod tests {
     }
 
     /// Inside the closed uniform B-spline `ctrl` by the even-odd rule on 512 f64 points per span
-    fn exact_inside(ctrl: &[Vec2], q: Vec2) -> bool {
+    pub(crate) fn exact_inside(ctrl: &[Vec2], q: Vec2) -> bool {
         let m = ctrl.len();
         let n = 512 * m;
         let at = |t: f64| -> (f64, f64) {
