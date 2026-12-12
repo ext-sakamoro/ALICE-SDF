@@ -869,3 +869,56 @@ fn s_cell_boxes_are_the_s_cells_kink_sheet_flags() {
     assert_eq!(boxes.len(), st.s_cells, "{st:?}");
     assert!(boxes.iter().all(|(_, h)| (*h - f64::from(H)).abs() < 1e-12));
 }
+
+/// What a plane record stands for in the sidecar (the census's replaced bytes): `flagged_cells(CELL_S)` counts the same
+/// cells as `s_cell_boxes`, which marks them without building the record (oracle: an independent count), its references
+/// over every flag add up to the builder's reference total, and a cover with no s cell (eps 1e9) has none.
+#[test]
+fn flagged_cells_count_the_s_cells_and_their_references() {
+    use alice_sdf::sheet_field::kink::{CELL_ATTR, CELL_DB, CELL_S};
+    let (v, f, rim) = fold(20f64.to_radians());
+    let geom = SheetGeom {
+        verts: &v,
+        faces: &f,
+        rim: &rim,
+        slab: 2.0 * f64::from(H),
+        uv: None,
+        nrm: None,
+    };
+    let ks = KinkSheet::from_geom(&geom);
+    let tris: Vec<u32> = (0..f.len() as u32).collect();
+    let segs: Vec<u32> = (0..rim.len() as u32).collect();
+    let lv = level_from_fn(
+        Vec3::new(-1.013, -1.021, -1.007),
+        H,
+        [3, 2, 2],
+        |_c, _e| true,
+        |p| {
+            let (s, db, _) = ks.eval_all(p.as_dvec3(), &tris, &segs).expect("faces");
+            vec![s as f32, db as f32]
+        },
+    )
+    .unwrap();
+    let sh = sheet(vec![lv]).unwrap();
+    let (rec, st) = kink_sheet(&geom, &sh, 0.01);
+    let rec = rec.expect("a record");
+    let (n_s, r_s) = rec.flagged_cells(CELL_S);
+    let boxes = s_cell_boxes(&geom, &sh, 0.01).len();
+    assert!(boxes > 0, "the sharp fold has s cells");
+    assert_eq!(n_s, boxes, "s cells: flagged {n_s} vs marked {boxes}");
+    assert!(
+        r_s > 0 && r_s <= st.refs,
+        "s references {r_s} of {}",
+        st.refs
+    );
+    let (_, r_all) = rec.flagged_cells(CELL_S | CELL_DB | CELL_ATTR);
+    assert_eq!(
+        r_all, st.refs,
+        "every cell's references add up to the total"
+    );
+    assert_eq!(rec.flagged_cells(0), (0, 0));
+    let (none, _) = kink_sheet(&geom, &sh, 1e9);
+    if let Some(r) = none {
+        assert_eq!(r.flagged_cells(CELL_S).0, 0, "no s cell at eps 1e9");
+    }
+}

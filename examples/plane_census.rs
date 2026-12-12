@@ -2,12 +2,14 @@
 //! cell (`kink_build::s_cell_boxes`, the cells where the trilinear `s` cannot follow the surface within `eps`) gets
 //! `plane_cell::build_cell` from the sheet's faces near it. Reports, over all sheets: s cells, leaf records, planes,
 //! records per plane count (1 / 2 / 3), the deepest split per cell (0..=D_MAX), build errors with their first reasons, and
-//! the bytes of the records (5 per plane + 1 combine byte per record + 1 child mask per split node). The geometry file is
+//! the ASKC bytes the records stand for (the s cells' entries and references), and the bytes of the records (5 per surface or rim plane + 1 combine byte per record + 1 rim combine byte per surface plane
+//! with rim planes + 1 child mask per split node). The geometry file is
 //! the one askc_build reads (ASGM v1 / v2).
 
 use std::io::{BufReader, Read};
 
-use alice_sdf::sheet_field::kink_build::{s_cell_boxes, SheetGeom};
+use alice_sdf::sheet_field::kink::CELL_S;
+use alice_sdf::sheet_field::kink_build::{kink_sheet, s_cell_boxes, SheetGeom};
 use alice_sdf::sheet_field::plane_cell::{build_cell_to, Built, Face, RimSeg, D_MAX};
 use alice_sdf::sheet_field::stream::AshfIndex;
 use glam::DVec3;
@@ -67,7 +69,12 @@ impl Tally {
                 self.records += 1;
                 self.planes += r.planes.len() as u64;
                 self.by_planes[r.planes.len()] += 1;
-                self.bytes += 1 + 5 * r.planes.len() as u64;
+                // design §2 Bytes: 5 per plane (surface and rim), 1 combine byte for the surface planes, 1 per surface
+                // plane that carries rim planes (its rim combine); a rim corner (2 surface + 2 rim planes) is 22
+                let rim_combines = (0..r.planes.len())
+                    .filter(|&i| r.rim_combine_of(i).is_some())
+                    .count() as u64;
+                self.bytes += 1 + 5 * (r.planes.len() + r.rims.len()) as u64 + rim_combines;
             }
             Built::Split(c) => {
                 self.bytes += 1;
@@ -122,6 +129,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ns = u32_at(&g, &mut o) as usize;
     let sheets = ix.read_sheets(&mut fh, 0..ns)?;
     let mut tot = Tally::default();
+    // the ASKC bytes the records stand for: the s cells' entries (12 bytes) and their references (4 bytes each)
+    let (mut askc_cells, mut askc_refs) = (0usize, 0usize);
     for sh in &sheets {
         let slab = f64_at(&g, &mut o);
         let nv = u32_at(&g, &mut o) as usize;
@@ -154,6 +163,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let boxes = s_cell_boxes(&geom, sh, eps);
         if boxes.is_empty() {
             continue;
+        }
+        if let (Some(rec), _) = kink_sheet(&geom, sh, eps) {
+            let (n, r) = rec.flagged_cells(CELL_S);
+            askc_cells += n;
+            askc_refs += r;
         }
         let fl: Vec<Face> = faces
             .iter()
@@ -226,6 +240,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!(
         "[plane_census] {ns} sheets: s cells {}, records {}, planes {}, records by planes 1/2/3 {}/{}/{}, build errors {}, record bytes {}",
         tot.cells, tot.records, tot.planes, tot.by_planes[1], tot.by_planes[2], tot.by_planes[3], tot.errors, tot.bytes
+    );
+    println!(
+        "[plane_census] replaced ASKC: s cells {askc_cells}, references {askc_refs}, bytes {} (12 per cell + 4 per reference)",
+        12 * askc_cells + 4 * askc_refs
     );
     println!(
         "[plane_census] D_MAX {d_max}: deepest split per cell 0..{d_max}: {:?}",
