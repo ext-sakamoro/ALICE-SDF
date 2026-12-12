@@ -1,5 +1,5 @@
 //! Sheet field on the GPU: the square sheet of `sheet_field_patch`, evaluated and ray-marched by the WGSL
-//! evaluator (`sheet_field::gpu::GpuSheetField`, admitted by the speed table or measured at upload), compared with the CPU reference ray by ray, by the march with a
+//! evaluator (`sheet_field::gpu::GpuSheetField`), compared with the CPU reference ray by ray, by the march with a
 //! given step budget and by the decided march; then the dispatch controls (dispatch size target, wait bound,
 //! ray order, per-ray work budget) and the march statistics.
 //!
@@ -7,7 +7,7 @@
 
 use alice_sdf::sheet_field::build::{level_from_fn, sheet};
 use alice_sdf::sheet_field::gpu::{
-    adapter_speeds, storage_binding_limit, GpuSheetField, DISPATCH_WAIT, SPREAD_BLOCK,
+    storage_binding_limit, GpuSheetField, DISPATCH_WAIT, SPREAD_BLOCK,
 };
 use alice_sdf::sheet_field::{MarchResult, SheetField, ValidRule};
 use glam::Vec3;
@@ -27,12 +27,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         |p| vec![p.z, square_db(p.x, p.y), 0.5 + 0.01 * p.x, 0.5 + 0.01 * p.y],
     )?;
     let field = SheetField::new(vec![sheet(vec![level])?], ValidRule::from_name("cell-v1")?);
-    // the speed table (an adapter it does not name is measured here and admitted)
-    let gpu = GpuSheetField::new_with_rows(&field, &adapter_speeds()?)?;
-    let (ns_per_tick, source) = gpu.admitted_speed();
+    let gpu = GpuSheetField::new(&field)?;
     println!(
-        "device: storage binding up to {} bytes; march compiled for {} live sheets; admitted at {ns_per_tick:.3e} ns \
-         per tick ({source:?})",
+        "device: storage binding up to {} bytes; march compiled for {} live sheets",
         storage_binding_limit()?,
         gpu.max_live()
     );
