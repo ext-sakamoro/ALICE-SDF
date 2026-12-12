@@ -3570,6 +3570,81 @@ mod tests {
     /// gets its own program: its hits are the other field's plus 1, and each text was compiled once. The tooth: a cache
     /// keyed by less than the whole text (max_live and the margin, or a prefix) would hand the second field the first's
     /// program, and the hits would be equal.
+    /// wip branch only: one WARP diagnostic case per run, chosen by ALICE_SDF_DIAG_CASE (values | eval | one_ray |
+    /// probe); every case builds through `build_on` (no admission, so it runs where the speed table has no row) and
+    /// prints `gpu-test: ran` and STEP markers. Not for main.
+    #[test]
+    fn diag_warp_first_march() {
+        let Ok(case) = std::env::var("ALICE_SDF_DIAG_CASE") else {
+            return;
+        };
+        let step = |s: &str| {
+            use std::io::Write;
+            eprintln!("STEP {s}");
+            let _ = std::io::stderr().flush();
+        };
+        step(&format!("start case={case}"));
+        let (f, os) = if case == "probe" {
+            (
+                super::speed_probe_field(4.0).unwrap(),
+                vec![Vec3::new(-5.0, 0.003, 0.02)],
+            )
+        } else {
+            stack_and_rays(2_000)
+        };
+        let g = GpuSheetField::build_on(&f, &|src: String| src, false);
+        step(&format!("built ok={}", g.is_ok()));
+        let Some(g) = mark(g) else { return };
+        let limits = g.context().device().limits();
+        let most = super::dispatch_cap(
+            limits.max_compute_workgroups_per_dimension,
+            u64::from(limits.max_storage_buffer_binding_size).min(limits.max_buffer_size),
+        );
+        if let Ok(c) = g.control.lock() {
+            step(&format!(
+                "values ns_per_tick={} next={} target={:?} wait={:?} work_budget={} max_slices={} slice_steps={} \
+                 spread_block={} most={most} max_live={} wg_per_dim={} binding={} buffer={} adapter={:?}",
+                c.ns_per_tick,
+                c.next,
+                c.target,
+                c.wait,
+                c.work_budget,
+                c.max_slices,
+                c.slice_steps,
+                c.spread_block,
+                g.max_live(),
+                limits.max_compute_workgroups_per_dimension,
+                limits.max_storage_buffer_binding_size,
+                limits.max_buffer_size,
+                g.context().adapter_info().name,
+            ));
+        }
+        match case.as_str() {
+            "eval" => {
+                let pts: Vec<Vec3> = os.iter().take(64).map(|o| *o - Vec3::Z).collect();
+                step("eval");
+                let r = g.eval_batch(&pts);
+                step(&format!("evaluated ok={}", r.is_ok()));
+            }
+            "one_ray" => {
+                step("march one ray");
+                let r = g.march_batch_decided(&os[..1], -Vec3::Z, 10.0);
+                step(&format!("marched one ray ok={}", r.is_ok()));
+            }
+            "probe" => {
+                step("march probe ray");
+                let r = g.march_batch_decided(&os, Vec3::X, 10.0);
+                step(&format!("marched probe ray ok={}", r.is_ok()));
+            }
+            _ => {
+                step("march");
+                let r = g.march_batch_decided(&os, -Vec3::Z, 10.0);
+                step(&format!("marched ok={}", r.is_ok()));
+            }
+        }
+        step("end");
+    }
+
     #[test]
     fn a_different_program_text_gets_its_own_program() {
         let (f, os) = stack_and_rays(2_000);

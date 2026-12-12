@@ -1,11 +1,12 @@
-# Evidence (not for main): on the hosted runner's WARP D3D12, every field isolated (ALICE_SDF_DIAG_FORCE_ISOLATED),
-# a_different_program_text_gets_its_own_program with one program edit varied at a time (asis | none | tags | body),
-# and a_program_the_device_refuses_is_a_typed_error_and_is_not_cached, each with STEP markers on stderr.
-# Each case prints `CASE <name> exit=<code>` and its STEP lines.
+# Evidence (not for main): on the hosted runner's WARP D3D12, which step of a first march crashes.
+# One case per process (ALICE_SDF_DIAG_CASE): values (the 2000-ray march with every derived size printed first),
+# eval (eval pipeline only), one_ray (one ray of the same scene), probe (one ray on the speed-probe field).
+# Each case prints `CASE <name> exit=<code>` and its STEP lines; a case whose log lacks `gpu-test: ran` did not run
+# on the device, and the gate step fails when any case did not run.
 name: Shared device mutants
 on:
   push:
-    branches: [wip/20261212-windows-program-edits]
+    branches: [wip/20261212-windows-first-march]
 jobs:
   warp:
     runs-on: windows-latest
@@ -26,26 +27,25 @@ jobs:
         run: |
           set +e
           F="glsl,hlsl,gpu,texture-fit"
-          t=sheet_field::gpu::tests::a_different_program_text_gets_its_own_program
-          for e in asis none tags body; do
-            env ALICE_SDF_DIAG_FORCE_ISOLATED=1 ALICE_SDF_DIAG_EDIT=$e cargo test --lib --features "$F" "$t" -- --exact --nocapture > "e_$e.log" 2>&1; rc=$?
-            echo "CASE edit-$e exit=$rc"
-            grep -aoE "STEP [^\r]*|test result: [a-zA-Z]+\. [0-9]+ passed|STATUS_[A-Z_]+|panicked at [^ ]+" "e_$e.log"
+          t=sheet_field::gpu::tests::diag_warp_first_march
+          for c in values eval one_ray probe; do
+            env ALICE_SDF_DIAG_CASE=$c cargo test --lib --features "$F" "$t" -- --exact --nocapture > "d_$c.log" 2>&1; rc=$?
+            echo "CASE $c exit=$rc"
+            grep -aoE "STEP [^\r]*|gpu-test: [a-z]+ [a-z_]+|test result: [a-zA-Z]+\. [0-9]+ passed|STATUS_[A-Z_]+|panicked at [^ ]+" "d_$c.log"
           done
-          r=sheet_field::gpu::tests::a_program_the_device_refuses_is_a_typed_error_and_is_not_cached
-          for c in shared isolated; do
-            if [ "$c" = shared ]; then
-              cargo test --lib --features "$F" "$r" -- --exact --nocapture > "r_$c.log" 2>&1; rc=$?
-            else
-              env ALICE_SDF_DIAG_FORCE_ISOLATED=1 cargo test --lib --features "$F" "$r" -- --exact --nocapture > "r_$c.log" 2>&1; rc=$?
-            fi
-            echo "CASE refused-$c exit=$rc"
-            grep -aoE "STEP [^\r]*|test result: [a-zA-Z]+\. [0-9]+ passed|STATUS_[A-Z_]+|panicked at [^ ]+" "r_$c.log"
+      - name: Gate (every case ran on the device)
+        run: |
+          want=4
+          ran=0
+          for c in values eval one_ray probe; do
+            if grep -aq "gpu-test: ran diag_warp_first_march" "d_$c.log"; then ran=$((ran+1)); else echo "case $c: no 'gpu-test: ran' line"; fi
           done
+          echo "ran $ran of $want"
+          [ "$ran" -eq "$want" ]
       - name: Logs
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: edit-logs
+          name: first-march-logs
           path: "*.log"
           retention-days: 30
