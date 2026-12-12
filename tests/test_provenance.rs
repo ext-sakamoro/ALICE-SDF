@@ -3450,7 +3450,7 @@ fn alembic_without_identifier_is_missing_and_a_malformed_archive_unreadable() {
 // ---------------------------------------------------------------------------------------------
 
 /// The CRC-32 of a PNG chunk (its type and data), for building malformed images in the tests
-#[cfg(feature = "image")]
+#[cfg(all(feature = "image", feature = "terrain"))]
 fn png_chunk_crc(kind: &[u8], data: &[u8]) -> u32 {
     let mut crc = !0u32;
     for &b in kind.iter().chain(data) {
@@ -3467,7 +3467,7 @@ fn png_chunk_crc(kind: &[u8], data: &[u8]) -> u32 {
 }
 
 /// `png` with a chunk of `kind` and `data` inserted after IHDR (the signature and IHDR are 33 bytes)
-#[cfg(feature = "image")]
+#[cfg(all(feature = "image", feature = "terrain"))]
 fn with_png_chunk(png: &[u8], kind: [u8; 4], data: &[u8]) -> Vec<u8> {
     let mut chunk = u32::try_from(data.len()).unwrap().to_be_bytes().to_vec();
     chunk.extend_from_slice(&kind);
@@ -3477,7 +3477,7 @@ fn with_png_chunk(png: &[u8], kind: [u8; 4], data: &[u8]) -> Vec<u8> {
 }
 
 /// `jpeg` with a comment segment (`COM`) of `payload` inserted after the start of image
-#[cfg(feature = "image")]
+#[cfg(all(feature = "image", feature = "terrain"))]
 fn with_jpeg_comment(jpeg: &[u8], payload: &[u8]) -> Vec<u8> {
     let mut seg = vec![0xFF, 0xFE];
     seg.extend_from_slice(&u16::try_from(payload.len() + 2).unwrap().to_be_bytes());
