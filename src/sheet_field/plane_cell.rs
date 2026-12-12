@@ -400,16 +400,75 @@ impl Built {
 }
 
 /// Clip a convex polygon to the half-space `n . x <= c`.
+/// `a * b` as `p + e` exactly (`p` the rounded product).
+fn two_product(a: f64, b: f64) -> (f64, f64) {
+    let p = a * b;
+    (p, a.mul_add(b, -p))
+}
+
+/// `a + b` as `s + e` exactly (`s` the rounded sum).
+fn two_sum(a: f64, b: f64) -> (f64, f64) {
+    let s = a + b;
+    let bb = s - a;
+    (s, (a - (s - bb)) + (b - bb))
+}
+
+/// The sign of the exact sum of `terms` (finite, no overflow): the terms are grown into a nonoverlapping expansion
+/// (Shewchuk 1997, Grow-Expansion with zero elimination), whose sign is the sign of its largest component.
+fn exact_sum_sign(terms: &[f64]) -> std::cmp::Ordering {
+    let mut e: Vec<f64> = Vec::with_capacity(terms.len() * 2);
+    for &b in terms {
+        let mut q = b;
+        let mut h = Vec::with_capacity(e.len() + 1);
+        for &x in &e {
+            let (s, err) = two_sum(q, x);
+            if err != 0.0 {
+                h.push(err);
+            }
+            q = s;
+        }
+        if q != 0.0 {
+            h.push(q);
+        }
+        e = h;
+    }
+    e.last()
+        .map_or(std::cmp::Ordering::Equal, |v| v.total_cmp(&0.0))
+}
+
+/// The side of `x` against `p`: the sign of the exact `n . x - d` over the f64 values (design §2: the side tests of the
+/// clipping are exact, so no tolerance term enters the bound from them).
+#[must_use]
+pub fn side_exact(p: &Plane, x: DVec3) -> std::cmp::Ordering {
+    let (a, ae) = two_product(p.n.x, x.x);
+    let (b, be) = two_product(p.n.y, x.y);
+    let (c, ce) = two_product(p.n.z, x.z);
+    exact_sum_sign(&[ae, be, ce, a, b, c, -p.d])
+}
+
+/// A convex polygon clipped to `n . x <= c`, each vertex classified by the exact side test.
 fn clip_half(poly: &[DVec3], n: DVec3, c: f64) -> Vec<DVec3> {
+    let pl = Plane { n, d: c };
     let mut out = Vec::with_capacity(poly.len() + 2);
     for i in 0..poly.len() {
         let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
-        let (da, db) = (n.dot(a) - c, n.dot(b) - c);
-        if da <= 0.0 {
+        let (sa, sb) = (side_exact(&pl, a), side_exact(&pl, b));
+        if sa != std::cmp::Ordering::Greater {
             out.push(a);
         }
-        if (da < 0.0) != (db < 0.0) && da != db {
-            out.push(a + (b - a) * (da / (da - db)));
+        let crosses = matches!(
+            (sa, sb),
+            (std::cmp::Ordering::Less, std::cmp::Ordering::Greater)
+                | (std::cmp::Ordering::Greater, std::cmp::Ordering::Less)
+        );
+        if crosses {
+            let (da, db) = (n.dot(a) - c, n.dot(b) - c);
+            let t = if da == db {
+                0.5
+            } else {
+                (da / (da - db)).clamp(0.0, 1.0)
+            };
+            out.push(a + (b - a) * t);
         }
     }
     out
@@ -440,13 +499,6 @@ fn area(poly: &[DVec3]) -> f64 {
         s += (poly[i] - poly[0]).cross(poly[i + 1] - poly[0]);
     }
     0.5 * s.length()
-}
-
-/// Perimeter of a polygon.
-fn perimeter(poly: &[DVec3]) -> f64 {
-    (0..poly.len())
-        .map(|i| (poly[(i + 1) % poly.len()] - poly[i]).length())
-        .sum()
 }
 
 /// The smallest-eigenvalue eigenvector of a symmetric 3x3 matrix (Jacobi rotations, fixed sweep count).
@@ -634,25 +686,6 @@ fn clip_term(poly: &[DVec3], term: &[Half]) -> Vec<DVec3> {
     })
 }
 
-/// The area of the union of the terms (each an intersection of half-spaces) inside `poly`, by inclusion-exclusion.
-fn union_area(poly: &[DVec3], terms: &[Vec<Half>]) -> f64 {
-    let n = terms.len();
-    let mut total = 0.0;
-    for mask in 1u32..(1u32 << n) {
-        let all: Vec<Half> = (0..n)
-            .filter(|k| mask >> k & 1 == 1)
-            .flat_map(|k| terms[k].iter().copied())
-            .collect();
-        let a = area(&clip_term(poly, &all));
-        if mask.count_ones() % 2 == 1 {
-            total += a;
-        } else {
-            total -= a;
-        }
-    }
-    total
-}
-
 /// Where, on plane `i`'s zero set, the combine's zero comes from plane `i` (a union of half-space intersections).
 fn selected_terms(planes: &[Plane], cb: Combine, i: usize) -> Vec<Vec<Half>> {
     let le = |j: usize| (planes[j], true);
@@ -701,60 +734,172 @@ fn nonpositive_terms(planes: &[Plane], cb: Combine) -> Vec<Vec<Half>> {
     }
 }
 
-/// Certificate of a record (design §2, on the quantised planes):
-/// - coverage: every facet vertex of group `i` has `|s| <= 2 GROUP_TOL`;
-/// - accepted zero set: per surface plane `i`, the part of its zero set inside the box where the combine selects it
-///   and its own `d_b <= 0` has the area of group `i`'s facets, within a band of `2 GROUP_TOL` around the polygon's
-///   boundary. This holds also where the rim crosses the cell: the rim planes cut the extension past the rim, so a rim
-///   plane away from the facets' edge fails here.
+/// Whether `v` satisfies every half-space of `term` with margin `m` (`p <= m` for `le`, `p >= -m` otherwise).
+fn term_holds(term: &[Half], v: DVec3, m: f64) -> bool {
+    term.iter().all(|(pl, le)| {
+        if *le {
+            pl.eval(v) <= m
+        } else {
+            pl.eval(v) >= -m
+        }
+    })
+}
+
+/// The rim half-space terms of surface plane `i` (where its `d_b <= 0`); one empty term when no rim reaches it, none
+/// when the rim lies past the whole cell.
+fn inside_terms(rec: &PlaneRecord, i: usize) -> Vec<Vec<Half>> {
+    match rec.rim_combine[i] {
+        RimSide::Inside => vec![vec![]],
+        RimSide::Outside => Vec::new(),
+        RimSide::Planes(cb) => {
+            let own: Vec<Plane> = rec
+                .rims
+                .iter()
+                .filter(|r| usize::from(r.surface) == i)
+                .map(|r| r.plane)
+                .collect();
+            nonpositive_terms(&own, cb)
+        }
+    }
+}
+
+/// The edge half-spaces of a convex polygon `poly` lying in the plane of normal `n`: per edge the plane through it that
+/// contains `n`, normal pointing out of the polygon. A point is in the polygon (in that plane) when it is on the
+/// non-positive side of every one.
+fn edge_planes(poly: &[DVec3], n: DVec3) -> Vec<Plane> {
+    let cen = poly.iter().copied().sum::<DVec3>() / poly.len() as f64;
+    (0..poly.len())
+        .filter_map(|k| {
+            let (a, b) = (poly[k], poly[(k + 1) % poly.len()]);
+            let m = (b - a).cross(n).normalize_or_zero();
+            if m == DVec3::ZERO {
+                return None;
+            }
+            let m = if m.dot(cen - a) > 0.0 { -m } else { m };
+            Some(Plane { n: m, d: m.dot(a) })
+        })
+        .collect()
+}
+
+/// `q` minus the convex polygon of edge half-spaces `edges`: convex pieces (each outside one edge and inside the ones
+/// before it).
+fn minus_convex(q: &[DVec3], edges: &[Plane]) -> Vec<Vec<DVec3>> {
+    let mut rest = q.to_vec();
+    let mut out = Vec::new();
+    for e in edges {
+        if rest.len() < 3 {
+            break;
+        }
+        let piece = clip_half(&rest, -e.n, -e.d);
+        if piece.len() >= 3 {
+            out.push(piece);
+        }
+        rest = clip_half(&rest, e.n, e.d);
+    }
+    out
+}
+
+/// The in-plane distance from `x` to the convex polygon `poly` (0 inside), both in the plane of normal `n`.
+fn dist_to_convex(x: DVec3, poly: &[DVec3], n: DVec3) -> f64 {
+    if edge_planes(poly, n).iter().all(|e| e.eval(x) <= 0.0) {
+        return 0.0;
+    }
+    (0..poly.len())
+        .map(|k| {
+            let (a, b) = (poly[k], poly[(k + 1) % poly.len()]);
+            let ab = b - a;
+            let t = ((x - a).dot(ab) / ab.length_squared().max(1e-300)).clamp(0.0, 1.0);
+            (x - (a + ab * t)).length()
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// Certificate of a record (design §2 as written, on the quantised planes; margin `m = EPS_SEAM / 4`):
+/// - grouping: every facet vertex of group `i` is within `m` plus the position bound of plane `i`;
+/// - coverage: per facet polygon of group `i`, one term of the combine's selection of plane `i` holds at all its
+///   vertices with margin `m` (linear inequalities on a convex polygon: then they hold on the whole polygon), and the
+///   sheet outline lies where its paired rim planes accept it: `d_b <= m` at every vertex;
+/// - no extra zero set: every accepted piece of plane `i`'s zero set in the box (selection and `d_b <= 0`), less the
+///   group's facets (projected onto the plane), lies within `m` of one facet (all its vertices within `m` of that
+///   convex facet, so the whole convex piece is). A piece near more than one facet is refused (the cell then splits).
+///
+/// Side tests are exact ([`side_exact`]); the clipped vertices themselves are rounded, by orders of magnitude less than
+/// `m`.
 fn certify(
     rec: &PlaneRecord,
     facets: &[Vec<Vec<DVec3>>],
     lo: DVec3,
     hi: DVec3,
 ) -> Result<(), String> {
+    let m = EPS_SEAM / 4.0;
+    let pb = position_bound((hi - lo).max_element());
     for (i, polys) in facets.iter().enumerate() {
-        for v in polys.iter().flatten() {
-            let s = rec.s(*v);
-            if s.abs() > 2.0 * GROUP_TOL {
-                return Err(format!("coverage: group {i} vertex at |s| {:.3e}", s.abs()));
+        let sel = selected_terms(&rec.planes, rec.combine, i);
+        let inside = inside_terms(rec, i);
+        for poly in polys {
+            for v in poly {
+                let pi = rec.planes[i].eval(*v);
+                if pi.abs() > m + pb {
+                    return Err(format!("grouping: group {i} vertex {pi:.3e} off its plane"));
+                }
+            }
+            if !sel
+                .iter()
+                .any(|t| poly.iter().all(|v| term_holds(t, *v, m)))
+            {
+                return Err(format!(
+                    "coverage: a facet of group {i} is not where the combine selects it"
+                ));
+            }
+            if !inside
+                .iter()
+                .any(|t| poly.iter().all(|v| term_holds(t, *v, m)))
+            {
+                return Err(format!(
+                    "outline: a facet of group {i} is past its rim planes"
+                ));
             }
         }
     }
     for (i, polys) in facets.iter().enumerate() {
+        let n = rec.planes[i].n;
         let z = plane_in_box(&rec.planes[i], lo, hi);
         if z.len() < 3 {
             continue;
         }
-        let sel = selected_terms(&rec.planes, rec.combine, i);
-        let inside: Vec<Vec<Half>> = match rec.rim_combine[i] {
-            RimSide::Inside => vec![vec![]],
-            RimSide::Outside => Vec::new(),
-            RimSide::Planes(cb) => {
-                let own: Vec<Plane> = rec
-                    .rims
-                    .iter()
-                    .filter(|r| usize::from(r.surface) == i)
-                    .map(|r| r.plane)
-                    .collect();
-                nonpositive_terms(&own, cb)
-            }
-        };
-        let terms: Vec<Vec<Half>> = sel
+        let proj: Vec<Vec<DVec3>> = polys
             .iter()
-            .flat_map(|a| {
-                inside
-                    .iter()
-                    .map(move |b| a.iter().chain(b).copied().collect())
-            })
+            .filter(|p| p.len() >= 3)
+            .map(|p| p.iter().map(|v| *v - n * rec.planes[i].eval(*v)).collect())
             .collect();
-        let acc = union_area(&z, &terms);
-        let fac: f64 = polys.iter().map(|p| area(p)).sum();
-        let band = 2.0 * GROUP_TOL * perimeter(&z);
-        if (acc - fac).abs() > band {
-            return Err(format!(
-                "accepted zero set: plane {i} accepts {acc:.4e} vs facets {fac:.4e} (band {band:.2e})"
-            ));
+        let edges: Vec<Vec<Plane>> = proj.iter().map(|p| edge_planes(p, n)).collect();
+        for a in &selected_terms(&rec.planes, rec.combine, i) {
+            for b in &inside_terms(rec, i) {
+                let term: Vec<Half> = a.iter().chain(b).copied().collect();
+                let mut pieces = vec![clip_term(&z, &term)];
+                pieces.retain(|q| q.len() >= 3);
+                for e in &edges {
+                    pieces = pieces.iter().flat_map(|q| minus_convex(q, e)).collect();
+                }
+                for q in &pieces {
+                    let near = proj
+                        .iter()
+                        .any(|f| q.iter().all(|v| dist_to_convex(*v, f, n) <= m));
+                    if !near {
+                        let far = q
+                            .iter()
+                            .map(|v| {
+                                proj.iter()
+                                    .map(|f| dist_to_convex(*v, f, n))
+                                    .fold(f64::INFINITY, f64::min)
+                            })
+                            .fold(0.0, f64::max);
+                        return Err(format!(
+                            "extra zero set: plane {i} accepts a piece up to {far:.3e} from its facets"
+                        ));
+                    }
+                }
+            }
         }
     }
     Ok(())
