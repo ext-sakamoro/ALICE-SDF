@@ -776,9 +776,15 @@ fn a_deep_operand_keeps_the_bits() {
     on_big_stack(deep_cpu);
 }
 
-/// Run `f` on a thread with a 256 MiB stack (deep trees, debug builds)
+/// Run `f` on a thread with a 256 MiB stack (deep trees, debug builds). The thread takes the
+/// test's thread name, which the gpu-test marker reads as the test's name
 fn on_big_stack(f: fn()) {
+    let name = std::thread::current()
+        .name()
+        .expect("called from a libtest test thread")
+        .to_string();
     std::thread::Builder::new()
+        .name(name)
         .stack_size(256 << 20)
         .spawn(f)
         .expect("spawn")

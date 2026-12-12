@@ -856,6 +856,7 @@ const OTHER: &[(&str, &str, &str)] = &[
     ("src/compiled/transpiler_common.rs", "next_var", NOT_SHADER),
     ("src/compiled/transpiler_common.rs", "at", NOT_SHADER),
     ("src/compiled/transpiler_common.rs", "at_fn", NOT_SHADER),
+    ("src/gpu_test_marker.rs", "test_name", NOT_SHADER),
     (
         "src/compiled/transpiler_common.rs",
         "transpile_rest_inner",
