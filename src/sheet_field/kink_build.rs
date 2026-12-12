@@ -779,6 +779,28 @@ mod tests {
     use crate::sheet_field::kink::KinkSheet;
 
     #[test]
+    fn flagged_cells_by_hand() {
+        // oracle, counted by hand from the cell table (off, ntri, nseg, flags):
+        //   c0 = (0, 2, 1, S)      c1 = (3, 1, 0, DB)      c2 = (4, 0, 2, S | DB)      c3 = (6, 3, 0, ATTR)
+        // S: c0 + c2 -> 2 cells, 2 + 1 + 0 + 2 = 5 refs   DB: c1 + c2 -> 2 cells, 1 + 0 + 2 = 3 refs
+        // S | DB: c0 + c1 + c2 -> 3 cells, 6 refs         ATTR: c3 -> 1 cell, 3 refs   none (0): 0 cells
+        let rec = KinkRecord {
+            cells: vec![
+                (0, 2, 1, CELL_S),
+                (3, 1, 0, CELL_DB),
+                (4, 0, 2, CELL_S | CELL_DB),
+                (6, 3, 0, CELL_ATTR),
+            ],
+            ..KinkRecord::default()
+        };
+        assert_eq!(rec.flagged_cells(CELL_S), (2, 5));
+        assert_eq!(rec.flagged_cells(CELL_DB), (2, 3));
+        assert_eq!(rec.flagged_cells(CELL_S | CELL_DB), (3, 6));
+        assert_eq!(rec.flagged_cells(CELL_ATTR), (1, 3));
+        assert_eq!(rec.flagged_cells(0), (0, 0));
+    }
+
+    #[test]
     fn derived_normals_by_hand_and_the_point_evaluator() {
         // oracle: a unit right triangle in z = 0 (normal +z), one rim edge ab (y = 0); by hand: face n = +z, every edge
         // pseudonormal = +z (one face each), vertex pseudonormals = corner angle x +z (pi/2 at a, pi/4 at b and c)
