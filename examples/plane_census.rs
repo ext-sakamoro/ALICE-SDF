@@ -266,11 +266,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("[plane_census] error: {r}");
     }
     if let Ok(path) = std::env::var("PLANE_CENSUS_ERRORS") {
-        let txt: String = tot
-            .errs
-            .iter()
-            .map(|(lo, h, e)| format!("{} {} {} {} {e}\n", lo[0], lo[1], lo[2], h))
-            .collect();
+        let txt = tot.errs.iter().fold(String::new(), |mut acc, (lo, h, e)| {
+            use std::fmt::Write as _;
+            let _ = writeln!(acc, "{} {} {} {} {e}", lo[0], lo[1], lo[2], h);
+            acc
+        });
         std::fs::write(&path, txt)?;
         println!(
             "[plane_census] {} error leaves written to {path}",
