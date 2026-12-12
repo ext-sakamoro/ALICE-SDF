@@ -5,6 +5,7 @@
 # Run 6: FXC against DXC on the uncut march, a return before the loop, and the 2000-ray values case.
 # Run 7: the march with max_live 64, and with one function's body stubbed out per case.
 # Run 8: one part of kink_exact removed per case, a fewer-copies size control, and the stub with a long wait.
+# Run 9: four more kink_exact parts, the shader dumped with FXC's listing, and the debug-build instance flags.
 # One case per process (ALICE_SDF_DIAG_CASE): values (the 2000-ray march with every derived size printed first),
 # eval (eval pipeline only), one_ray (one ray of the same scene), probe (one ray on the speed-probe field).
 # Each case prints `CASE <name> exit=<code>` and its STEP lines; a case whose log lacks `gpu-test: ran` did not run
@@ -37,17 +38,27 @@ jobs:
           # b: the march body cut after one part (each cut writes a value computed from the state so far, kind 99),
           # one ray read raw; raw_asis: the uncut body on the same raw path (the crash control)
           # canary_empty: one known out-of-bounds read of IX and nothing else, under GPU-based validation (900 s cap)
-          run() { c=$1; lim=$2; shift 2; env ALICE_SDF_DIAG_CASE=raw "$@" timeout "$lim" cargo test --lib --features "$F" "$t" -- --exact --nocapture > "d_$c.log" 2>&1; rc=$?
+          run() { c=$1; lim=$2; shift 2; env ALICE_SDF_DIAG_CASE=raw ALICE_SDF_DIAG_WAIT_MS=120000 "$@" timeout "$lim" cargo test --lib --features "$F" "$t" -- --exact --nocapture > "d_$c.log" 2>&1; rc=$?
             echo "CASE $c exit=$rc"; echo "$rc" > "rc_$c"
             grep -aoE "STEP [^\r]*|gpu-test: [a-z]+ [a-z_]+|LOG [A-Z]+ [^\r]{0,300}|test result: [a-zA-Z]+\. [0-9]+ passed|STATUS_[A-Z_]+|panicked at [^ ]+" "d_$c.log" | grep -av "STEP chan " | head -40; }
-          # Run 8 (FXC): one part of kink_exact removed per case, kink_exact kept but inlined only through
-          # exact_s_here (few), and the kink_exact stub again with a 120 s wait so its output is read
+          # Run 9 (FXC): one more part of kink_exact removed per case on the uncut march; raw_asis with the shader
+          # dumped (the WGSL, naga's HLSL for FXC, and FXC's listing of it with the flags wgpu uses in a debug build,
+          # /Zi /Od /Ges, and with the default optimisation); and the two debug-build instance flags turned off one at a time
           run raw_asis 600
-          run k_tri 600 ALICE_SDF_DIAG_KINK=tri_loop
-          run k_seg 600 ALICE_SDF_DIAG_KINK=seg_loop
-          run k_priv 600 ALICE_SDF_DIAG_KINK=priv
-          run k_few 600 ALICE_SDF_DIAG_KINK=few
-          run t_kink_wait 900 ALICE_SDF_DIAG_STUB=kink_exact ALICE_SDF_DIAG_WAIT_MS=120000
+          run r_closest 600 ALICE_SDF_DIAG_STUB=k_closest
+          run r_feat 600 ALICE_SDF_DIAG_KINK_RANGE=feat
+          run r_sdb 600 ALICE_SDF_DIAG_KINK_RANGE=sdb
+          run r_trionly 600 ALICE_SDF_DIAG_KINK_RANGE=tri_only
+          run f_nodebug 600 WGPU_DEBUG=0
+          run f_novalid 600 WGPU_VALIDATION=0
+          run dump_raw 600 ALICE_SDF_DIAG_DUMP_DIR="$PWD/dump"
+          FXC=$(printf '%s\n' "/c/Program Files (x86)/Windows Kits/10/bin/"10.*/x64/fxc.exe | sort -V | tail -1)
+          echo "fxc: $FXC"
+          if [ -s dump/march.hlsl ]; then
+            "$FXC" -nologo -T cs_5_1 -E march_main -Zi -Od -Ges -Fc dump/march_debug.asm dump/march.hlsl > dump/fxc_debug.txt 2>&1; echo "fxc debug rc=$?"
+            "$FXC" -nologo -T cs_5_1 -E march_main -Ges -Fc dump/march_opt.asm dump/march.hlsl > dump/fxc_opt.txt 2>&1; echo "fxc opt rc=$?"
+            wc -l dump/*.asm dump/march.hlsl || true
+          fi
           for f in d_*.log; do c=${f#d_}; echo "${c%.log}"; done > cases.txt
       - name: Gate (every case ran on the device)
         run: |
@@ -56,18 +67,22 @@ jobs:
             n=$((n+1))
             grep -aq "gpu-test: ran diag_warp_first_march" "d_$c.log" || { echo "case $c: no 'gpu-test: ran' line"; bad=1; }
             grep -aq "Using FXC for shader compilation" "d_$c.log" || { echo "case $c: no 'Using FXC' line"; bad=1; }
-            case $c in k_*) grep -aq "STEP kink " "d_$c.log" || { echo "case $c: no kink part applied"; bad=1; };; esac
-            case $c in t_*) grep -aq "STEP stub " "d_$c.log" || { echo "case $c: no stub applied"; bad=1; }
-              grep -aq "STEP wait set 120000 ms" "d_$c.log" || { echo "case $c: wait not set"; bad=1; };; esac
+            case $c in r_closest) grep -aq "STEP stub k_closest" "d_$c.log" || { echo "case $c: no stub applied"; bad=1; };; esac
+            case $c in r_feat|r_sdb|r_trionly) grep -aq "STEP kink range " "d_$c.log" || { echo "case $c: no range removed"; bad=1; };; esac
+            case $c in f_novalid) ! grep -aq "VALIDATION requested" "d_$c.log" || { echo "case $c: validation still on"; bad=1; };; esac
+            case $c in f_nodebug) grep -aq "VALIDATION requested" "d_$c.log" || { echo "case $c: validation should stay on"; bad=1; };; esac
+            case $c in dump_raw) grep -aq "STEP dump hlsl " "d_$c.log" || { echo "case $c: no hlsl dump"; bad=1; };; esac
             echo "case $c exit=$(cat "rc_$c" 2>/dev/null): $(grep -aoE 'STEP shader hash [0-9a-f]+ len [0-9]+' "d_$c.log" | head -1) | $(grep -aoE 'STEP raw (out0|error) [^\r]*' "d_$c.log" | head -1)"
           done < cases.txt
-          echo "cases: $n (want 6)"
-          [ "$n" -eq 6 ] || bad=1
+          echo "cases: $n (want 8)"
+          [ "$n" -eq 8 ] || bad=1
           exit $bad
       - name: Logs
         if: always()
         uses: actions/upload-artifact@v6
         with:
           name: first-march-logs
-          path: "*.log"
+          path: |
+            *.log
+            dump/
           retention-days: 30

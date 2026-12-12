@@ -3817,6 +3817,54 @@ mod tests {
                     out.matches("kink_exact(").count() - 1
                 );
             }
+            // run 9: ALICE_SDF_DIAG_KINK_RANGE=<part> removes kink_exact's text from a start anchor to an end anchor
+            // (the end anchor kept unless the part consumes it) and puts the replacement there
+            let range = std::env::var("ALICE_SDF_DIAG_KINK_RANGE").unwrap_or_default();
+            let ranges: &[(&str, &str, &str, bool, &str)] = &[
+                (
+                    "feat",
+                    "    if (feat >= 0.5 && feat < 3.5) {\n",
+                    "    var s = 0.0;\n    var db = 0.0;\n",
+                    false,
+                    "",
+                ),
+                (
+                    "sdb",
+                    "    if ((rc.w & 2u) != 0u) {\n        if (bnd) { s = dot(r, nb); }",
+                    "    return vec4<f32>(s, db, ud, f32(rc.w));\n",
+                    false,
+                    "",
+                ),
+                (
+                    "tri_only",
+                    "    if (fb == NONE) { k_face = NONE;",
+                    "    return vec4<f32>(s, db, ud, f32(rc.w));\n",
+                    true,
+                    "    return vec4<f32>(best, 0.0, length(q), feat);\n",
+                ),
+            ];
+            if !range.is_empty() {
+                let (_, a, b, eat, to) = ranges
+                    .iter()
+                    .find(|x| x.0 == range)
+                    .unwrap_or_else(|| panic!("no kink range {range}"));
+                assert_eq!(
+                    out.matches(a).count(),
+                    1,
+                    "kink range {range}: start not once"
+                );
+                assert_eq!(
+                    out.matches(b).count(),
+                    1,
+                    "kink range {range}: end not once"
+                );
+                let i = out.find(a).unwrap();
+                let j = out.find(b).unwrap();
+                assert!(i < j, "kink range {range}: end before start");
+                let j = if *eat { j + b.len() } else { j };
+                eprintln!("STEP kink range {range}: {} chars removed", j - i);
+                out = format!("{}{to}{}", &out[..i], &out[j..]);
+            }
             // case 3: ALICE_SDF_DIAG_STUB=<fn>[,<fn>] replaces whole function bodies (the call sites stay), so the
             // compiled program loses that function's code; the stubs return a value of the right type
             for name in std::env::var("ALICE_SDF_DIAG_STUB")
@@ -3829,6 +3877,7 @@ mod tests {
                     "kink_exact" => "return vec4<f32>(0.0);",
                     "sample_sheet" => "var r: Sample; return r;",
                     "crossing_inside" => "return false;",
+                    "k_closest" => "return vec4<f32>(a, 0.0);",
                     _ => panic!("no stub for {name}"),
                 };
                 let sig = format!("\nfn {name}(");
@@ -3857,6 +3906,31 @@ mod tests {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
             out.hash(&mut h);
+            if let Ok(dir) = std::env::var("ALICE_SDF_DIAG_DUMP_DIR") {
+                std::fs::create_dir_all(&dir).expect("dump dir");
+                std::fs::write(format!("{dir}/march.wgsl"), &out).expect("dump wgsl");
+                #[cfg(windows)]
+                {
+                    use wgpu::naga;
+                    let module = naga::front::wgsl::parse_str(&out).expect("dump: parse");
+                    let info = naga::valid::Validator::new(
+                        naga::valid::ValidationFlags::all(),
+                        naga::valid::Capabilities::all(),
+                    )
+                    .validate(&module)
+                    .expect("dump: validate");
+                    let opts = naga::back::hlsl::Options {
+                        shader_model: naga::back::hlsl::ShaderModel::V5_1,
+                        ..Default::default()
+                    };
+                    let mut hlsl = String::new();
+                    naga::back::hlsl::Writer::new(&mut hlsl, &opts)
+                        .write(&module, &info, None)
+                        .expect("dump: hlsl");
+                    std::fs::write(format!("{dir}/march.hlsl"), &hlsl).expect("dump hlsl");
+                    eprintln!("STEP dump hlsl {} chars", hlsl.len());
+                }
+            }
             eprintln!(
                 "STEP shader hash {:016x} len {} cut={cut:?} mode={mode:?}",
                 h.finish(),
