@@ -870,11 +870,95 @@ fn s_cell_boxes_are_the_s_cells_kink_sheet_flags() {
     assert!(boxes.iter().all(|(_, h)| (*h - f64::from(H)).abs() < 1e-12));
 }
 
-/// What a plane record stands for in the sidecar (the census's replaced bytes), on a built record: consistency with the
-/// builder, not an independent count (`s_cell_boxes` shares the builder's s-cell marking; the hand-counted oracle is
-/// `flagged_cells_by_hand` in the module's unit tests). `flagged_cells(CELL_S)` counts the cells `s_cell_boxes` returns,
-/// its references over every flag add up to the builder's reference total, and at eps 1e9 the fold keeps a record (its
-/// rim gives `d_b` cells) with no s cell.
+/// Separating-axis test of a triangle against an axis-aligned cube (centre `c`, half size `e`), the 13 axes of
+/// Akenine-Moller 2001 written here from the paper (not the builder's `tri_box`), exact for the fold scene because no
+/// vertex or face lies on a cell boundary (fold at x 0..3, y 0..1, z 0; boundaries at -1.013 + 0.25 i etc.).
+fn tri_meets_cube(t: [DVec3; 3], c: DVec3, e: f64) -> bool {
+    let p = t.map(|x| x - c);
+    let sep = |ax: DVec3| {
+        if ax.length_squared() == 0.0 {
+            return false;
+        }
+        let r = e * (ax.x.abs() + ax.y.abs() + ax.z.abs());
+        let d = p.map(|q| q.dot(ax));
+        d[0].min(d[1]).min(d[2]) > r || d[0].max(d[1]).max(d[2]) < -r
+    };
+    let edges = [p[1] - p[0], p[2] - p[1], p[0] - p[2]];
+    let axes = [DVec3::X, DVec3::Y, DVec3::Z];
+    if axes.iter().any(|&a| sep(a)) || sep(edges[0].cross(edges[1])) {
+        return false;
+    }
+    !edges
+        .iter()
+        .any(|ed| axes.iter().any(|&a| sep(a.cross(*ed))))
+}
+
+/// The fold scene's slope cells, counted from the geometry without the builder: a cell that a face meets is a slope
+/// cell when the stored field cannot be shown to rise along that face's normal inside the cell, i.e. the lower bound of
+/// `n . grad` over the cell, `sum_k min(n_k lo_k, n_k hi_k)` with `lo_k / hi_k` the least / greatest of the 4 edge
+/// differences along axis k, is `<= 0` (the s-cell rule of the kink_build module doc). The node values here are the exact
+/// signed distance from the sheet's own triangles (`eval_all`), not the field's stored bytes. Why the fold has them: the
+/// sheet is open, so s changes sign across the bisector of the 20 degree wedge (closest point on A above it, on B below
+/// it); a cell met by A whose nodes straddle the bisector has a falling edge along A's normal +z.
+fn fold_slope_cells(
+    v: &[DVec3],
+    f: &[[u32; 3]],
+    s_at: &dyn Fn(DVec3) -> f64,
+    lo: DVec3,
+    h: f64,
+    cells: [i64; 3],
+) -> usize {
+    let mut n = 0;
+    for x in 0..cells[0] {
+        for y in 0..cells[1] {
+            for z in 0..cells[2] {
+                let g = DVec3::new(x as f64, y as f64, z as f64);
+                let c = lo + (g + 0.5) * h;
+                let faces: Vec<[DVec3; 3]> = f
+                    .iter()
+                    .map(|t| t.map(|i| v[i as usize]))
+                    .filter(|t| tri_meets_cube(*t, c, h / 2.0))
+                    .collect();
+                if faces.is_empty() {
+                    continue;
+                }
+                let node = |i: usize, j: usize, k: usize| {
+                    s_at(lo + (g + DVec3::new(i as f64, j as f64, k as f64)) * h)
+                };
+                let (mut glo, mut ghi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+                for u in 0..2 {
+                    for w in 0..2 {
+                        let d = [
+                            (node(1, u, w) - node(0, u, w)) / h,
+                            (node(u, 1, w) - node(u, 0, w)) / h,
+                            (node(u, w, 1) - node(u, w, 0)) / h,
+                        ];
+                        for k in 0..3 {
+                            glo[k] = glo[k].min(d[k]);
+                            ghi[k] = ghi[k].max(d[k]);
+                        }
+                    }
+                }
+                let slope = faces.iter().any(|t| {
+                    let nn = (t[1] - t[0]).cross(t[2] - t[0]).normalize();
+                    (0..3)
+                        .map(|k| (nn[k] * glo[k]).min(nn[k] * ghi[k]))
+                        .sum::<f64>()
+                        <= 0.0
+                });
+                n += usize::from(slope);
+            }
+        }
+    }
+    n
+}
+
+/// What a plane record stands for in the sidecar (the census's replaced bytes), on a built record. `flagged_cells(CELL_S)`
+/// counts the cells `s_cell_boxes` returns (consistency with the builder: both use its s-cell marking; the hand-counted
+/// oracle of `flagged_cells` itself is `flagged_cells_by_hand` in the module's unit tests), its references over every flag
+/// add up to the builder's reference total, and at eps 1e9 the record's s cells are the slope cells counted from the
+/// geometry by `fold_slope_cells` (independent of the builder): the builder flags `g_f <= 0` whatever eps is, and the
+/// deviation test `dev / g_f > eps` never fires at 1e9. Fewer cells than at eps 0.01, where deviation cells add.
 #[test]
 fn flagged_cells_count_the_s_cells_and_their_references() {
     use alice_sdf::sheet_field::kink::{CELL_ATTR, CELL_DB, CELL_S};
@@ -922,5 +1006,29 @@ fn flagged_cells_count_the_s_cells_and_their_references() {
     let (loose, st_loose) = kink_sheet(&geom, &sh, 1e9);
     let loose = loose.expect("the rim's d_b cells keep a record at eps 1e9");
     assert!(st_loose.db_cells > 0, "{st_loose:?}");
-    assert_eq!(loose.flagged_cells(CELL_S), (0, 0), "no s cell at eps 1e9");
+    let (n_loose, _) = loose.flagged_cells(CELL_S);
+    eprintln!(
+        "flagged_cells: eps 0.01 s cells {n_s} refs {r_s}; eps 1e9 s cells {n_loose} slope cells {} d_b cells {}",
+        st_loose.s_slope_le0, st_loose.db_cells
+    );
+    let s_at = |p: DVec3| ks.eval_all(p, &tris, &segs).expect("faces").0;
+    let by_geometry = fold_slope_cells(
+        &v,
+        &f,
+        &s_at,
+        // the level's own origin (f32, as level_from_fn stores it): 3 x 2 x 2 bricks of 8 cells
+        Vec3::new(-1.013, -1.021, -1.007).as_dvec3(),
+        f64::from(H),
+        [24, 16, 16],
+    );
+    eprintln!("flagged_cells: slope cells from the geometry {by_geometry}");
+    assert!(by_geometry > 0, "the 20 degree fold has slope cells");
+    assert_eq!(
+        n_loose, by_geometry,
+        "at eps 1e9 the s cells are the slope cells: record {n_loose}, geometry {by_geometry}"
+    );
+    assert!(
+        n_loose < n_s,
+        "eps 0.01 adds deviation cells: {n_loose} vs {n_s}"
+    );
 }
