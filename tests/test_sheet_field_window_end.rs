@@ -15,10 +15,20 @@
 //! the window is `[0, tmax)` for a ray coming from `g > 0` and `[0, tmax]` for a ray coming from `g < 0`: from
 //! `g > 0` the ray hits only when the sample at `tmax` has `g < 0`, from `g < 0` when it has `g >= 0`. This is a
 //! convention of the window's end, not the mid-ray rule (mid-ray, a sample on a zero is followed by a step that finds
-//! it). The reference is the march's own `g` at its own last sample: on the CPU `eval` at `origin + dir * tmax`
-//! (the march's point and arithmetic: `t` is `tmax` itself and Rust does not contract `origin + dir * t`), on the GPU
-//! the shader's readback (`MarchStats::ray_end_g`) for a miss, so an FMA or ordering difference in the shader
-//! cannot flip the expectation. The mesh truth caster of the gates counts hits in the open window `(0, tmax)`: a
+//! it). With `tmax` on the field's own zero every such case lies inside the rounding band of `g` (`B` below), so
+//! the convention is judged on the march's own decision data, never skipped:
+//! - CPU: the march samples at `point_at(o, d, t)`, and `eval(point_at(o, d, t))` reads the same `g` there bit for
+//!   bit (asserted). The march reports which rule decided (`march_decision`): an end-sign change, a root inside a
+//!   floor step (CellWalk's walk or a FixedFloor sub-sample, which may sit an ulp before `tmax` with no end-sign
+//!   change), or no crossing. The outcome must be that rule applied to those values.
+//! - GPU: WGSL may contract to FMA and does not fix the operation order, so the shader's own `g` at its last sample
+//!   (`MarchStats::ray_end_g`, a miss) is the judge, and it must lie within `B` of the CPU's `eval` there.
+//! `B`, the f32 disagreement of two evaluations of `g` at the same `t`: `|grad g|` (1 for this field: `s = z`
+//! quantised with scale = range / 255 reads back with slope 1 within 1e-6) x the position error of
+//! `o + d t` with or without FMA, 2 ulp of `max(|o|, |t d|)` per component (x sqrt 3 for the three), plus the
+//! dequantised trilinear's rounding: values below 1.1 through 7 lerps and one multiply-add, 8 ulp of 1.1
+//! (1.0e-6). Here `max(|o|, |t d|) <= 1.37` (ulp 1.19e-7), so `B <= 4.2e-7 + 1.0e-6`; computed per ray.
+//! The mesh truth caster of the gates counts hits in the open window `(0, tmax)`: a
 //! zero exactly at `tmax` approached from `g < 0` is a field hit and a truth miss, judged by `accepts_within`.
 //!
 //! Marches: the default root mode (CellWalk) and FixedFloor on the BVH march, and the linear march (`march_linear`,
@@ -32,7 +42,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use alice_sdf::sheet_field::build::{level_from_fn, sheet};
-use alice_sdf::sheet_field::{decided_steps, MarchResult, RootMode, SheetField, ValidRule};
+use alice_sdf::sheet_field::{
+    decided_steps, point_at, DecidedBy, MarchResult, RootMode, SheetField, ValidRule,
+};
 use glam::Vec3;
 
 /// How far the march's hit may lie from the field's zero `t0`. Derivation (the terms add):
@@ -258,32 +270,98 @@ fn exact_end_hits(from_positive: bool, g_end: f32) -> bool {
     }
 }
 
+/// The f32 disagreement bound `B` of two evaluations of `g` at `t` along the ray (module doc).
+fn band(r: &Ray, t: f32) -> f32 {
+    let ulp = |x: f32| f32::from_bits(x.abs().to_bits() + 1) - x.abs();
+    let m = r.o.abs().max_element().max((r.d * t).abs().max_element());
+    3f32.sqrt() * 2.0 * ulp(m) + 8.0 * ulp(1.1)
+}
+
 #[test]
 fn a_window_ending_on_the_zero_follows_the_window_convention_on_the_cpu() {
     let rs = rays();
-    let mut n = 0usize;
-    let mut hits = 0usize;
+    let mut bad = Vec::new();
+    let (mut n, mut in_band) = (0usize, 0usize);
+    let (mut end_sign, mut root, mut miss) = (0usize, 0usize, 0usize);
     for m in MARCHES {
         let f = field_for(m);
         for r in &rs {
-            let g_end = f.eval(r.o + r.d * r.t0).1;
-            assert!(
-                g_end.is_finite(),
-                "{r:?}: the window's end is outside the field"
+            let tmax = r.t0;
+            let (got, dec) = f.march_decision(
+                r.o,
+                r.d,
+                tmax,
+                decided_steps(tmax).unwrap(),
+                m == March::Linear,
             );
-            let got = run(&f, m, r, r.t0);
-            let hit = matches!(got, MarchResult::Hit(_));
-            assert_eq!(
-                hit,
-                exact_end_hits(r.from_positive, g_end),
-                "{m:?} {r:?}: g at tmax {g_end:e}, got {got:?}"
-            );
-            hits += usize::from(hit);
             n += 1;
+            let g_eval = f.eval(point_at(r.o, r.d, dec.t_last)).1;
+            if f.eval(point_at(r.o, r.d, tmax)).1.abs() <= band(r, tmax) {
+                in_band += 1;
+            }
+            let why = if dec.g_last.is_nan() || dec.g_last.to_bits() != g_eval.to_bits() {
+                Some(format!(
+                    "the march's g {:e} is not eval's {g_eval:e} at t {}",
+                    dec.g_last, dec.t_last
+                ))
+            } else {
+                match (&got, dec.by) {
+                    (MarchResult::Hit(h), DecidedBy::Root) => {
+                        root += 1;
+                        (h.t > tmax || (h.t - r.t0).abs() > TOL_T)
+                            .then(|| format!("root at {} beyond tmax or off the zero", h.t))
+                    }
+                    (MarchResult::Hit(h), DecidedBy::EndSign) => {
+                        end_sign += 1;
+                        if (h.t - r.t0).abs() > TOL_T {
+                            Some(format!("hit at {} off the zero", h.t))
+                        } else if dec.t_last == tmax && !exact_end_hits(r.from_positive, dec.g_last)
+                        {
+                            Some(format!(
+                                "end-sign hit, but g at tmax {:e} keeps the start's side",
+                                dec.g_last
+                            ))
+                        } else {
+                            None
+                        }
+                    }
+                    (MarchResult::Miss, DecidedBy::NoCrossing) => {
+                        miss += 1;
+                        if dec.t_last != tmax {
+                            Some(format!("miss whose last sample {} is not tmax", dec.t_last))
+                        } else if exact_end_hits(r.from_positive, dec.g_last) {
+                            Some(format!(
+                                "miss, but g at tmax {:e} is on the far side",
+                                dec.g_last
+                            ))
+                        } else {
+                            None
+                        }
+                    }
+                    (other, by) => Some(format!("{other:?} decided by {by:?}")),
+                }
+            };
+            if let Some(w) = why {
+                bad.push(format!("{m:?} {r:?}: {w}"));
+            }
         }
     }
-    eprintln!("window end (cpu, tmax on the zero): {n} cases, {hits} hits");
+    eprintln!(
+        "window end (cpu, tmax on the zero): {n} cases, {in_band} with |g(tmax)| inside B; decided by end sign \
+         {end_sign}, root {root}, no crossing {miss}; {} wrong",
+        bad.len()
+    );
+    assert!(
+        bad.is_empty(),
+        "{} of {n} cases wrong:\n{}",
+        bad.len(),
+        bad.join("\n")
+    );
     assert_eq!(n, MARCHES.len() * rs.len(), "0 cases compared");
+    assert!(
+        in_band > 0,
+        "no case has tmax inside the rounding band: the convention was not exercised"
+    );
 }
 
 #[cfg(feature = "gpu")]
@@ -363,42 +441,72 @@ mod gpu {
         );
     }
 
-    /// `tmax = t0` on the shader: a miss is checked against the shader's own `g` read back at its last sample. A hit
-    /// needs no readback: with the zero at `tmax`, the only sign change the shader can bisect is between its last
-    /// full step and the sample at `tmax`, so a hit means that sample had the far sign, as the convention requires
-    /// (the hit is still checked to lie at the zero).
+    /// `tmax = t0` on the shader. A miss is judged on the shader's own `g` at its last sample (`ray_end_g`), which
+    /// must lie within `B` of the CPU's `eval` there (module doc); a hit must lie at the zero and not beyond `tmax`.
+    /// The shader reports no decided-by rule, so a hit is not judged against the convention (a root inside the last
+    /// floor step and an end-sign change both put it at the zero). Prints how many misses exceed `B / 10` (if none,
+    /// `B` is loose there).
     #[test]
     fn a_window_ending_on_the_zero_follows_the_window_convention_on_the_gpu() {
         let f = plane(RootMode::CellWalk);
         let Some(g) = gpu(&f) else { return };
         let rs = rays();
-        let mut n = 0usize;
-        let mut hits = 0usize;
+        let mut bad = Vec::new();
+        let (mut n, mut hits, mut misses, mut over_tenth) = (0usize, 0usize, 0usize, 0usize);
+        let mut worst = 0f32;
         for r in &rs {
             let got = g.march_batch_decided(&[r.o], r.d, r.t0).expect("march");
             let stats = g.last_march_stats();
-            match got[0] {
+            n += 1;
+            let why = match got[0] {
                 MarchResult::Hit(h) => {
-                    assert!(
-                        (h.t - r.t0).abs() <= TOL_T,
-                        "{r:?}: hit at {} away from the zero",
-                        h.t
-                    );
                     hits += 1;
+                    (h.t > r.t0 || (h.t - r.t0).abs() > TOL_T)
+                        .then(|| format!("hit at {} beyond tmax or off the zero", h.t))
                 }
                 MarchResult::Miss => {
-                    let g_end = stats.ray_end_g[0];
-                    assert!(g_end.is_finite(), "{r:?}: no g read back for the miss");
-                    assert!(
-                        !exact_end_hits(r.from_positive, g_end),
-                        "{r:?}: miss, but the shader's g at tmax {g_end:e} makes it a hit"
-                    );
+                    misses += 1;
+                    let g_gpu = stats.ray_end_g[0];
+                    let g_cpu = f.eval(point_at(r.o, r.d, r.t0)).1;
+                    let b = band(r, r.t0);
+                    let diff = (g_gpu - g_cpu).abs();
+                    worst = worst.max(diff / b);
+                    if diff > b / 10.0 {
+                        over_tenth += 1;
+                    }
+                    if !g_gpu.is_finite() {
+                        Some("no g read back for the miss".to_string())
+                    } else if !(diff <= b) {
+                        Some(format!(
+                            "shader g {g_gpu:e} vs cpu eval {g_cpu:e}: {diff:e} beyond B {b:e}"
+                        ))
+                    } else if exact_end_hits(r.from_positive, g_gpu) {
+                        Some(format!(
+                            "miss, but the shader's g at tmax {g_gpu:e} is on the far side"
+                        ))
+                    } else {
+                        None
+                    }
                 }
-                ref other => panic!("{r:?}: {other:?}"),
+                ref other => Some(format!("{other:?}")),
+            };
+            if let Some(w) = why {
+                bad.push(format!("{r:?}: {w}"));
             }
-            n += 1;
         }
-        eprintln!("window end (gpu, tmax on the zero): {n} cases, {hits} hits");
+        eprintln!(
+            "window end (gpu, tmax on the zero): {n} cases, {hits} hits, {misses} misses; misses over B/10: \
+             {over_tenth} (largest |g_gpu - g_cpu| / B {worst:.3}){}; {} wrong",
+            if misses > 0 && over_tenth == 0 { ", B is loose" } else { "" },
+            bad.len()
+        );
+        assert!(
+            bad.is_empty(),
+            "{} of {n} cases wrong:\n{}",
+            bad.len(),
+            bad.join("\n")
+        );
         assert_eq!(n, rs.len(), "0 cases compared");
+        assert!(misses > 0, "no miss: the shader's g was never compared");
     }
 }

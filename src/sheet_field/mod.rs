@@ -139,6 +139,43 @@ pub fn masked_floor(h: f32) -> f32 {
     MASKED_FLOOR.law_min(MASKED_FLOOR_PER_H * h)
 }
 
+/// The point at `t` along `origin + dir t`, as the CPU marches compute every sample, bisection midpoint and hit point.
+/// One function so that a reference can read the field at exactly the march's point (`eval(point_at(o, d, t))`
+/// is bit for bit the `g` the march's sign test read there).
+#[must_use]
+#[inline]
+pub fn point_at(origin: Vec3, dir: Vec3, t: f32) -> Vec3 {
+    origin + dir * t
+}
+
+/// Which rule decided a CPU march ([`SheetField::march_decision`]; diagnostics only).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DecidedBy {
+    /// A hit from a change of `g`'s sign between a step's start and a sample at its end (`g = 0` reads as
+    /// non-negative), bisected.
+    EndSign,
+    /// A hit from a root found inside a floor step without an end-sign change: the CellWalk walk's root, or a
+    /// FixedFloor sub-sample's sign change before the step's end.
+    Root,
+    /// A miss: every step up to and including the sample at `tmax` checked, no crossing.
+    NoCrossing,
+    /// Undecided (the step budget ran out, or the cell walk was exhausted).
+    Undecided,
+}
+
+/// The decision data of one CPU march ([`SheetField::march_decision`]; diagnostics only, for the oracle of a window
+/// that ends on a zero, meaningful on a field with a single sheet).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MarchDecision {
+    /// The rule that decided.
+    pub by: DecidedBy,
+    /// The `t` of the march's last sample (the end of the step that decided; `tmax` for a decided miss).
+    pub t_last: f32,
+    /// The `g` of the first live sheet (by index) at `point_at(origin, dir, t_last)`, as the march read it; NaN when
+    /// no sheet was live there or the march is undecided.
+    pub g_last: f32,
+}
+
 /// One step of a profiled march ([`SheetField::march_profile`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StepRecord {
@@ -838,7 +875,7 @@ impl SheetField {
     /// March one ray (`dir` unit length) up to `tmax` with at most `steps` steps (BVH-backed; equals
     /// [`Self::march_linear`]).
     pub fn march(&self, origin: Vec3, dir: Vec3, tmax: f32, steps: u32) -> MarchResult {
-        self.march_with(origin, dir, tmax, steps, true, None)
+        self.march_with(origin, dir, tmax, steps, true, None, None)
     }
 
     /// [`Self::march_decided`] recording each step: the march itself (same code path), plus per step the position
@@ -854,7 +891,7 @@ impl SheetField {
     ) -> Result<(MarchResult, Vec<StepRecord>), SheetFieldError> {
         let steps = decided_steps(tmax)?;
         let mut rec = Vec::new();
-        let m = self.march_with(origin, dir, tmax, steps, true, Some(&mut rec));
+        let m = self.march_with(origin, dir, tmax, steps, true, Some(&mut rec), None);
         Ok((m, rec))
     }
 
@@ -1014,9 +1051,30 @@ impl SheetField {
 
     /// [`Self::march`] with linear scans over all sheets (the reference the BVH-backed march equals).
     pub fn march_linear(&self, origin: Vec3, dir: Vec3, tmax: f32, steps: u32) -> MarchResult {
-        self.march_with(origin, dir, tmax, steps, false, None)
+        self.march_with(origin, dir, tmax, steps, false, None, None)
     }
 
+    /// [`Self::march`] (or [`Self::march_linear`] when `linear`) with its decision data: which rule decided, the
+    /// last sample's `t` and the first live sheet's `g` there. Diagnostics only (the oracle of a window that ends on
+    /// a zero); same code path as the march.
+    pub fn march_decision(
+        &self,
+        origin: Vec3,
+        dir: Vec3,
+        tmax: f32,
+        steps: u32,
+        linear: bool,
+    ) -> (MarchResult, MarchDecision) {
+        let mut d = MarchDecision {
+            by: DecidedBy::Undecided,
+            t_last: f32::NAN,
+            g_last: f32::NAN,
+        };
+        let m = self.march_with(origin, dir, tmax, steps, !linear, None, Some(&mut d));
+        (m, d)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn march_with(
         &self,
         origin: Vec3,
@@ -1025,6 +1083,7 @@ impl SheetField {
         steps: u32,
         bvh: bool,
         mut rec: Option<&mut Vec<StepRecord>>,
+        mut dec: Option<&mut MarchDecision>,
     ) -> MarchResult {
         let k_n = self.sheets.len();
         // per live sheet: (g, |s|, the slope bound) at the previous step
@@ -1043,7 +1102,7 @@ impl SheetField {
         // whether the step that ended at `t` was a floor step (its start's bound was below MIN_STEP)
         let mut floor_step = false;
         for _ in 0..steps {
-            let p = origin + dir * t;
+            let p = point_at(origin, dir, t);
             let (dd, _, dd_k) = if bvh {
                 self.eval(p)
             } else {
@@ -1051,6 +1110,7 @@ impl SheetField {
             };
             let mut thit = f32::INFINITY;
             let mut khit = 0usize;
+            let mut by_hit = DecidedBy::EndSign;
             let mut gcur: Vec<Option<(f32, f32, f32)>> = vec![None; k_n];
             let live: Vec<usize> = if bvh {
                 self.sheets_containing(p)
@@ -1058,6 +1118,7 @@ impl SheetField {
                 (0..k_n).filter(|&k| self.sheet_in_box(k, p)).collect()
             };
             let n_live = live.len();
+            let first_live = live.first().copied();
             for k in live {
                 let sh = &self.sheets[k];
                 let cs = sh.sample_geom(p, self.rule);
@@ -1079,12 +1140,12 @@ impl SheetField {
                         } else {
                             tprev + (t - tprev) * j as f32 / n as f32
                         };
-                        let gj = sh.sample_geom(origin + dir * tj, self.rule).g;
+                        let gj = sh.sample_geom(point_at(origin, dir, tj), self.rule).g;
                         if (gj < 0.0) != (gq < 0.0) {
                             let (mut a, mut b, mut ga) = (tq, tj, gq);
                             for _ in 0..30 {
                                 let mid = f32::midpoint(a, b);
-                                let gm = sh.sample_geom(origin + dir * mid, self.rule).g;
+                                let gm = sh.sample_geom(point_at(origin, dir, mid), self.rule).g;
                                 if (gm < 0.0) == (ga < 0.0) {
                                     a = mid;
                                     ga = gm;
@@ -1093,10 +1154,15 @@ impl SheetField {
                                 }
                             }
                             let tm = f32::midpoint(a, b);
-                            if sh.crossing_inside(origin + dir * tm, self.rule) {
+                            if sh.crossing_inside(point_at(origin, dir, tm), self.rule) {
                                 if tm < thit {
                                     thit = tm;
                                     khit = k;
+                                    by_hit = if j == n {
+                                        DecidedBy::EndSign
+                                    } else {
+                                        DecidedBy::Root
+                                    };
                                 }
                                 break;
                             }
@@ -1113,6 +1179,7 @@ impl SheetField {
                             if tr < thit {
                                 thit = tr;
                                 khit = k;
+                                by_hit = DecidedBy::Root;
                             }
                         }
                         cellroot::Walk::Clear(_) => {
@@ -1124,7 +1191,8 @@ impl SheetField {
                                 let (mut a, mut b, mut ga) = (tprev, t, gp);
                                 for _ in 0..30 {
                                     let mid = f32::midpoint(a, b);
-                                    let gm = sh.sample_geom(origin + dir * mid, self.rule).g;
+                                    let gm =
+                                        sh.sample_geom(point_at(origin, dir, mid), self.rule).g;
                                     if (gm < 0.0) == (ga < 0.0) {
                                         a = mid;
                                         ga = gm;
@@ -1133,9 +1201,12 @@ impl SheetField {
                                     }
                                 }
                                 let tm = f32::midpoint(a, b);
-                                if tm < thit && sh.crossing_inside(origin + dir * tm, self.rule) {
+                                if tm < thit
+                                    && sh.crossing_inside(point_at(origin, dir, tm), self.rule)
+                                {
                                     thit = tm;
                                     khit = k;
+                                    by_hit = DecidedBy::EndSign;
                                 }
                             }
                         }
@@ -1151,7 +1222,7 @@ impl SheetField {
                 let (mut a, mut b, mut ga) = (tprev, t, gp);
                 for _ in 0..30 {
                     let mid = f32::midpoint(a, b);
-                    let gm = sh.sample_geom(origin + dir * mid, self.rule).g;
+                    let gm = sh.sample_geom(point_at(origin, dir, mid), self.rule).g;
                     if (gm < 0.0) == (ga < 0.0) {
                         a = mid;
                         ga = gm;
@@ -1160,13 +1231,22 @@ impl SheetField {
                     }
                 }
                 let tm = f32::midpoint(a, b);
-                if sh.crossing_inside(origin + dir * tm, self.rule) && tm < thit {
+                if sh.crossing_inside(point_at(origin, dir, tm), self.rule) && tm < thit {
                     thit = tm;
                     khit = k;
+                    by_hit = DecidedBy::EndSign;
                 }
             }
+            let g_last = first_live.and_then(|k| gcur[k]).map_or(f32::NAN, |c| c.0);
             if thit.is_finite() {
-                return MarchResult::Hit(self.hit_on(origin + dir * thit, thit, khit));
+                if let Some(d) = dec.as_deref_mut() {
+                    *d = MarchDecision {
+                        by: by_hit,
+                        t_last: t,
+                        g_last,
+                    };
+                }
+                return MarchResult::Hit(self.hit_on(point_at(origin, dir, thit), thit, khit));
             }
             tprev = t;
             gprev = gcur;
@@ -1187,6 +1267,13 @@ impl SheetField {
             }
             // the step just checked ended at tmax: the whole window [0, tmax] has been sampled
             if t >= tmax {
+                if let Some(d) = dec.as_deref_mut() {
+                    *d = MarchDecision {
+                        by: DecidedBy::NoCrossing,
+                        t_last: t,
+                        g_last,
+                    };
+                }
                 return MarchResult::Miss;
             }
             let dd_step = dd - margin;
