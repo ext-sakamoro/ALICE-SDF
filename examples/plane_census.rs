@@ -129,6 +129,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ns = u32_at(&g, &mut o) as usize;
     let sheets = ix.read_sheets(&mut fh, 0..ns)?;
     let mut tot = Tally::default();
+    // the edge length h of the record cells, counted per cell (the budget is stated at this h)
+    let mut cell_h: std::collections::BTreeMap<u64, usize> = std::collections::BTreeMap::new();
     // the ASKC bytes the records stand for: the s cells' entries (12 bytes) and their references (4 bytes each)
     let (mut askc_cells, mut askc_refs) = (0usize, 0usize);
     for sh in &sheets {
@@ -161,6 +163,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             nrm: None,
         };
         let boxes = s_cell_boxes(&geom, sh, eps);
+        for &(_, h) in &boxes {
+            *cell_h.entry(h.to_bits()).or_default() += 1;
+        }
         if boxes.is_empty() {
             continue;
         }
@@ -244,6 +249,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!(
         "[plane_census] replaced ASKC: s cells {askc_cells}, references {askc_refs}, bytes {} (12 per cell + 4 per reference)",
         12 * askc_cells + 4 * askc_refs
+    );
+    println!(
+        "[plane_census] record cell h: {}",
+        cell_h.iter().map(|(b, n)| format!("{} x {n}", f64::from_bits(*b))).collect::<Vec<_>>().join(", ")
     );
     println!(
         "[plane_census] D_MAX {d_max}: deepest split per cell 0..{d_max}: {:?}",
