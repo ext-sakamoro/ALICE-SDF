@@ -4,6 +4,7 @@
 # Run 5: cuts inside the step loop that fire only from step N on, to find the first step and the part of it that crashes.
 # Run 6: FXC against DXC on the uncut march, a return before the loop, and the 2000-ray values case.
 # Run 7: the march with max_live 64, and with one function's body stubbed out per case.
+# Run 8: one part of kink_exact removed per case, a fewer-copies size control, and the stub with a long wait.
 # One case per process (ALICE_SDF_DIAG_CASE): values (the 2000-ray march with every derived size printed first),
 # eval (eval pipeline only), one_ray (one ray of the same scene), probe (one ray on the speed-probe field).
 # Each case prints `CASE <name> exit=<code>` and its STEP lines; a case whose log lacks `gpu-test: ran` did not run
@@ -39,14 +40,14 @@ jobs:
           run() { c=$1; lim=$2; shift 2; env ALICE_SDF_DIAG_CASE=raw "$@" timeout "$lim" cargo test --lib --features "$F" "$t" -- --exact --nocapture > "d_$c.log" 2>&1; rc=$?
             echo "CASE $c exit=$rc"; echo "$rc" > "rc_$c"
             grep -aoE "STEP [^\r]*|gpu-test: [a-z]+ [a-z_]+|LOG [A-Z]+ [^\r]{0,300}|test result: [a-zA-Z]+\. [0-9]+ passed|STATUS_[A-Z_]+|panicked at [^ ]+" "d_$c.log" | grep -av "STEP chan " | head -40; }
-          # Run 7 (FXC, the default): case 2 max_live 64 vs 128 (local array size), case 3 whole function bodies
-          # replaced by a stub (the code leaves the compiled program; the first march's output is not read for these)
+          # Run 8 (FXC): one part of kink_exact removed per case, kink_exact kept but inlined only through
+          # exact_s_here (few), and the kink_exact stub again with a 120 s wait so its output is read
           run raw_asis 600
-          run m_live64 600 ALICE_SDF_DIAG_MAX_LIVE=64
-          run t_walk 600 ALICE_SDF_DIAG_STUB=walk_first_root
-          run t_kink 600 ALICE_SDF_DIAG_STUB=kink_exact
-          run t_cross 600 ALICE_SDF_DIAG_STUB=crossing_inside
-          run t_sample 600 ALICE_SDF_DIAG_STUB=sample_sheet
+          run k_tri 600 ALICE_SDF_DIAG_KINK=tri_loop
+          run k_seg 600 ALICE_SDF_DIAG_KINK=seg_loop
+          run k_priv 600 ALICE_SDF_DIAG_KINK=priv
+          run k_few 600 ALICE_SDF_DIAG_KINK=few
+          run t_kink_wait 900 ALICE_SDF_DIAG_STUB=kink_exact ALICE_SDF_DIAG_WAIT_MS=120000
           for f in d_*.log; do c=${f#d_}; echo "${c%.log}"; done > cases.txt
       - name: Gate (every case ran on the device)
         run: |
@@ -55,8 +56,9 @@ jobs:
             n=$((n+1))
             grep -aq "gpu-test: ran diag_warp_first_march" "d_$c.log" || { echo "case $c: no 'gpu-test: ran' line"; bad=1; }
             grep -aq "Using FXC for shader compilation" "d_$c.log" || { echo "case $c: no 'Using FXC' line"; bad=1; }
-            case $c in m_*) grep -aq "STEP max_live 128 -> 64" "d_$c.log" || { echo "case $c: arrays not resized"; bad=1; };; esac
-            case $c in t_*) grep -aq "STEP stub " "d_$c.log" || { echo "case $c: no stub applied"; bad=1; };; esac
+            case $c in k_*) grep -aq "STEP kink " "d_$c.log" || { echo "case $c: no kink part applied"; bad=1; };; esac
+            case $c in t_*) grep -aq "STEP stub " "d_$c.log" || { echo "case $c: no stub applied"; bad=1; }
+              grep -aq "STEP wait set 120000 ms" "d_$c.log" || { echo "case $c: wait not set"; bad=1; };; esac
             echo "case $c exit=$(cat "rc_$c" 2>/dev/null): $(grep -aoE 'STEP shader hash [0-9a-f]+ len [0-9]+' "d_$c.log" | head -1) | $(grep -aoE 'STEP raw (out0|error) [^\r]*' "d_$c.log" | head -1)"
           done < cases.txt
           echo "cases: $n (want 6)"

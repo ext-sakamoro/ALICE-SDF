@@ -3775,6 +3775,48 @@ mod tests {
                 eprintln!("STEP max_live {m} -> {n}, {before} arrays resized");
                 assert!(before >= 11, "max_live arrays found {before}");
             }
+            // run 8: ALICE_SDF_DIAG_KINK=<part> removes one part of kink_exact (the loops run their body once, for
+            // the first face or segment; the private writes are dropped), or, for `few`, keeps kink_exact whole but
+            // drops its call in sample_sheet, so it is inlined only through exact_s_here (a size control)
+            let kink = std::env::var("ALICE_SDF_DIAG_KINK").unwrap_or_default();
+            let parts: &[(&str, &str, &str)] = &[
+                (
+                    "tri_loop",
+                    "    for (var i = 0u; i < MAX_KINK_TRIS; i = i + 1u) { if (!tick()) { break; }\n        if (i >= ntri) { break; }\n",
+                    "    { let i = 0u;\n",
+                ),
+                (
+                    "seg_loop",
+                    "            for (var i = 0u; i < MAX_KINK_SEGS; i = i + 1u) { if (!tick()) { break; }\n                if (i >= nseg) { break; }\n",
+                    "            { let i = 0u;\n",
+                ),
+                (
+                    "priv",
+                    "    if (fb == NONE) { k_face = NONE; return vec4<f32>(1e3, 1e3, 1e3, f32(rc.w)); }\n    k_face = (fb - (hdr + IX[hdr + 5u])) / 16u;\n    k_q = q;\n",
+                    "    if (fb == NONE) { return vec4<f32>(1e3, 1e3, 1e3, f32(rc.w)); }\n",
+                ),
+                (
+                    "few",
+                    "            if (rc.x == 1u) {\n                let e = kink_exact(sh.p0, rc, p);\n",
+                    "            if (rc.x == 1u) {\n                let e = vec4<f32>(0.0, 0.0, 1e3, f32(rc.w));\n",
+                ),
+            ];
+            if !kink.is_empty() {
+                let (_, from, to) = parts
+                    .iter()
+                    .find(|x| x.0 == kink)
+                    .unwrap_or_else(|| panic!("no kink part {kink}"));
+                assert_eq!(
+                    out.matches(from).count(),
+                    1,
+                    "kink part {kink}: text not once"
+                );
+                out = out.replace(from, to);
+                eprintln!(
+                    "STEP kink {kink}: {} kink_exact call(s) left",
+                    out.matches("kink_exact(").count() - 1
+                );
+            }
             // case 3: ALICE_SDF_DIAG_STUB=<fn>[,<fn>] replaces whole function bodies (the call sites stay), so the
             // compiled program loses that function's code; the stubs return a value of the right type
             for name in std::env::var("ALICE_SDF_DIAG_STUB")
@@ -3863,6 +3905,14 @@ mod tests {
                 // one ray through the march pipeline, its output read raw (a cut writes kind 99 and its value)
                 step("raw march one ray");
                 let input = [[os[0].x, os[0].y, os[0].z, 0.0], [0.0f32; 4]];
+                // ALICE_SDF_DIAG_WAIT_MS: a longer wait for this one dispatch, so a slow march is read, not abandoned
+                if let Some(ms) = std::env::var("ALICE_SDF_DIAG_WAIT_MS")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                {
+                    g.set_dispatch_wait(std::time::Duration::from_millis(ms));
+                    step(&format!("wait set {ms} ms"));
+                }
                 let u = g.uniforms(1, 4096, -Vec3::Z, 10.0);
                 let r = g.run(&g.march_pipeline, &input, 4, u);
                 match &r {
