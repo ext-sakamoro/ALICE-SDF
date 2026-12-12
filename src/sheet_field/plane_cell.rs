@@ -400,10 +400,24 @@ impl Built {
     }
 }
 
-/// `a * b` as `p + e` exactly (`p` the rounded product).
+/// Veltkamp's split constant 2^27 + 1: `x` splits into a high part of 26 significant bits and a low part (Dekker 1971).
+const SPLIT: f64 = 134_217_729.0;
+
+/// `x` as `hi + lo` exactly, each with at most 26 significant bits, so a product of two parts is exact in f64.
+fn split(x: f64) -> (f64, f64) {
+    let c = SPLIT * x;
+    let hi = c - (c - x);
+    (hi, x - hi)
+}
+
+/// `a * b` as `p + e` exactly (`p` the rounded product), Dekker's TwoProduct with plain operations (no fused
+/// multiply-add, which the crate's lint set disallows): exact while `|a|`, `|b|` stay below about 2^996 (no overflow in
+/// the split) and the product does not underflow, which holds for coordinates and normals of a part.
 fn two_product(a: f64, b: f64) -> (f64, f64) {
     let p = a * b;
-    (p, a.mul_add(b, -p))
+    let ((ah, al), (bh, bl)) = (split(a), split(b));
+    let e = al * bl - (((p - ah * bh) - al * bh) - ah * bl);
+    (p, e)
 }
 
 /// `a + b` as `s + e` exactly (`s` the rounded sum).
@@ -511,7 +525,7 @@ fn smallest_eigvec(m: [[f64; 3]; 3]) -> DVec3 {
                 continue;
             }
             let th = 0.5 * (a[q][q] - a[p][p]) / a[p][q];
-            let t = th.signum().max(0.0).mul_add(2.0, -1.0) / (th.abs() + (th * th + 1.0).sqrt());
+            let t = th.signum().max(0.0) * 2.0 - 1.0 / (th.abs() + (th * th + 1.0).sqrt());
             let c = 1.0 / (t * t + 1.0).sqrt();
             let s = t * c;
             for k in 0..3 {
@@ -1434,5 +1448,15 @@ mod tests {
         let st = build_cell(&x, &[], lo, hi, 0).stats();
         eprintln!("self-crossing X: {st:?}");
         assert!(st.errors == 0 && st.depth >= 1, "{st:?}");
+    }
+
+    /// oracle: integer arithmetic. a = 2^53 - 1 and b = 2^52 + 3 are exact in f64 and their product fits i128, so
+    /// p + e must equal a x b exactly as integers (p and e are integers here: |e| >= 1 is below 2^53).
+    #[test]
+    fn two_product_is_exact_against_integers() {
+        for (a, b) in [((1i64 << 53) - 1, (1i64 << 52) + 3), (987_654_321_987, 123_456_789_123), (-(1i64 << 50) - 7, 3_000_000_019)] {
+            let (p, e) = two_product(a as f64, b as f64);
+            assert_eq!(p as i128 + e as i128, i128::from(a) * i128::from(b), "{a} x {b}: p {p} e {e}");
+        }
     }
 }
