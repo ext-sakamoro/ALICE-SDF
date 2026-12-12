@@ -7,8 +7,8 @@
 //! convex outline corner is the max of the two line distances and a reflex one the min.
 
 use alice_sdf::sheet_field::plane_cell::{
-    build_cell, position_bound, quantise, Built, Combine, Face, Plane, PlaneRecord, RimSeg,
-    EPS_SEAM, GROUP_TOL,
+    build_cell, build_cell_to, position_bound, quantise, Built, Combine, Face, Plane, PlaneRecord,
+    RimSeg, D_B_INSIDE, EPS_SEAM, GROUP_TOL,
 };
 use glam::DVec3;
 
@@ -219,26 +219,40 @@ fn a_rim_line_away_from_the_facet_edge_is_not_certified() {
     );
 }
 
-// a rim-cover cell that no face crosses (the cell past the rim) still holds the surface's extension plane and a rim
-// plane, so s and d_b both come from planes and every crossing in it is refused
+// a rim-cover cell that no face crosses (the cell past the rim) still holds the surface's extension plane, and its d_b
+// is past EPS_SEAM everywhere in it (a rim plane, or the certified outside constant when the rim line lies beyond the
+// cell's offset range), so every crossing in it is refused
 #[test]
 fn a_rim_cover_cell_without_faces_holds_the_extension_and_refuses_it() {
     let (f, rim) = half_sheet(0.1);
     let (lo, hi) = (DVec3::new(0.25, 0.0, -0.125), DVec3::new(0.5, 0.25, 0.125));
     let b = build_cell(&f, &rim, lo, hi, 0);
     let r = rec_of(&b);
-    assert_eq!((r.planes.len(), r.rims.len()), (1, 1), "{r:?}");
+    assert_eq!(r.planes.len(), 1, "{r:?}");
     for x in [0.26, 0.4, 0.49] {
         let p = DVec3::new(x, 0.1, 0.0);
         assert!(
             r.s(p).abs() <= 2.0 * position_bound(0.25),
             "extension plane s at {p}"
         );
+        assert!(r.d_b(p) > EPS_SEAM, "d_b {} at {p}", r.d_b(p));
         assert!(
             !r.accepts(p, 0.02),
             "accepted a crossing past the rim at {p}"
         );
     }
+    // a faceless cell whose offset range holds the rim line (x = 0.1 is 0.145 from the centre of [0.12, 0.37], within
+    // h): it holds the rim plane itself, and d_b = x - 0.1 there
+    let (lo, hi) = (DVec3::new(0.12, 0.0, -0.125), DVec3::new(0.37, 0.25, 0.125));
+    let b = build_cell(&f, &rim, lo, hi, 0);
+    let r = rec_of(&b);
+    assert_eq!((r.planes.len(), r.rims.len()), (1, 1), "{r:?}");
+    let p = DVec3::new(0.2, 0.1, 0.0);
+    assert!(
+        (r.d_b(p) - 0.1).abs() <= 2.0 * position_bound(0.25),
+        "d_b {} at {p}",
+        r.d_b(p)
+    );
 }
 
 // oracle: quantisation moves a plane by at most sqrt(3) h * 7.7e-4 + h / 2^15 anywhere in the cell (design §2 bound 3),
@@ -276,6 +290,45 @@ fn quantised_planes_stay_within_the_position_bound() {
         worst > 0.0,
         "quantisation changed nothing: the test did not measure it"
     );
-    // a cell too large for the bound: EPS_SEAM / 4 is passed at h about 0.7
-    assert!(position_bound(0.8) > EPS_SEAM / 4.0);
+    // the largest cell the bound allows: GROUP_TOL = EPS_SEAM / 4 = 2.5e-3 is passed between h = 1.8 and 1.9
+    // (by hand: 1.732 * 1.8 * 7.7e-4 + 1.8 / 32768 = 2.456e-3; at 1.9, 2.592e-3)
+    assert!(position_bound(1.8) < GROUP_TOL && position_bound(1.9) > GROUP_TOL);
+}
+
+// degenerate inputs: each has one stated result, asserted (not only "does not panic")
+// - no face and no rim segment: Empty (nothing to hold)
+// - a rim segment of zero length beside a face: dropped, so the record has no rim and d_b is the inside constant
+// - a cell too large for the position bound at the last depth: an Error naming the bound, never a record
+// - a plane whose foot point is farther than h from the centre: quantise refuses it (None)
+#[test]
+fn degenerate_inputs_give_their_stated_result() {
+    let (lo, hi) = (DVec3::new(0.0, 0.0, -0.125), DVec3::new(0.25, 0.25, 0.125));
+    assert!(matches!(build_cell(&[], &[], lo, hi, 0), Built::Empty));
+
+    let (f, _) = half_sheet(1.0);
+    let p = DVec3::new(0.1, 0.1, 0.0);
+    let dot = RimSeg {
+        a: p,
+        b: p,
+        n: DVec3::Z,
+        inner: DVec3::new(0.0, 0.1, 0.0),
+    };
+    let b = build_cell(&f, &[dot], lo, hi, 0);
+    let r = rec_of(&b);
+    assert!(r.rims.is_empty(), "{r:?}");
+    assert_eq!(r.d_b(DVec3::new(0.2, 0.2, 0.0)), D_B_INSIDE);
+
+    let (big_lo, big_hi) = (DVec3::new(-2.0, -2.0, -2.0), DVec3::new(2.0, 2.0, 2.0));
+    assert!(position_bound(4.0) > GROUP_TOL);
+    match build_cell_to(&f, &[], big_lo, big_hi, 0, 0) {
+        Built::Error(e) => assert!(e.contains("position bound"), "{e}"),
+        other => panic!("a cell over the position bound gave {other:?}"),
+    }
+
+    let far = Plane {
+        n: DVec3::Z,
+        d: 0.3,
+    };
+    assert!(quantise(&far, DVec3::ZERO, 0.25).is_none());
+    assert!(quantise(&far, DVec3::ZERO, 0.31).is_some());
 }
