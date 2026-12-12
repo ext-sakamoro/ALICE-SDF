@@ -145,7 +145,7 @@ fn outline_corners_combine_by_convexity() {
 #[test]
 fn a_rim_across_a_ridge_pairs_one_rim_plane_with_each_face() {
     let xr = 0.1;
-    let (s60, c60) = 60f64.to_radians().sin_cos();
+    let (s60, c60) = alice_det_math::sin_cos64(60f64.to_radians());
     let a = quad(
         DVec3::new(-1.0, 0.0, 0.0),
         DVec3::new(xr, 0.0, 0.0),
@@ -262,7 +262,8 @@ fn quantised_planes_stay_within_the_position_bound() {
     let h = 0.25;
     let b = position_bound(h);
     assert!((b - (3f64.sqrt() * h * 7.7e-4 + h / 32768.0)).abs() < 1e-15);
-    assert!(b <= GROUP_TOL && b < 3.5e-4, "{b}");
+    // below GROUP_TOL follows (2.5e-3); the h at which the bound passes GROUP_TOL is pinned below
+    assert!(b < 3.5e-4, "{b}");
     let c = DVec3::new(0.3, -0.2, 0.1);
     let mut k = 0u32;
     let mut next = || {

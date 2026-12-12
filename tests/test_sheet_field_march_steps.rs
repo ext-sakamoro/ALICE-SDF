@@ -35,7 +35,7 @@ fn field(f: impl Fn(Vec3) -> Vec<f32>) -> SheetField {
     SheetField::new(vec![sheet(vec![lv]).unwrap()], ValidRule::CellV1)
 }
 
-fn hit_t(m: &MarchResult) -> Option<f32> {
+const fn hit_t(m: &MarchResult) -> Option<f32> {
     match m {
         MarchResult::Hit(h) => Some(h.t),
         _ => None,
@@ -68,10 +68,8 @@ fn a_refused_crossing_then_a_real_one_is_found() {
 
 #[test]
 fn two_roots_inside_one_floor_step_are_found_by_the_walk() {
-    assert!(
-        0.004 < MIN_STEP && 0.0075 - 0.002 < MIN_STEP,
-        "the scene needs a floor step over the whole slab"
-    );
+    // the scene needs a floor step over the whole slab
+    const { assert!(0.004 < MIN_STEP && 0.0075 - 0.002 < MIN_STEP) };
     let fld = field(|p| vec![p.z.abs() - 0.002, -1.0]);
     let m = fld
         .march_decided(

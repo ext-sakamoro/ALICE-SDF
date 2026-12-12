@@ -1237,7 +1237,7 @@ mod tests {
     /// A fold along the x axis: face A in z = 0 for y in [0, 1] (normal +z), face B from the fold edge at dihedral
     /// `phi` measured from A, with the normal on the same side. `convex`: B bends down (a ridge), else up (a valley).
     fn fold(phi_deg: f64, convex: bool) -> Vec<Face> {
-        let (s, c) = phi_deg.to_radians().sin_cos();
+        let (s, c) = alice_det_math::sin_cos64(phi_deg.to_radians());
         let dz = if convex { -s } else { s };
         let mut f = quad(
             DVec3::new(-1.0, 0.0, 0.0),
@@ -1331,7 +1331,7 @@ mod tests {
             );
             let r = rec_of(&b);
             assert_eq!(r.combine, want, "convex {convex}");
-            let (s, c) = 60f64.to_radians().sin_cos();
+            let (s, c) = alice_det_math::sin_cos64(60f64.to_radians());
             let dz = if convex { -s } else { s };
             for t in [0.02, 0.07, 0.11] {
                 assert!(r.s(DVec3::new(0.1, t, 0.0)).abs() <= QB, "on A");
@@ -1377,7 +1377,11 @@ mod tests {
             let c = DVec3::new(0.0, -side * r * s30, -r * c30);
             let p = |a: f64, x: f64| {
                 let th = side * (30f64.to_radians() + a);
-                c + DVec3::new(x, r * th.sin(), r * th.cos())
+                c + DVec3::new(
+                    x,
+                    r * alice_det_math::sin64(th),
+                    r * alice_det_math::cos64(th),
+                )
             };
             for i in 0..n {
                 let (a0, a1) = (0.3 * i as f64 / n as f64, 0.3 * (i + 1) as f64 / n as f64);

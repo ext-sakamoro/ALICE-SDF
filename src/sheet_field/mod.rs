@@ -139,9 +139,10 @@ pub fn masked_floor(h: f32) -> f32 {
     MASKED_FLOOR.law_min(MASKED_FLOOR_PER_H * h)
 }
 
-/// The point at `t` along `origin + dir t`, as the CPU marches compute every sample, bisection midpoint and hit point.
-/// One function so that a reference can read the field at exactly the march's point (`eval(point_at(o, d, t))`
-/// is bit for bit the `g` the march's sign test read there).
+/// The point at `t` along `origin + dir t`.
+///
+/// The CPU marches compute every sample, bisection midpoint and hit point with it, so a reference can read the field
+/// at exactly the march's point: `eval(point_at(o, d, t))` is bit for bit the `g` the march's sign test read there.
 #[must_use]
 #[inline]
 pub fn point_at(origin: Vec3, dir: Vec3, t: f32) -> Vec3 {
@@ -163,8 +164,9 @@ pub enum DecidedBy {
     Undecided,
 }
 
-/// The decision data of one CPU march ([`SheetField::march_decision`]; diagnostics only, for the oracle of a window
-/// that ends on a zero, meaningful on a field with a single sheet).
+/// The decision data of one CPU march ([`SheetField::march_decision`]; diagnostics only).
+///
+/// For the oracle of a window that ends on a zero; meaningful on a field with a single sheet.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MarchDecision {
     /// The rule that decided.
