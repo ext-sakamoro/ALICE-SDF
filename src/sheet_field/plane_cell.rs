@@ -79,9 +79,66 @@ pub struct PlaneRecord {
     pub planes: Vec<Plane>,
     /// The combine rule.
     pub combine: Combine,
+    /// The rim planes, each paired with the surface plane it bounds.
+    pub rims: Vec<RimPlane>,
+}
+
+/// A rim plane: the plane through a rim line that contains the normal of the surface plane it bounds, normal pointing
+/// out of the sheet, so on that surface plane it is the in-plane signed distance to the rim.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RimPlane {
+    /// The plane.
+    pub plane: Plane,
+    /// The index of the surface plane it is paired with.
+    pub surface: u8,
+}
+
+/// A rim edge as the build reads it: its ends, the unit normal of its one face, and a point of that face off the edge
+/// (the side the sheet is on).
+#[derive(Debug, Clone, Copy)]
+pub struct RimSeg {
+    /// One end.
+    pub a: DVec3,
+    /// The other end.
+    pub b: DVec3,
+    /// The unit normal of the rim edge's face.
+    pub n: DVec3,
+    /// A point of the face off the edge.
+    pub inner: DVec3,
+}
+
+/// How far quantisation can move a plane anywhere in a cell of size `h` (design rev 4 §2, bound 3).
+#[must_use]
+pub fn position_bound(_h: f64) -> f64 {
+    todo!("position_bound")
+}
+
+/// The plane quantised for the cell of centre `c` and size `h`: the stored code (octahedral normal 2 x 12 bits, offset
+/// 16 bits over [-h, h] from the centre) and the plane it reads back as. `None` when the plane misses the cell's range.
+#[must_use]
+pub fn quantise(_p: &Plane, _c: DVec3, _h: f64) -> Option<([u16; 3], Plane)> {
+    todo!("quantise")
 }
 
 impl PlaneRecord {
+    /// The combine of the rim planes paired with surface plane `i`; `None` when it has none.
+    #[must_use]
+    pub fn rim_combine_of(&self, _i: usize) -> Option<Combine> {
+        todo!("rim_combine_of")
+    }
+
+    /// `d_b(x)`: the combine of the rim planes paired with the surface plane the combine selects at `x`.
+    #[must_use]
+    pub fn d_b(&self, _x: DVec3) -> f64 {
+        todo!("d_b")
+    }
+
+    /// The acceptance of a crossing at `x` (design §3): `|s| <= tau_s` and `d_b <= EPS_SEAM`.
+    #[must_use]
+    pub fn accepts(&self, _x: DVec3, _tau_s: f64) -> bool {
+        todo!("accepts")
+    }
+
     /// `s(x)`: the combine of the planes' signed distances.
     #[must_use]
     pub fn s(&self, x: DVec3) -> f64 {
@@ -465,13 +522,7 @@ fn selected_area(rec: &PlaneRecord, i: usize, z: &[DVec3]) -> f64 {
 /// Build the record (or split) for the box [lo, hi] from the faces that may cross it; `rim_segs` the sheet's rim
 /// segments (only whether one crosses the box is read).
 #[must_use]
-pub fn build_cell(
-    faces: &[Face],
-    rim_segs: &[[DVec3; 2]],
-    lo: DVec3,
-    hi: DVec3,
-    depth: u32,
-) -> Built {
+pub fn build_cell(faces: &[Face], rim_segs: &[RimSeg], lo: DVec3, hi: DVec3, depth: u32) -> Built {
     build_cell_to(faces, rim_segs, lo, hi, depth, D_MAX)
 }
 
@@ -479,7 +530,7 @@ pub fn build_cell(
 #[must_use]
 pub fn build_cell_to(
     faces: &[Face],
-    rim_segs: &[[DVec3; 2]],
+    rim_segs: &[RimSeg],
     lo: DVec3,
     hi: DVec3,
     depth: u32,
@@ -497,7 +548,7 @@ pub fn build_cell_to(
     }
     let rim = rim_segs
         .iter()
-        .any(|s| clip_box(&[s[0], s[1], s[1]], lo, hi).len() >= 2);
+        .any(|s| clip_box(&[s.a, s.b, s.b], lo, hi).len() >= 2);
     let gs = group(polys);
     let why = if gs.len() > MAX_PLANES {
         format!("{} planes", gs.len())
@@ -505,6 +556,7 @@ pub fn build_cell_to(
         let rec = PlaneRecord {
             planes: gs.iter().map(|g| g.plane).collect(),
             combine: cb,
+            rims: Vec::new(),
         };
         match certify(&rec, &gs, lo, hi, rim) {
             Ok(()) => return Built::Record(rec),
