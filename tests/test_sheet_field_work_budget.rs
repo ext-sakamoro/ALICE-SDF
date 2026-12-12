@@ -278,17 +278,12 @@ fn the_speed_lookup_is_exact_and_an_unknown_adapter_is_refused() {
     assert!(adapter_speed_row(&rows, &metal).is_err());
 }
 
-/// This machine's adapter: measured and printed as a table row (the CI's GPU steps read it). A field uploads with
-/// or without the adapter's row: with no row the device is measured at upload and admitted, the figure recorded as
-/// calibrated; with the row the row's speed and source are used. The table is a record, not a list of the allowed
-/// adapters, so an adapter it does not name is still tested.
+/// This machine's adapter: measured and printed as a table row (the CI's GPU steps read it), and it must have a row
+/// in the crate's table, or no field can be uploaded here.
 #[cfg(feature = "gpu")]
 #[test]
-fn this_adapter_is_measured_and_a_field_uploads_with_or_without_its_row() {
-    use alice_sdf::sheet_field::gpu::{
-        adapter_speed_row, measure_adapter_speed, GpuSheetField, SpeedSource,
-    };
-    use alice_sdf::sheet_field::MarchResult;
+fn this_adapter_is_measured_and_has_a_row() {
+    use alice_sdf::sheet_field::gpu::{adapter_speed_row, adapter_speeds, measure_adapter_speed};
     let row = match measure_adapter_speed("0000-00-00") {
         Ok(r) => r,
         Err(e) => {
@@ -306,102 +301,22 @@ fn this_adapter_is_measured_and_a_field_uploads_with_or_without_its_row() {
         row.ns_per_tick * f64::from(MARCH_WORK_BUDGET) * 1e-9,
         DISPATCH_WAIT.as_secs_f64() / 3.0
     );
-    let f = flat();
-    // no row: admitted, measured at upload
-    let bare = GpuSheetField::new_with_rows(&f, &[])
-        .unwrap_or_else(|e| panic!("an adapter with no table row was not admitted: {e}"));
-    let (ns, src) = bare.admitted_speed();
-    eprintln!("admitted speed {ns:.4e} ns/tick from {src:?}");
-    assert!(
-        matches!(src, SpeedSource::Calibrated { .. }),
-        "no row, source {src:?}"
-    );
-    assert!(ns.is_finite() && ns > 0.0, "calibrated speed {ns}");
-    assert_eq!(
-        matches!(src, SpeedSource::Calibrated { lower_bound: true }),
-        row.lower_bound,
-        "calibration and measurement disagree on the lower bound"
-    );
-    // the measured row: it is the adapter's, and the upload takes its speed and source
-    let mine = adapter_speed_row(std::slice::from_ref(&row), bare.context().adapter_info())
-        .unwrap_or_else(|e| panic!("the measured row is not this adapter's: {e}"));
-    assert_eq!(mine, &row);
-    // the calibrated upload marches within the dispatch wait on this device (lavapipe: the device its row refuses)
-    let o64: Vec<Vec3> = (0..64)
-        .map(|i| Vec3::new(-HALF + 1.0 + i as f32 * 3.0, 0.003, 0.5))
-        .collect();
-    let t0 = std::time::Instant::now();
-    let r64 = bare.march_batch_decided(&o64, -Vec3::Z, 2.0);
-    let took = t0.elapsed();
-    eprintln!(
-        "calibrated march: {} rays in {:.3} s (dispatch wait {:.3} s), ok={}",
-        o64.len(),
-        took.as_secs_f64(),
-        DISPATCH_WAIT.as_secs_f64(),
-        r64.is_ok()
-    );
-    let r64 = r64.unwrap_or_else(|e| panic!("the calibrated upload could not march: {e}"));
-    assert!(
-        r64.iter().all(|m| matches!(m, MarchResult::Hit(_))),
-        "{r64:?}"
-    );
-    if row.lower_bound {
-        // a lower-bound row is refused (check_admission): the record's refusal, not a skip
-        assert!(GpuSheetField::new_with_rows(&f, std::slice::from_ref(&row)).is_err());
-        return;
-    }
-    if check_device_speed(row.ns_per_tick, DISPATCH_WAIT).is_err() {
-        assert!(GpuSheetField::new_with_rows(&f, std::slice::from_ref(&row)).is_err());
-        return;
-    }
-    let listed = GpuSheetField::new_with_rows(&f, std::slice::from_ref(&row)).unwrap();
-    assert_eq!(
-        listed.admitted_speed(),
-        (row.ns_per_tick, SpeedSource::Measured)
-    );
-    // sizing does not change results: the same march with two dispatch sizings (the default and the smallest, as a
-    // fast and a slow calibration would give), on both uploads, is bit-identical ray for ray
-    let os: Vec<Vec3> = (0..4096)
-        .map(|i| {
-            let k = i as f32;
-            Vec3::new(
-                -HALF + 0.37 + k * (2.0 * HALF - 1.0) / 4096.0,
-                0.003 + (k % 7.0) * 0.1,
-                0.5,
-            )
-        })
-        .collect();
-    let key = |r: &[MarchResult]| -> Vec<(u8, u32, usize, [u32; 3])> {
-        r.iter()
-            .map(|m| match m {
-                MarchResult::Hit(h) => (
-                    0,
-                    h.t.to_bits(),
-                    h.sheet,
-                    h.normal.to_array().map(f32::to_bits),
-                ),
-                MarchResult::Miss => (1, 0, 0, [0; 3]),
-                MarchResult::Undecided => (2, 0, 0, [0; 3]),
-            })
-            .collect()
+    let info = wgpu::AdapterInfo {
+        name: row.name.clone(),
+        vendor: row.vendor,
+        device: row.device,
+        device_type: wgpu::DeviceType::Other,
+        driver: String::new(),
+        driver_info: row.driver_info.clone(),
+        backend: match row.backend.as_str() {
+            "Vulkan" => wgpu::Backend::Vulkan,
+            "Metal" => wgpu::Backend::Metal,
+            "Dx12" => wgpu::Backend::Dx12,
+            "Gl" => wgpu::Backend::Gl,
+            _ => wgpu::Backend::Empty,
+        },
     };
-    let ra = bare.march_batch_decided(&os, -Vec3::Z, 2.0).unwrap();
-    let sa = bare.last_march_stats().dispatches.len();
-    listed.set_dispatch_target(std::time::Duration::from_nanos(1));
-    let rb = listed.march_batch_decided(&os, -Vec3::Z, 2.0).unwrap();
-    let sb = listed.last_march_stats().dispatches.len();
-    eprintln!("dispatches: default sizing {sa}, smallest sizing {sb}");
-    assert!(
-        sb > sa,
-        "the two sizings issued the same dispatches ({sa}): the comparison has no teeth"
-    );
-    assert!(
-        ra.iter().all(|m| matches!(m, MarchResult::Hit(_))),
-        "a ray straight down onto the plane did not hit: the scene is wrong"
-    );
-    assert_eq!(
-        key(&ra),
-        key(&rb),
-        "the results depend on the dispatch sizing"
-    );
+    if let Err(e) = adapter_speed_row(&adapter_speeds().unwrap(), &info) {
+        panic!("{e}");
+    }
 }

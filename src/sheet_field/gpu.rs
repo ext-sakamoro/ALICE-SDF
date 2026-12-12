@@ -440,16 +440,6 @@ pub enum SpeedSource {
     File(String),
     /// Measured on this device by [`measure_adapter_speed`].
     Measured,
-    /// No table row is the adapter's: measured at upload ([`GpuSheetField::new`]) and used for the record only. The
-    /// device is admitted without the speed check, as a figure taken on a busy device could fall either side of the
-    /// limit; a device too slow for the wait then fails its read ([`GpuError::DispatchDidNotFinish`]), never skips.
-    /// `lower_bound` when the first probe did not finish within the wait ([`speed_lower_bound`]).
-    Calibrated {
-        /// The figure is a lower bound, not a measured time.
-        lower_bound: bool,
-    },
-    /// Given by a test in place of a measurement (`new_with_ns_per_tick`, test-hooks feature).
-    Given,
 }
 
 /// One adapter's measured march speed: its identity as wgpu reports it, the speed, when and how it was measured.
@@ -617,9 +607,8 @@ pub fn adapter_speeds() -> Result<Vec<AdapterSpeed>, GpuError> {
 
 /// The row of `rows` for `info`'s adapter: its measured march speed and where the row came from.
 ///
-/// The row whose identity (vendor, device, backend, name and driver) is exactly the adapter's. Refusal is decided
-/// only by a row (measured on an idle device), so whether an adapter is refused does not depend on what else the
-/// device is doing; an adapter with no row is measured at upload and admitted ([`GpuSheetField::new_with_rows`]).
+/// The row whose identity (vendor, device, backend, name and driver) is exactly the adapter's. Never measured at
+/// run time, so whether an adapter is admitted does not depend on what else the device is doing.
 ///
 /// # Errors
 ///
@@ -640,6 +629,23 @@ pub fn adapter_speed_row<'a>(
         })
 }
 
+/// The admission decision for `info`'s adapter: its row of `rows` ([`adapter_speed_row`]), admitted by
+/// [`check_admission`] against `wait`. An adapter with no row is refused, never measured at run time and admitted:
+/// whether an upload is refused must not depend on what else the device is doing when it is measured.
+///
+/// # Errors
+///
+/// [`GpuError::AdapterSpeedUnknown`] when no row is the adapter's; [`GpuError::DeviceTooSlow`] as [`check_admission`].
+pub fn admitted_row<'a>(
+    rows: &'a [AdapterSpeed],
+    info: &wgpu::AdapterInfo,
+    wait: std::time::Duration,
+) -> Result<&'a AdapterSpeed, GpuError> {
+    let row = adapter_speed_row(rows, info)?;
+    check_admission(row, wait)?;
+    Ok(row)
+}
+
 /// This machine's adapter measured: its row of the speed table, dated `measured` (`YYYY-MM-DD`, given by the
 /// caller: the library reads no clock).
 ///
@@ -655,42 +661,6 @@ pub fn measure_adapter_speed(measured: &str) -> Result<AdapterSpeed, GpuError> {
             row_on_failure(e, info, first, measured)
         }
     }
-}
-
-/// This device's march time per work tick, measured at upload for an adapter with no table row
-/// ([`SpeedSource::Calibrated`]), and whether it is a lower bound (the first probe did not finish within the wait).
-///
-/// # Errors
-///
-/// The measurement's error, other than a first probe that did not finish within the wait.
-fn calibrate_ns_per_tick() -> Result<(f64, bool), GpuError> {
-    match measure_ns_per_tick() {
-        Ok((ns, _)) => Ok((ns, false)),
-        Err(f) => {
-            let (e, _, first) = *f;
-            match speed_lower_bound(&e, first, DISPATCH_WAIT) {
-                Some(ns) => Ok((ns, true)),
-                None => Err(e),
-            }
-        }
-    }
-}
-
-/// [`calibrate_ns_per_tick`] once per adapter (`key`: its identity as [`GpuError::AdapterSpeedUnknown`] names it) in
-/// this process; a failed measurement is not kept.
-fn calibrated(key: &str) -> Result<(f64, bool), GpuError> {
-    static DONE: std::sync::Mutex<Vec<(String, f64, bool)>> = std::sync::Mutex::new(Vec::new());
-    let mut done = DONE
-        .lock()
-        .map_err(|_| GpuError::InvalidFormat("sheet field calibration: lock poisoned".into()))?;
-    if let Some((_, ns, lb)) = done.iter().find(|(k, _, _)| k == key) {
-        return Ok((*ns, *lb));
-    }
-    // the lock is held through the measurement: two uploads on one adapter measure it once
-    let (ns, lb) = calibrate_ns_per_tick()?;
-    done.push((key.to_string(), ns, lb));
-    drop(done);
-    Ok((ns, lb))
 }
 
 /// A measured row of the speed table for `info`'s adapter.
@@ -1063,58 +1033,14 @@ impl GpuSheetField {
                 "the GPU sheet march runs the cell walk only, not {mode:?}"
             )));
         }
-        Self::admit(field, &adapter_speeds()?)
-    }
-
-    /// [`Self::new`] with the speed table `rows` in place of [`adapter_speeds`] (the cell walk).
-    ///
-    /// The adapter's row, when there is one, admits or refuses it ([`check_admission`]). With no row the device is
-    /// measured here ([`SpeedSource::Calibrated`]) and admitted: the table is a record of measured adapters, not a
-    /// list of the allowed ones. The march's dispatch sizes do not read the speed (they adapt to the measured
-    /// dispatch times), so the figure changes no result.
-    ///
-    /// # Errors
-    ///
-    /// The upload's; [`check_admission`]'s for a row; the measurement's error other than a first probe that did not
-    /// finish within the wait.
-    pub fn new_with_rows(field: &SheetField, rows: &[AdapterSpeed]) -> Result<Self, GpuError> {
-        let mode = field.root_mode();
-        if mode != super::RootMode::CellWalk {
-            return Err(GpuError::InvalidFormat(format!(
-                "the GPU sheet march runs the cell walk only, not {mode:?}"
-            )));
-        }
-        Self::admit(field, rows)
-    }
-
-    /// Upload `field` (run as the cell walk) and admit the device by `rows` ([`Self::new_with_rows`]).
-    fn admit(field: &SheetField, rows: &[AdapterSpeed]) -> Result<Self, GpuError> {
         let g = Self::build(field, &|src| src)?;
-        let (ns, source) = match adapter_speed_row(rows, g.context().adapter_info()) {
-            Ok(row) => {
-                check_admission(row, DISPATCH_WAIT)?;
-                (row.ns_per_tick, row.source.clone())
-            }
-            Err(GpuError::AdapterSpeedUnknown { adapter, .. }) => {
-                let (ns, lower_bound) = calibrated(&adapter)?;
-                (ns, SpeedSource::Calibrated { lower_bound })
-            }
-            Err(e) => return Err(e),
-        };
+        let rows = adapter_speeds()?;
+        let row = admitted_row(&rows, g.context().adapter_info(), DISPATCH_WAIT)?;
         if let Ok(mut c) = g.control.lock() {
-            c.ns_per_tick = ns;
-            c.speed_source = source;
+            c.ns_per_tick = row.ns_per_tick;
+            c.speed_source = row.source.clone();
         }
         Ok(g)
-    }
-
-    /// The march time per work tick this field's device was given at upload, and where it came from.
-    #[must_use]
-    pub fn admitted_speed(&self) -> (f64, SpeedSource) {
-        self.control.lock().map_or_else(
-            |_| (f64::NAN, SpeedSource::default()),
-            |c| (c.ns_per_tick, c.speed_source.clone()),
-        )
     }
 
     /// [`Self::new`] on a device whose march time per work tick is `ns_per_tick` in place of the speed table's (a
@@ -1128,7 +1054,6 @@ impl GpuSheetField {
         let g = Self::build(field, &|src| src)?;
         if let Ok(mut c) = g.control.lock() {
             c.ns_per_tick = ns_per_tick;
-            c.speed_source = SpeedSource::Given;
         }
         Ok(g)
     }
@@ -3595,5 +3520,53 @@ mod speed_bound_tests {
         let line = speed_row(326.54, false, info(), "2026-11-26").tsv();
         assert!(!line.contains(">="), "{line}");
         assert!(!parse_adapter_speeds(&line).unwrap()[0].lower_bound);
+    }
+}
+
+#[cfg(test)]
+mod admission_tests {
+    //! An adapter with no row in the speed table is refused at upload (no run-time measuring).
+    use super::*;
+
+    /// WARP, the Windows software adapter the CI's Windows runners expose (Direct3D 12, vendor 0x1414 device 0x8c).
+    fn warp() -> wgpu::AdapterInfo {
+        wgpu::AdapterInfo {
+            name: "Microsoft Basic Render Driver".into(),
+            vendor: 0x1414,
+            device: 0x8c,
+            device_type: wgpu::DeviceType::Cpu,
+            driver: String::new(),
+            driver_info: String::new(),
+            backend: wgpu::Backend::Dx12,
+        }
+    }
+
+    /// A table naming one other adapter (llvmpipe, a measured speed far under the budget) has no WARP row, so WARP
+    /// is refused with the row-unknown error; the crate's own table (no rows: hardware rows live in the file the
+    /// variable names) refuses it too. Control: the same table with a WARP row added admits WARP, so the refusal
+    /// comes from the missing row, not from the adapter.
+    #[test]
+    fn an_adapter_with_no_row_is_refused() {
+        let line = "0x10005\t0x0\tVulkan\tllvmpipe (LLVM 17.0.6, 256 bits)\tMesa 24.0.9\t0.001\t2026-12-12\tcmd";
+        let rows = parse_adapter_speeds(line).expect("one row parses");
+        assert_eq!(rows.len(), 1, "0 rows compared");
+        for table in [rows.clone(), parse_adapter_speeds(ADAPTER_SPEEDS_TSV).unwrap_or_default()] {
+            assert!(table.iter().all(|r| !r.matches(&warp())), "the table names WARP");
+            match admitted_row(&table, &warp(), DISPATCH_WAIT) {
+                Err(GpuError::AdapterSpeedUnknown { adapter, .. }) => assert!(adapter.contains("0x1414"), "{adapter}"),
+                other => panic!("an adapter with no row must be refused, got {other:?}"),
+            }
+        }
+        let mut with = rows.clone();
+        let mut r = rows[0].clone();
+        let w = warp();
+        r.vendor = w.vendor;
+        r.device = w.device;
+        r.backend = format!("{:?}", w.backend);
+        r.name = w.name.clone();
+        r.driver_info = w.driver_info.clone();
+        with.push(r);
+        let got = admitted_row(&with, &warp(), DISPATCH_WAIT).expect("a WARP row admits WARP");
+        assert!(got.matches(&warp()));
     }
 }
