@@ -3637,7 +3637,17 @@ mod tests {
             format!("if (gid.x < 0xffffffffu) {{ OUT[4u * i] = vec4<f32>({v}, 99.0, 0.0, 0.0); return; }}")
         };
         // (name, anchor, insert before (false) or after (true) the anchor, value)
-        let cuts: [(&str, &str, bool, String); 5] = [
+        // cuts inside the step loop fire from step ALICE_SDF_DIAG_CUT_STEP on (default 0); the value carries the step
+        let cut_step: u32 = std::env::var("ALICE_SDF_DIAG_CUT_STEP")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        let ret_at = |v: &str| {
+            format!(
+                "if (step >= {cut_step}u) {{ OUT[4u * i] = vec4<f32>(f32(step) * 1000.0 + ({v}), 99.0, 0.0, 0.0); return; }}"
+            )
+        };
+        let cuts: [(&str, &str, bool, String); 12] = [
             (
                 "live0",
                 "    let n0 = live_sheets(pp, &lv);\n",
@@ -3661,6 +3671,50 @@ mod tests {
                 "        if (nl > MAX_LIVE) { overflow = true; break; }\n",
                 true,
                 ret("dd + f32(nl) + f32(lv[0])"),
+            ),
+            (
+                // returns before the step loop on a uniform the compiler cannot know (count >= 1 for any dispatch): the
+                // whole loop is still compiled, no step runs; a crash here is at compile / dispatch time, not in the loop
+                "loop_gate",
+                "    for (var step = step0; step < U.steps; step = step + 1u) { if (!tick()) { break; }\n",
+                false,
+                "if (U.count != 0u) { OUT[4u * i] = vec4<f32>(t + 0.25, 99.0, 0.0, 0.0); return; }".to_string(),
+            ),
+            (
+                "li_sample",
+                "            let cs = sample_sheet(k, p, 2u);\n",
+                true,
+                ret_at("cs.g"),
+            ),
+            (
+                "jp_walk",
+                "            if (jp >= n_prev || prev_k[jp] != k) { continue; }\n",
+                false,
+                ret_at("f32(jp) + f32(n_prev) * 0.01"),
+            ),
+            (
+                "floor_entry",
+                "            if (floor_step) {\n",
+                true,
+                ret_at("gp + 0.5"),
+            ),
+            (
+                "bisect_entry",
+                "            var a = tprev; var b = t; var ga = gp;\n",
+                false,
+                ret_at("gp"),
+            ),
+            (
+                "iter_end",
+                "        tprev = t;\n",
+                false,
+                ret_at("t + f32(n_cur) * 0.01"),
+            ),
+            (
+                "step_tail",
+                "        if (t >= U.tmax) { kind = 0; break; }\n",
+                false,
+                ret_at("t"),
             ),
             (
                 "after_loop",
