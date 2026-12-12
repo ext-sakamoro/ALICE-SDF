@@ -43,6 +43,8 @@ jobs:
             [ -n "$res" ] && ran=$((ran+1))
             [ "$n" -gt 0 ] && hits=$((hits+1))
             echo "run $i rc=$rc $(( $(date +%s) - start )) s compile_failed=$n $res"
+            # a broken loop body costs one run, not 60: the first run must reach a test result
+            if [ "$i" -eq 1 ] && [ -z "$res" ]; then echo "run 1 reached no test result: stopping"; tail -40 "logs/run_$i.log"; printf '%s 0 0\n' "$ARM" > result.txt; exit 1; fi
             [ "$n" -gt 0 ] || rm -f "logs/run_$i.log"
           done
           echo "ARM $ARM hits=$hits ran=$ran of 60"
