@@ -9,7 +9,8 @@ For releases prior to v1.5.0 (v0.1.0 – v1.3.0), see [CHANGELOG-history.md](CHA
 ## [Unreleased]
 
 ### Added
-- `sheet_field::gpu::MarchStats::ray_end_g`: 診断用 march で外れた ray ごとに、最後の標本 (決まった外れでは `tmax`) での最初の live sheet の `g` (shader が自分の点で読んだ値) 当たり・未決・どの箱にも無い標本は NaN sheet 1 枚の場で、窓の端がちょうど零点に乗る時の判定を shader 自身の値で確かめるために使う
+- `sheet_field::gpu::MarchStats::ray_end_g`: 診断用 march で決まった ray (当たり・外れ) ごとに、最後の標本 (決めた step の終点、外れでは `tmax`) での最初の live sheet の `g` (shader が自分の点で読んだ値) 未決・どの箱にも無い標本は NaN sheet 1 枚の場で、窓の端がちょうど零点に乗る時の判定を shader 自身の値で確かめるために使う
+- `sheet_field::gpu::MarchStats::ray_decided_by`: 診断用 `ray_end_g` と同じ範囲で、ray を決めた規則 (端の符号変化 / cell walk の根 / 交差なし) CPU の `march_decision` と同じ `DecidedBy` で表す
 - `sheet_field::point_at`: CPU の march が標本・二分点・当たり点を計算する唯一の関数 `eval(point_at(o, d, t))` は march がそこで読んだ `g` と bit 一致する
 - `sheet_field::SheetField::march_decision` / `DecidedBy` / `MarchDecision`: 診断用 march の結果に、決めた規則 (端の符号変化 / floor step 内の根 / 交差なし / 未決) と最後の標本の `t` と `g` を添える
 - `RustSource` (`compiled::rust`) が `Polygon2D` を書く: 頂点 (`aux_data`) を関数内の `const` 配列にし、辺の loop を `shapes_2d::sdf_polygon_2d_flat` と同じ演算・同じ順で書く (最小・最大は det-math の `min` / `max`、3 点未満は 1e10) 生成した Rust は `eval_compiled` と bit まで一致する 試験 `tests/test_rust_transpiler_oracle.rs` に多角形 11 例 (三角形 / 凸 / 凹 / subtract の穴 / 時計回りと反時計回り / 2 点 / 重なる頂点 / 一直線の点 / 変換と blend) と、頂点・辺の上と 1 ulp 隣・押し出しの端の点を足し、tree の `eval` と `eval_compiled` が多角形で bit 一致することも確かめる

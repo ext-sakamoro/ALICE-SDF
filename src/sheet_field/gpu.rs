@@ -830,11 +830,16 @@ pub struct MarchStats {
     /// A field whose kink cells carry the banded attributes ([`super::kink::KinkSheet::covers_band`]) reads 0.
     pub band_misses: u64,
     /// Diagnostics only: the window-end reference for the oracle of a window that ends exactly on a zero, meaningful
-    /// on a field with a single sheet. Per ray, for a decided miss: the signed `g` of the first live sheet (by index)
-    /// at the march's last sample, which is at `tmax`, the shader's own value at the shader's own point. NaN for a
-    /// hit, an undecided ray, or a last sample in no sheet's box; a reader that expects a value counts NaN as a
-    /// failure. Not a distance and not a decision: nothing in the march reads it.
+    /// on a field with a single sheet. Per ray, for a hit or a decided miss: the signed `g` of the first live sheet
+    /// (by index) at the march's last sample (the end of the step that decided; `tmax` for a decided miss), the
+    /// shader's own value at the shader's own point. NaN for an undecided ray or a last sample in no sheet's box; a
+    /// reader that expects a value counts NaN as a failure. Not a distance and not a decision: nothing in the march
+    /// reads it.
     pub ray_end_g: Vec<f32>,
+    /// Diagnostics only, the same scope as [`Self::ray_end_g`]: per ray, the rule that decided it, as
+    /// [`super::SheetField::march_decision`] reports it on the CPU (an end-sign change or a root of the cell walk for
+    /// a hit, no crossing for a decided miss); `None` for an undecided ray.
+    pub ray_decided_by: Vec<Option<super::DecidedBy>>,
 }
 
 #[derive(Debug)]
@@ -1704,6 +1709,7 @@ impl GpuSheetField {
             ray_work: vec![0; n],
             ray_discarded: vec![0; n],
             ray_end_g: vec![f32::NAN; n],
+            ray_decided_by: vec![None; n],
             ..MarchStats::default()
         };
         let block = self.control.lock().map_or(SPREAD_BLOCK, |c| c.spread_block);
@@ -1903,7 +1909,18 @@ impl GpuSheetField {
             if u64::from(work) * 2 >= u64::from(budget) {
                 stats.over_half_budget += 1;
             }
-            if kind == 1 && r[0][3] != 0.0 {
+            // the final path's packed flags (the shader's third word of the third vec4)
+            let flags = r[2][2] as u32;
+            if matches!(kind, 0 | 1) {
+                stats.ray_end_g[i] = if flags & 4 == 0 { f32::NAN } else { r[0][3] };
+                stats.ray_decided_by[i] = match (flags >> 3) & 3 {
+                    1 => Some(super::DecidedBy::EndSign),
+                    2 => Some(super::DecidedBy::Root),
+                    3 => Some(super::DecidedBy::NoCrossing),
+                    _ => None,
+                };
+            }
+            if kind == 1 && flags & 2 != 0 {
                 // an attribute the hit needed is outside its band: that attribute is None for this ray (as on the
                 // CPU), counted, and the batch goes on
                 stats.band_misses += 1;
@@ -1913,13 +1930,10 @@ impl GpuSheetField {
                     t: r[0][0],
                     sheet: r[0][2] as usize,
                     normal: Vec3::new(r[1][0], r[1][1], r[1][2]),
-                    uv: (r[2][2] != 0.0).then_some([r[2][0], r[2][1]]),
+                    uv: (flags & 1 != 0).then_some([r[2][0], r[2][1]]),
                     attr_normal: (r[3][3] != 0.0).then(|| Vec3::new(r[3][0], r[3][1], r[3][2])),
                 }),
-                0 => {
-                    stats.ray_end_g[i] = if r[3][1] == 0.0 { f32::NAN } else { r[3][0] };
-                    MarchResult::Miss
-                }
+                0 => MarchResult::Miss,
                 2 => MarchResult::Undecided,
                 6 => return Err(unfinished_walk(i)),
                 5 => {
@@ -2785,15 +2799,18 @@ fn march_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     var bfloor = floor_step;
     var bwork = work;
     var slice_end = false;
-    // the signed g of the first live sheet at the ray's last sample, and whether there was one (read back for a miss)
+    // the signed g of the first live sheet at the ray's last sample, whether there was one, and the rule that decided a
+    // hit (1 an end-sign change, 2 a root of the floor step's cell walk); read back for a hit and a decided miss
     var g_end = 0.0;
     var has_end = 0.0;
+    var hit_by = 0u;
     for (var step = step0; step < U.steps; step = step + 1u) { if (!tick()) { break; }
         if (overflow) { break; }
         let p = o + d * t;
         let dd = eval_union(p).f;
         var thit = 1e30;
         var khit = 0u;
+        var by_step = 0u;
         var cur_k: array<u32, __MAX_LIVE__>;
         var cur_g: array<f32, __MAX_LIVE__>;
         var cur_s: array<f32, __MAX_LIVE__>;
@@ -2820,7 +2837,7 @@ fn march_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             if (floor_step) {
                 let wr = walk_first_root(k, o, d, tprev, t);
                 if (wr.x == 3.0) { kind = 4; walk_out = true; break; }
-                if (wr.x == 1.0 && wr.y < thit) { thit = wr.y; khit = k; }
+                if (wr.x == 1.0 && wr.y < thit) { thit = wr.y; khit = k; by_step = 2u; }
                 // a crossing exists when the step's ends have opposite signs, whatever the walk located (the CPU march)
                 if (wr.x == 0.0 && ((gc < 0.0) != (gp < 0.0))) {
                     var fa = tprev; var fb = t; var gfa = gp;
@@ -2830,7 +2847,7 @@ fn march_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                         if ((gm < 0.0) == (gfa < 0.0)) { fa = m; gfa = gm; } else { fb = m; }
                     }
                     let tm = 0.5 * (fa + fb);
-                    if (tm < thit && crossing_inside(k, o + d * tm)) { thit = tm; khit = k; }
+                    if (tm < thit && crossing_inside(k, o + d * tm)) { thit = tm; khit = k; by_step = 1u; }
                 }
                 continue;
             }
@@ -2843,11 +2860,11 @@ fn march_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 if ((gm < 0.0) == (ga < 0.0)) { a = mid; ga = gm; } else { b = mid; }
             }
             let tm = 0.5 * (a + b);
-            if (tm < thit && crossing_inside(k, o + d * tm)) { thit = tm; khit = k; }
+            if (tm < thit && crossing_inside(k, o + d * tm)) { thit = tm; khit = k; by_step = 1u; }
         }
         if (n_cur > 0u) { g_end = cur_g[0]; has_end = 1.0; } else { has_end = 0.0; }
         if (overflow || walk_out) { break; }
-        if (thit < 1e29) { t = thit; own = khit; kind = 1; break; }
+        if (thit < 1e29) { t = thit; own = khit; kind = 1; hit_by = by_step; break; }
         tprev = t;
         for (var j = 0u; j < MAX_LIVE; j = j + 1u) { if (!tick()) { break; } if (j >= n_cur) { break; } prev_k[j] = cur_k[j]; prev_g[j] = cur_g[j]; prev_s[j] = cur_s[j]; prev_l[j] = cur_l[j]; }
         n_prev = n_cur;
@@ -2903,11 +2920,15 @@ fn march_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (walk_unfinished) { OUT[4u * i] = vec4<f32>(0.0, 6.0, 0.0, 0.0); return; }
     if (overflow) { OUT[4u * i] = vec4<f32>(0.0, 3.0, 0.0, 0.0); return; }
     if (unsorted) { OUT[4u * i] = vec4<f32>(0.0, 5.0, 0.0, 0.0); return; }
-    OUT[4u * i] = vec4<f32>(t, f32(kind), f32(own), miss);
+    // the last sample's g (MarchStats::ray_end_g); the third word packs small integers, exact in f32: bit 0 uv
+    // present, bit 1 a band miss, bit 2 a last sample in a sheet's box, bits 3-4 the rule that decided (1 end sign,
+    // 2 root, 3 no crossing; MarchStats::ray_decided_by)
+    let decided = select(hit_by, 3u, kind == 0);
+    let flags = uv.z + 2.0 * miss + 4.0 * has_end + 8.0 * f32(decided);
+    OUT[4u * i] = vec4<f32>(t, f32(kind), f32(own), g_end);
     OUT[4u * i + 1u] = vec4<f32>(nrm, bitcast<f32>(work));
-    OUT[4u * i + 2u] = vec4<f32>(uv.xy, uv.z, bitcast<f32>(wbase));
-    // a miss has no attribute normal: its last word pair carries the end sample's g instead (MarchStats::ray_end_g)
-    OUT[4u * i + 3u] = select(an, vec4<f32>(g_end, has_end, 0.0, 0.0), kind == 0);
+    OUT[4u * i + 2u] = vec4<f32>(uv.xy, flags, bitcast<f32>(wbase));
+    OUT[4u * i + 3u] = an;
 }
 ";
 
@@ -3383,8 +3404,8 @@ mod shader_validate {
         );
         let src = super::march_shader_margin(super::MAX_LIVE_SHEETS, 0.0);
         let moved = src.replacen(
-            "    OUT[4u * i] = vec4<f32>(t, f32(kind), f32(own), miss);",
-            "    let late_ = sample_sheet(0u, vec3<f32>(0.0), 2u);\n    OUT[4u * i] = vec4<f32>(t, f32(kind), f32(own), miss);",
+            "    OUT[4u * i] = vec4<f32>(t, f32(kind), f32(own), g_end);",
+            "    let late_ = sample_sheet(0u, vec3<f32>(0.0), 2u);\n    OUT[4u * i] = vec4<f32>(t, f32(kind), f32(own), g_end);",
             1,
         );
         let (late, _) =
