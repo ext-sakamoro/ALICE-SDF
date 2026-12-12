@@ -332,3 +332,35 @@ fn degenerate_inputs_give_their_stated_result() {
     assert!(quantise(&far, DVec3::ZERO, 0.25).is_none());
     assert!(quantise(&far, DVec3::ZERO, 0.31).is_some());
 }
+
+// oracle: the mirror of the straight rim: the sheet lies on x > 0.15 (its inner point at x = 1), so d_b = 0.15 - x,
+// positive on the -x side; a rim plane whose normal is not turned away from the sheet gives the opposite sign
+#[test]
+fn a_rim_on_the_other_side_turns_d_b_with_it() {
+    let f = quad(
+        DVec3::new(0.15, -1.0, 0.0),
+        DVec3::new(2.0, -1.0, 0.0),
+        DVec3::new(2.0, 2.0, 0.0),
+        DVec3::new(0.15, 2.0, 0.0),
+    )
+    .to_vec();
+    let rim = [RimSeg {
+        a: DVec3::new(0.15, -1.0, 0.0),
+        b: DVec3::new(0.15, 2.0, 0.0),
+        n: DVec3::Z,
+        inner: DVec3::new(1.0, 0.0, 0.0),
+    }];
+    let b = build_cell(&f, &rim, LO, HI, 0);
+    let r = rec_of(&b);
+    assert_eq!((r.planes.len(), r.rims.len()), (1, 1), "{r:?}");
+    for x in [0.02, 0.1, 0.2, 0.24] {
+        let p = DVec3::new(x, 0.1, 0.0);
+        assert!(
+            (r.d_b(p) - (0.15 - x)).abs() <= 2.0 * position_bound(0.25),
+            "d_b {} at {p}",
+            r.d_b(p)
+        );
+    }
+    assert!(r.accepts(DVec3::new(0.2, 0.1, 0.0), 0.02));
+    assert!(!r.accepts(DVec3::new(0.1, 0.1, 0.0), 0.02));
+}
