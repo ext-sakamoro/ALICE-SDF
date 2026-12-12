@@ -7,6 +7,7 @@
 //!   levels, so the zero may move by up to 2/510 = 3.92e-3 (the documented bound);
 //! - on grid: node values chosen as whole levels with z = 0 on a node whose level is 0 exactly: the zero stays at
 //!   z = 0 within the f32 rounding of the dequantised value (1e-6).
+//!
 //! The zero is found by bisecting the sign of `eval`'s `g` along z (f64 in z, eval only, no march).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -33,14 +34,14 @@ fn zero_z(f: &SheetField, x: f32, y: f32, a: f64, b: f64) -> f64 {
     let na = neg(lo);
     assert_ne!(na, neg(hi), "no sign change of g in [{a}, {b}]");
     for _ in 0..60 {
-        let m = 0.5 * (lo + hi);
+        let m = lo.midpoint(hi);
         if neg(m) == na {
             lo = m;
         } else {
             hi = m;
         }
     }
-    0.5 * (lo + hi)
+    lo.midpoint(hi)
 }
 
 const POINTS: [(f32, f32); 4] = [(0.31, 0.17), (-1.2, 0.9), (1.4, -1.1), (0.0, 0.0)];
