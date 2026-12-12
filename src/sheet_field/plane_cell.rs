@@ -79,9 +79,29 @@ pub struct PlaneRecord {
     pub planes: Vec<Plane>,
     /// The combine rule.
     pub combine: Combine,
-    /// The rim planes, each paired with the surface plane it bounds.
+    /// The rim planes, each paired with the surface plane it bounds, in the order of their surface plane.
     pub rims: Vec<RimPlane>,
+    /// Per surface plane, where its d_b comes from.
+    pub rim_combine: Vec<RimSide>,
 }
+
+/// Where a surface plane's d_b comes from in a record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RimSide {
+    /// No rim reaches it in the cell: d_b is the certified inside value [`D_B_INSIDE`] (design §3).
+    Inside,
+    /// The rim line is past the whole cell on the outside (a rim-cover cell beyond the rim whose rim plane lies outside
+    /// the cell's offset range, every cell corner over `EPS_SEAM` from it): d_b is the certified outside value
+    /// [`D_B_OUTSIDE`].
+    Outside,
+    /// The combine of its own rim planes (indices count among the rim planes paired with it).
+    Planes(Combine),
+}
+
+/// d_b of a record plane with no rim plane: the certified "inside" constant (design §3, `<= -EPS_SEAM`).
+pub const D_B_INSIDE: f64 = -EPS_SEAM;
+/// d_b of a record plane whose rim lies past the whole cell: the certified "outside" constant (`> EPS_SEAM`).
+pub const D_B_OUTSIDE: f64 = 2.0 * EPS_SEAM;
 
 /// A rim plane: the plane through a rim line that contains the normal of the surface plane it bounds, normal pointing
 /// out of the sheet, so on that surface plane it is the in-plane signed distance to the rim.
@@ -107,51 +127,204 @@ pub struct RimSeg {
     pub inner: DVec3,
 }
 
-/// How far quantisation can move a plane anywhere in a cell of size `h` (design rev 4 §2, bound 3).
+/// The largest angle (rad) between a unit normal and its octahedral 2 x 12-bit code read back (design §2, bound 3).
+pub const NORMAL_ANGLE_ERR: f64 = 7.7e-4;
+const OCT_MAX: f64 = 4095.0;
+const OFF_MAX: f64 = 65535.0;
+
+/// How far quantisation can move a plane anywhere in a cell of size `h` (design rev 4 §2, bound 3):
+/// `diag(cell) * angle_err + h / 2^15`.
 #[must_use]
-pub fn position_bound(_h: f64) -> f64 {
-    todo!("position_bound")
+pub fn position_bound(h: f64) -> f64 {
+    3f64.sqrt() * h * NORMAL_ANGLE_ERR + h / 32768.0
+}
+
+fn sign1(v: f64) -> f64 {
+    if v < 0.0 {
+        -1.0
+    } else {
+        1.0
+    }
+}
+
+/// The octahedral coordinates of a unit vector, in [-1, 1]^2.
+fn oct_enc(n: DVec3) -> (f64, f64) {
+    let l1 = n.x.abs() + n.y.abs() + n.z.abs();
+    let (x, y) = (n.x / l1, n.y / l1);
+    if n.z < 0.0 {
+        ((1.0 - y.abs()) * sign1(x), (1.0 - x.abs()) * sign1(y))
+    } else {
+        (x, y)
+    }
+}
+
+fn oct_dec(qx: u16, qy: u16) -> DVec3 {
+    let (qx, qy) = oct_canonical(qx, qy);
+    let (x, y) = (
+        f64::from(qx) / OCT_MAX * 2.0 - 1.0,
+        f64::from(qy) / OCT_MAX * 2.0 - 1.0,
+    );
+    let z = 1.0 - x.abs() - y.abs();
+    let (x, y) = if z < 0.0 {
+        ((1.0 - y.abs()) * sign1(x), (1.0 - x.abs()) * sign1(y))
+    } else {
+        (x, y)
+    };
+    DVec3::new(x, y, z).normalize()
+}
+
+/// One code per normal: on the octahedron's fold edge (`x` or `y` code at 0 or the top) decoding drops the other
+/// coordinate's sign, so the two mirrored codes stand for the same normal; keep the one in the upper half. Decoding goes
+/// through this too, so mirrored codes read back bit for bit the same normal.
+fn oct_canonical(qx: u16, qy: u16) -> (u16, u16) {
+    let top = OCT_MAX as u16;
+    let mut q = (qx, qy);
+    if q.0 == 0 || q.0 == top {
+        q.1 = q.1.max(top - q.1);
+    }
+    if q.1 == 0 || q.1 == top {
+        q.0 = q.0.max(top - q.0);
+    }
+    q
 }
 
 /// The plane quantised for the cell of centre `c` and size `h`: the stored code (octahedral normal 2 x 12 bits, offset
-/// 16 bits over [-h, h] from the centre) and the plane it reads back as. `None` when the plane misses the cell's range.
+/// 16 bits over [-h, h] from the centre) and the plane it reads back as. The normal code is the nearest of the 4 grid
+/// points around the encoded value (by angle; ties to the lower code); the read-back plane passes through the original
+/// plane's foot point of the centre, up to the offset step. `None` when that foot point is farther than `h` from the
+/// centre along the normal.
 #[must_use]
-pub fn quantise(_p: &Plane, _c: DVec3, _h: f64) -> Option<([u16; 3], Plane)> {
-    todo!("quantise")
+pub fn quantise(p: &Plane, c: DVec3, h: f64) -> Option<([u16; 3], Plane)> {
+    let (ex, ey) = oct_enc(p.n);
+    let gx = (ex + 1.0) * 0.5 * OCT_MAX;
+    let gy = (ey + 1.0) * 0.5 * OCT_MAX;
+    let mut best: Option<(f64, u16, u16)> = None;
+    for qx in [gx.floor(), gx.ceil()] {
+        for qy in [gy.floor(), gy.ceil()] {
+            let (qx, qy) = (qx.clamp(0.0, OCT_MAX) as u16, qy.clamp(0.0, OCT_MAX) as u16);
+            let ang = oct_dec(qx, qy).dot(p.n);
+            if best.is_none_or(|b| ang > b.0) {
+                best = Some((ang, qx, qy));
+            }
+        }
+    }
+    let (_, qx, qy) = best?;
+    let (qx, qy) = oct_canonical(qx, qy);
+    let nq = oct_dec(qx, qy);
+    let foot = c - p.n * p.eval(c);
+    let e = nq.dot(foot - c);
+    if !(e.abs() <= h) {
+        return None;
+    }
+    let qd = ((e / h + 1.0) * 0.5 * OFF_MAX).round().clamp(0.0, OFF_MAX) as u16;
+    let eq = (f64::from(qd) / OFF_MAX * 2.0 - 1.0) * h;
+    Some((
+        [qx, qy, qd],
+        Plane {
+            n: nq,
+            d: nq.dot(c) + eq,
+        },
+    ))
+}
+
+/// The value of a combine over planes `p` at `x`.
+fn combine_eval(cb: Combine, p: &dyn Fn(usize) -> f64) -> f64 {
+    match cb {
+        Combine::One => p(0),
+        Combine::Max2 => p(0).law_max(p(1)),
+        Combine::Min2 => p(0).law_min(p(1)),
+        Combine::Max3 => p(0).law_max(p(1)).law_max(p(2)),
+        Combine::Min3 => p(0).law_min(p(1)).law_min(p(2)),
+        Combine::MaxMin(a, b, c) => p(a as usize).law_max(p(b as usize).law_min(p(c as usize))),
+        Combine::MinMax(a, b, c) => p(a as usize).law_min(p(b as usize).law_max(p(c as usize))),
+    }
+}
+
+/// The index of the plane whose value a combine takes at the planes' values `p` (ties to the lower index).
+fn combine_select(cb: Combine, p: &dyn Fn(usize) -> f64) -> usize {
+    let arg = |ks: &[usize], max: bool| {
+        ks.iter().copied().fold(ks[0], |b, k| {
+            let better = if max { p(k) > p(b) } else { p(k) < p(b) };
+            if better {
+                k
+            } else {
+                b
+            }
+        })
+    };
+    match cb {
+        Combine::One => 0,
+        Combine::Max2 => arg(&[0, 1], true),
+        Combine::Min2 => arg(&[0, 1], false),
+        Combine::Max3 => arg(&[0, 1, 2], true),
+        Combine::Min3 => arg(&[0, 1, 2], false),
+        Combine::MaxMin(a, b, c) => {
+            let (a, b, c) = (a as usize, b as usize, c as usize);
+            let inner = arg(&[b.min(c), b.max(c)], false);
+            if p(a) >= p(inner) {
+                a
+            } else {
+                inner
+            }
+        }
+        Combine::MinMax(a, b, c) => {
+            let (a, b, c) = (a as usize, b as usize, c as usize);
+            let inner = arg(&[b.min(c), b.max(c)], true);
+            if p(a) <= p(inner) {
+                a
+            } else {
+                inner
+            }
+        }
+    }
 }
 
 impl PlaneRecord {
     /// The combine of the rim planes paired with surface plane `i`; `None` when it has none.
     #[must_use]
-    pub fn rim_combine_of(&self, _i: usize) -> Option<Combine> {
-        todo!("rim_combine_of")
+    pub fn rim_combine_of(&self, i: usize) -> Option<Combine> {
+        match self.rim_combine.get(i) {
+            Some(RimSide::Planes(cb)) => Some(*cb),
+            _ => None,
+        }
     }
 
-    /// `d_b(x)`: the combine of the rim planes paired with the surface plane the combine selects at `x`.
+    /// The surface plane the combine selects at `x`.
     #[must_use]
-    pub fn d_b(&self, _x: DVec3) -> f64 {
-        todo!("d_b")
+    pub fn selected(&self, x: DVec3) -> usize {
+        combine_select(self.combine, &|i| self.planes[i].eval(x))
+    }
+
+    /// `d_b(x)`: the combine of the rim planes paired with the surface plane the combine selects at `x`;
+    /// [`D_B_INSIDE`] when that plane has none.
+    #[must_use]
+    pub fn d_b(&self, x: DVec3) -> f64 {
+        let i = self.selected(x);
+        match self.rim_combine[i] {
+            RimSide::Inside => D_B_INSIDE,
+            RimSide::Outside => D_B_OUTSIDE,
+            RimSide::Planes(cb) => {
+                let own: Vec<&Plane> = self
+                    .rims
+                    .iter()
+                    .filter(|r| usize::from(r.surface) == i)
+                    .map(|r| &r.plane)
+                    .collect();
+                combine_eval(cb, &|k| own[k].eval(x))
+            }
+        }
     }
 
     /// The acceptance of a crossing at `x` (design §3): `|s| <= tau_s` and `d_b <= EPS_SEAM`.
     #[must_use]
-    pub fn accepts(&self, _x: DVec3, _tau_s: f64) -> bool {
-        todo!("accepts")
+    pub fn accepts(&self, x: DVec3, tau_s: f64) -> bool {
+        self.s(x).abs() <= tau_s && self.d_b(x) <= EPS_SEAM
     }
 
     /// `s(x)`: the combine of the planes' signed distances.
     #[must_use]
     pub fn s(&self, x: DVec3) -> f64 {
-        let p = |i: usize| self.planes[i].eval(x);
-        match self.combine {
-            Combine::One => p(0),
-            Combine::Max2 => p(0).law_max(p(1)),
-            Combine::Min2 => p(0).law_min(p(1)),
-            Combine::Max3 => p(0).law_max(p(1)).law_max(p(2)),
-            Combine::Min3 => p(0).law_min(p(1)).law_min(p(2)),
-            Combine::MaxMin(a, b, c) => p(a as usize).law_max(p(b as usize).law_min(p(c as usize))),
-            Combine::MinMax(a, b, c) => p(a as usize).law_min(p(b as usize).law_max(p(c as usize))),
-        }
+        combine_eval(self.combine, &|i| self.planes[i].eval(x))
     }
 }
 
@@ -383,39 +556,29 @@ fn group(polys: Vec<(Vec<DVec3>, DVec3)>) -> Vec<Group> {
     groups
 }
 
-/// Pair convexity: Some(true) convex (each group below the other's plane), Some(false) concave, None neither.
-fn convexity(a: &Group, b: &Group) -> Option<bool> {
-    let below = |g: &Group, h: &Group| {
-        h.polys
-            .iter()
-            .flatten()
-            .all(|v| g.plane.eval(*v) <= GROUP_TOL)
-    };
-    let above = |g: &Group, h: &Group| {
-        h.polys
-            .iter()
-            .flatten()
-            .all(|v| g.plane.eval(*v) >= -GROUP_TOL)
-    };
-    if below(a, b) && below(b, a) {
+/// Pair convexity of two planes and the points they were fitted to: Some(true) convex (each set below the other's
+/// plane), Some(false) concave (each above), None neither.
+fn convexity(pa: &Plane, a: &[DVec3], pb: &Plane, b: &[DVec3]) -> Option<bool> {
+    let below = |p: &Plane, pts: &[DVec3]| pts.iter().all(|v| p.eval(*v) <= GROUP_TOL);
+    let above = |p: &Plane, pts: &[DVec3]| pts.iter().all(|v| p.eval(*v) >= -GROUP_TOL);
+    if below(pa, b) && below(pb, a) {
         Some(true)
-    } else if above(a, b) && above(b, a) {
+    } else if above(pa, b) && above(pb, a) {
         Some(false)
     } else {
         None
     }
 }
 
-fn combine_of(gs: &[Group]) -> Option<Combine> {
-    match gs.len() {
+/// The combine of up to 3 planes from the convexity of each pair (the same rule for surface planes and, over the sheet
+/// outline, for rim planes: a convex outline corner is the intersection of the inside half-planes, so `max`).
+fn combine_of(planes: &[Plane], pts: &[Vec<DVec3>]) -> Option<Combine> {
+    let cv = |i: usize, j: usize| convexity(&planes[i], &pts[i], &planes[j], &pts[j]);
+    match planes.len() {
         1 => Some(Combine::One),
-        2 => convexity(&gs[0], &gs[1]).map(|cv| if cv { Combine::Max2 } else { Combine::Min2 }),
+        2 => cv(0, 1).map(|c| if c { Combine::Max2 } else { Combine::Min2 }),
         3 => {
-            let e = [
-                (1u8, 2u8, convexity(&gs[1], &gs[2])?),
-                (0, 2, convexity(&gs[0], &gs[2])?),
-                (0, 1, convexity(&gs[0], &gs[1])?),
-            ];
+            let e = [(1u8, 2u8, cv(1, 2)?), (0, 2, cv(0, 2)?), (0, 1, cv(0, 1)?)];
             let nconv = e.iter().filter(|x| x.2).count();
             match nconv {
                 3 => Some(Combine::Max3),
@@ -456,67 +619,274 @@ fn plane_in_box(pl: &Plane, lo: DVec3, hi: DVec3) -> Vec<DVec3> {
     clip_box(&sq, lo, hi)
 }
 
-/// Certificate (coverage + no extra zero set). `rim` = the rim crosses the box (skip the area check).
-fn certify(rec: &PlaneRecord, gs: &[Group], lo: DVec3, hi: DVec3, rim: bool) -> Result<(), String> {
-    for (i, g) in gs.iter().enumerate() {
-        for v in g.polys.iter().flatten() {
+/// A half-space `p <= 0` (`le`) or `p >= 0`.
+type Half = (Plane, bool);
+
+fn clip_term(poly: &[DVec3], term: &[Half]) -> Vec<DVec3> {
+    term.iter().fold(poly.to_vec(), |p, (pl, le)| {
+        if p.is_empty() {
+            p
+        } else if *le {
+            clip_half(&p, pl.n, pl.d)
+        } else {
+            clip_half(&p, -pl.n, -pl.d)
+        }
+    })
+}
+
+/// The area of the union of the terms (each an intersection of half-spaces) inside `poly`, by inclusion-exclusion.
+fn union_area(poly: &[DVec3], terms: &[Vec<Half>]) -> f64 {
+    let n = terms.len();
+    let mut total = 0.0;
+    for mask in 1u32..(1u32 << n) {
+        let all: Vec<Half> = (0..n)
+            .filter(|k| mask >> k & 1 == 1)
+            .flat_map(|k| terms[k].iter().copied())
+            .collect();
+        let a = area(&clip_term(poly, &all));
+        if mask.count_ones() % 2 == 1 {
+            total += a;
+        } else {
+            total -= a;
+        }
+    }
+    total
+}
+
+/// Where, on plane `i`'s zero set, the combine's zero comes from plane `i` (a union of half-space intersections).
+fn selected_terms(planes: &[Plane], cb: Combine, i: usize) -> Vec<Vec<Half>> {
+    let le = |j: usize| (planes[j], true);
+    let ge = |j: usize| (planes[j], false);
+    let others = || (0..planes.len()).filter(move |&j| j != i);
+    match cb {
+        Combine::One => vec![vec![]],
+        Combine::Max2 | Combine::Max3 => vec![others().map(le).collect()],
+        Combine::Min2 | Combine::Min3 => vec![others().map(ge).collect()],
+        Combine::MaxMin(a, b, c) => {
+            let (a, b, c) = (a as usize, b as usize, c as usize);
+            if i == a {
+                vec![vec![le(b)], vec![le(c)]]
+            } else {
+                let o = if i == b { c } else { b };
+                vec![vec![ge(o), le(a)]]
+            }
+        }
+        Combine::MinMax(a, b, c) => {
+            let (a, b, c) = (a as usize, b as usize, c as usize);
+            if i == a {
+                vec![vec![ge(b)], vec![ge(c)]]
+            } else {
+                let o = if i == b { c } else { b };
+                vec![vec![le(o), ge(a)]]
+            }
+        }
+    }
+}
+
+/// Where a combine of planes is `<= 0`, as a union of half-space intersections.
+fn nonpositive_terms(planes: &[Plane], cb: Combine) -> Vec<Vec<Half>> {
+    let le = |j: usize| (planes[j], true);
+    match cb {
+        Combine::One => vec![vec![le(0)]],
+        Combine::Max2 | Combine::Max3 => vec![(0..planes.len()).map(le).collect()],
+        Combine::Min2 | Combine::Min3 => (0..planes.len()).map(|j| vec![le(j)]).collect(),
+        Combine::MaxMin(a, b, c) => {
+            let (a, b, c) = (a as usize, b as usize, c as usize);
+            vec![vec![le(a), le(b)], vec![le(a), le(c)]]
+        }
+        Combine::MinMax(a, b, c) => {
+            let (a, b, c) = (a as usize, b as usize, c as usize);
+            vec![vec![le(a)], vec![le(b), le(c)]]
+        }
+    }
+}
+
+/// Certificate of a record (design §2, on the quantised planes):
+/// - coverage: every facet vertex of group `i` has `|s| <= 2 GROUP_TOL`;
+/// - accepted zero set: per surface plane `i`, the part of its zero set inside the box where the combine selects it
+///   and its own `d_b <= 0` has the area of group `i`'s facets, within a band of `2 GROUP_TOL` around the polygon's
+///   boundary. This holds also where the rim crosses the cell: the rim planes cut the extension past the rim, so a rim
+///   plane away from the facets' edge fails here.
+fn certify(
+    rec: &PlaneRecord,
+    facets: &[Vec<Vec<DVec3>>],
+    lo: DVec3,
+    hi: DVec3,
+) -> Result<(), String> {
+    for (i, polys) in facets.iter().enumerate() {
+        for v in polys.iter().flatten() {
             let s = rec.s(*v);
             if s.abs() > 2.0 * GROUP_TOL {
                 return Err(format!("coverage: group {i} vertex at |s| {:.3e}", s.abs()));
             }
         }
     }
-    if rim {
-        return Ok(());
-    }
-    // no extra zero set: per plane, the selected zero region's area against its facets' area
-    for (i, g) in gs.iter().enumerate() {
+    for (i, polys) in facets.iter().enumerate() {
         let z = plane_in_box(&rec.planes[i], lo, hi);
         if z.len() < 3 {
             continue;
         }
-        let sel = selected_area(rec, i, &z);
-        let fac: f64 = g.polys.iter().map(|p| area(p)).sum();
+        let sel = selected_terms(&rec.planes, rec.combine, i);
+        let inside: Vec<Vec<Half>> = match rec.rim_combine[i] {
+            RimSide::Inside => vec![vec![]],
+            RimSide::Outside => Vec::new(),
+            RimSide::Planes(cb) => {
+                let own: Vec<Plane> = rec
+                    .rims
+                    .iter()
+                    .filter(|r| usize::from(r.surface) == i)
+                    .map(|r| r.plane)
+                    .collect();
+                nonpositive_terms(&own, cb)
+            }
+        };
+        let terms: Vec<Vec<Half>> = sel
+            .iter()
+            .flat_map(|a| {
+                inside
+                    .iter()
+                    .map(move |b| a.iter().chain(b).copied().collect())
+            })
+            .collect();
+        let acc = union_area(&z, &terms);
+        let fac: f64 = polys.iter().map(|p| area(p)).sum();
         let band = 2.0 * GROUP_TOL * perimeter(&z);
-        if (sel - fac).abs() > band {
+        if (acc - fac).abs() > band {
             return Err(format!(
-                "extra zero set: plane {i} selects {sel:.4e} vs facets {fac:.4e} (band {band:.2e})"
+                "accepted zero set: plane {i} accepts {acc:.4e} vs facets {fac:.4e} (band {band:.2e})"
             ));
         }
     }
     Ok(())
 }
 
-/// Area of the part of plane `i`'s in-box polygon `z` where the combine's zero comes from plane `i`.
-fn selected_area(rec: &PlaneRecord, i: usize, z: &[DVec3]) -> f64 {
-    let pl = &rec.planes;
-    let le = |p: &[DVec3], j: usize| clip_half(p, pl[j].n, pl[j].d);
-    let ge = |p: &[DVec3], j: usize| clip_half(p, -pl[j].n, -pl[j].d);
-    let others = |k: usize| (0..pl.len()).filter(move |&j| j != k);
-    match rec.combine {
-        Combine::One => area(z),
-        Combine::Max2 | Combine::Max3 => area(&others(i).fold(z.to_vec(), |p, j| le(&p, j))),
-        Combine::Min2 | Combine::Min3 => area(&others(i).fold(z.to_vec(), |p, j| ge(&p, j))),
-        Combine::MaxMin(a, b, c) => {
-            let (a, b, c) = (a as usize, b as usize, c as usize);
-            if i == a {
-                // pa = 0 and min(pb, pc) <= 0: union of {pb <= 0} and {pc <= 0}
-                area(&le(z, b)) + area(&le(z, c)) - area(&le(&le(z, b), c))
-            } else {
-                let o = if i == b { c } else { b };
-                area(&le(&ge(z, o), a))
+/// The rim plane of a rim line through `pts` (at least 2 points) lifted along `n`: its normal is in the surface plane
+/// (perpendicular to `n` and to the line), pointing away from `inner`.
+fn rim_plane(pts: &[DVec3], n: DVec3, inner: DVec3) -> Plane {
+    let c = pts.iter().copied().sum::<DVec3>() / pts.len() as f64;
+    let t = if n.x.abs() < 0.9 { DVec3::X } else { DVec3::Y };
+    let u = n.cross(t).normalize();
+    let w = n.cross(u);
+    // 2D principal direction of the points in the plane basis (u, w)
+    let (mut suu, mut suw, mut sww) = (0.0, 0.0, 0.0);
+    for p in pts {
+        let d = *p - c;
+        let (a, b) = (d.dot(u), d.dot(w));
+        suu += a * a;
+        suw += a * b;
+        sww += b * b;
+    }
+    let th = 0.5 * (2.0 * suw).atan2(suu - sww);
+    let dir = u * th.cos() + w * th.sin();
+    let mut m = dir.cross(n).normalize_or_zero();
+    if m.dot(inner - c) > 0.0 {
+        m = -m;
+    }
+    Plane { n: m, d: m.dot(c) }
+}
+
+/// One surface group's rim lines inside the box: the rim segments assigned to it, clipped to the box, grouped into lines
+/// within GROUP_TOL (longest first). Each line: its points and the inner point of its first segment.
+fn rim_lines(segs: &[(Vec<DVec3>, DVec3)], n: DVec3) -> Vec<(Vec<DVec3>, Plane)> {
+    let mut idx: Vec<usize> = (0..segs.len()).collect();
+    let len = |k: usize| (segs[k].0[1] - segs[k].0[0]).length();
+    idx.sort_by(|&a, &b| len(b).total_cmp(&len(a)).then(a.cmp(&b)));
+    let mut lines: Vec<(Vec<DVec3>, DVec3, Plane)> = Vec::new();
+    for k in idx {
+        let (pts, inner) = &segs[k];
+        let mut placed = false;
+        for l in &mut lines {
+            let mut all = l.0.clone();
+            all.extend(pts.iter().copied());
+            let pl = rim_plane(&all, n, l.1);
+            if all.iter().all(|v| pl.eval(*v).abs() <= GROUP_TOL) && pl.eval(*inner) < 0.0 {
+                l.0 = all;
+                l.2 = pl;
+                placed = true;
+                break;
             }
         }
-        Combine::MinMax(a, b, c) => {
-            let (a, b, c) = (a as usize, b as usize, c as usize);
-            if i == a {
-                area(&ge(z, b)) + area(&ge(z, c)) - area(&ge(&ge(z, b), c))
-            } else {
-                let o = if i == b { c } else { b };
-                area(&ge(&le(z, o), a))
-            }
+        if !placed {
+            lines.push((pts.clone(), *inner, rim_plane(pts, n, *inner)));
         }
     }
+    lines.into_iter().map(|(p, _, pl)| (p, pl)).collect()
+}
+
+/// The quantised record of surface planes `planes` (with their facets and normal sides) and the rim segments `rims`
+/// (already clipped: two points each, with the face normal and inner point), or why it cannot be made.
+fn make_record(
+    planes: &[Plane],
+    pts: &[Vec<DVec3>],
+    rims: &[RimSeg],
+    lo: DVec3,
+    hi: DVec3,
+) -> Result<PlaneRecord, String> {
+    let (c, h) = (0.5 * (lo + hi), (hi - lo).max_element());
+    if position_bound(h) > GROUP_TOL {
+        return Err(format!("cell size {h} over the position bound"));
+    }
+    let combine = combine_of(planes, pts).ok_or("a pair of groups crosses inside the cell")?;
+    let q: Vec<Plane> = planes
+        .iter()
+        .map(|p| quantise(p, c, h).map(|x| x.1))
+        .collect::<Option<_>>()
+        .ok_or("a surface plane outside the cell's offset range")?;
+    // assign each rim segment to the surface plane it lies on, on the side of its face's normal
+    let mut per: Vec<Vec<(Vec<DVec3>, DVec3)>> = vec![Vec::new(); q.len()];
+    for r in rims {
+        let seg = [r.a, r.b];
+        let best = (0..q.len())
+            .filter(|&i| q[i].n.dot(r.n) > 0.0)
+            .map(|i| {
+                (
+                    i,
+                    seg.iter().map(|v| q[i].eval(*v).abs()).fold(0.0, f64::max),
+                )
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+        match best {
+            Some((i, dev)) if dev <= GROUP_TOL => per[i].push((seg.to_vec(), r.inner)),
+            _ => return Err("a rim segment off every surface plane".to_string()),
+        }
+    }
+    let mut out_rims = Vec::new();
+    let mut rim_combine = Vec::new();
+    for (i, segs) in per.iter().enumerate() {
+        if segs.is_empty() {
+            rim_combine.push(RimSide::Inside);
+            continue;
+        }
+        let lines = rim_lines(segs, q[i].n);
+        if lines.len() > MAX_PLANES {
+            return Err(format!("{} rim planes on surface plane {i}", lines.len()));
+        }
+        let rp: Vec<Plane> = lines
+            .iter()
+            .map(|l| quantise(&l.1, c, h).map(|x| x.1))
+            .collect::<Option<_>>()
+            .ok_or("a rim plane outside the cell's offset range")?;
+        let rpts: Vec<Vec<DVec3>> = lines.iter().map(|l| l.0.clone()).collect();
+        let cb = combine_of(&rp, &rpts).ok_or("a pair of rim lines crosses inside the cell")?;
+        rim_combine.push(RimSide::Planes(cb));
+        out_rims.extend(rp.into_iter().map(|plane| RimPlane {
+            plane,
+            surface: i as u8,
+        }));
+    }
+    Ok(PlaneRecord {
+        planes: q,
+        combine,
+        rims: out_rims,
+        rim_combine,
+    })
+}
+
+/// The distance from `x` to the segment [a, b].
+fn seg_dist(x: DVec3, a: DVec3, b: DVec3) -> f64 {
+    let ab = b - a;
+    let t = ((x - a).dot(ab) / ab.length_squared().max(1e-300)).clamp(0.0, 1.0);
+    (x - (a + ab * t)).length()
 }
 
 /// Build the record (or split) for the box [lo, hi] from the faces that may cross it; `rim_segs` the sheet's rim
@@ -543,27 +913,105 @@ pub fn build_cell_to(
             (p.len() >= 3 && area(&p) > 0.0).then(|| (p, f.n))
         })
         .collect();
-    if polys.is_empty() {
+    if polys.is_empty() && depth > 0 {
+        // a child of a split with no face: no surface there
         return Built::Empty;
     }
-    let rim = rim_segs
-        .iter()
-        .any(|s| clip_box(&[s.a, s.b, s.b], lo, hi).len() >= 2);
-    let gs = group(polys);
-    let why = if gs.len() > MAX_PLANES {
-        format!("{} planes", gs.len())
-    } else if let Some(cb) = combine_of(&gs) {
-        let rec = PlaneRecord {
-            planes: gs.iter().map(|g| g.plane).collect(),
-            combine: cb,
-            rims: Vec::new(),
+    let attempt = if polys.is_empty() {
+        // a rim-cover cell no face crosses (a cell handed to the build, depth 0): the extension of the nearest rim segment's face past the rim, cut by that
+        // segment's rim plane (design §2: s and d_b both from planes, never an interpolated s with a plane d_b)
+        let c = 0.5 * (lo + hi);
+        let Some(r) = rim_segs
+            .iter()
+            .enumerate()
+            .min_by(|a, b| {
+                seg_dist(c, a.1.a, a.1.b)
+                    .total_cmp(&seg_dist(c, b.1.a, b.1.b))
+                    .then(a.0.cmp(&b.0))
+            })
+            .map(|x| *x.1)
+        else {
+            return Built::Empty;
         };
-        match certify(&rec, &gs, lo, hi, rim) {
-            Ok(()) => return Built::Record(rec),
-            Err(e) => e,
+        let ext = Plane {
+            n: r.n,
+            d: r.n.dot(r.a),
+        };
+        if plane_in_box(&ext, lo, hi).len() < 3 {
+            return Built::Empty;
+        }
+        // the rim plane from the whole segment (the line continues through the box's neighbourhood)
+        let (cc, h) = (c, (hi - lo).max_element());
+        let rp = rim_plane(&[r.a, r.b], r.n, r.inner);
+        let corners_past = (0..8).all(|k| {
+            let x = DVec3::new(
+                if k & 4 == 0 { lo.x } else { hi.x },
+                if k & 2 == 0 { lo.y } else { hi.y },
+                if k & 1 == 0 { lo.z } else { hi.z },
+            );
+            rp.eval(x) > EPS_SEAM + position_bound(h)
+        });
+        let rim = match quantise(&rp, cc, h) {
+            Some((_, qr)) => Some((
+                vec![RimPlane {
+                    plane: qr,
+                    surface: 0,
+                }],
+                RimSide::Planes(Combine::One),
+            )),
+            None if corners_past => Some((Vec::new(), RimSide::Outside)),
+            None => None,
+        };
+        match (quantise(&ext, cc, h), rim) {
+            (Some((_, qs)), Some((rims, side))) => {
+                let rec = PlaneRecord {
+                    planes: vec![qs],
+                    combine: Combine::One,
+                    rims,
+                    rim_combine: vec![side],
+                };
+                certify(&rec, &[Vec::new()], lo, hi).map(|()| rec)
+            }
+            _ => Err("the extension or its rim plane outside the cell's offset range".to_string()),
         }
     } else {
-        "a pair of groups crosses inside the cell".to_string()
+        let gs = group(polys);
+        if gs.len() > MAX_PLANES {
+            Err(format!("{} planes", gs.len()))
+        } else {
+            let planes: Vec<Plane> = gs.iter().map(|g| g.plane).collect();
+            let pts: Vec<Vec<DVec3>> = gs
+                .iter()
+                .map(|g| g.polys.iter().flatten().copied().collect())
+                .collect();
+            let clipped: Vec<RimSeg> = rim_segs
+                .iter()
+                .filter_map(|r| {
+                    let p = clip_box(&[r.a, r.b, r.b], lo, hi);
+                    (p.len() >= 2).then(|| {
+                        let (mut a, mut b) = (p[0], p[0]);
+                        for v in &p {
+                            if (*v - p[0]).length() > (b - a).length() {
+                                b = *v;
+                            }
+                        }
+                        if (b - a).length() == 0.0 {
+                            a = r.a;
+                            b = r.b;
+                        }
+                        RimSeg { a, b, ..*r }
+                    })
+                })
+                .filter(|r| (r.b - r.a).length() > 0.0)
+                .collect();
+            let facets: Vec<Vec<Vec<DVec3>>> = gs.iter().map(|g| g.polys.clone()).collect();
+            make_record(&planes, &pts, &clipped, lo, hi)
+                .and_then(|rec| certify(&rec, &facets, lo, hi).map(|()| rec))
+        }
+    };
+    let why = match attempt {
+        Ok(rec) => return Built::Record(rec),
+        Err(e) => e,
     };
     if depth >= d_max {
         return Built::Error(why);
@@ -595,6 +1043,9 @@ pub fn build_cell_to(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The tolerance of a closed form on a record: the planes are quantised (design §2, bound 3), twice for safety.
+    const QB: f64 = 2.0 * 3.4e-4;
 
     fn quad(a: DVec3, b: DVec3, c: DVec3, d: DVec3) -> [Face; 2] {
         [Face::new(a, b, c), Face::new(a, c, d)]
@@ -642,7 +1093,7 @@ mod tests {
         let r = rec_of(&b);
         assert_eq!(r.combine, Combine::One);
         for x in [DVec3::new(0.1, 0.1, 0.2), DVec3::new(0.2, 0.05, 0.0)] {
-            assert!((r.s(x) - (x.z - 0.1)).abs() < 1e-12, "{}", r.s(x));
+            assert!((r.s(x) - (x.z - 0.1)).abs() <= QB, "{}", r.s(x));
         }
     }
 
@@ -663,13 +1114,13 @@ mod tests {
             let (s, c) = 60f64.to_radians().sin_cos();
             let dz = if convex { -s } else { s };
             for t in [0.02, 0.07, 0.11] {
-                assert!(r.s(DVec3::new(0.1, t, 0.0)).abs() < 1e-9, "on A");
-                assert!(r.s(DVec3::new(0.1, -c * t, dz * t)).abs() < 1e-9, "on B");
+                assert!(r.s(DVec3::new(0.1, t, 0.0)).abs() <= QB, "on A");
+                assert!(r.s(DVec3::new(0.1, -c * t, dz * t)).abs() <= QB, "on B");
             }
             // above A over A's half: s = z (the other plane is below there)
             let x = DVec3::new(0.1, 0.1, 0.01);
             if convex {
-                assert!((r.s(x) - 0.01).abs() < 1e-9, "{}", r.s(x));
+                assert!((r.s(x) - 0.01).abs() <= QB, "{}", r.s(x));
             }
         }
     }
@@ -691,7 +1142,7 @@ mod tests {
         let r = rec_of(&b);
         assert_eq!(r.combine, Combine::Max3);
         // s at (0.05, -0.05, -0.05) = max(x, y, z) = 0.05 (by hand)
-        assert!((r.s(DVec3::new(0.05, -0.05, -0.05)) - 0.05).abs() < 1e-9);
+        assert!((r.s(DVec3::new(0.05, -0.05, -0.05)) - 0.05).abs() <= QB);
     }
 
     // a curved ridge (a roof of two cylinders of radius 2, each tangent at the crest line x-axis to a plane tilted 30 deg,
@@ -782,10 +1233,10 @@ mod tests {
         assert_eq!(r.combine, Combine::Max2);
         // by hand: s = max(z, -z - 0.02); 0 on both layers, -0.01 midway
         assert!(
-            r.s(DVec3::new(0.05, 0.05, 0.0)).abs() < 1e-9
-                && r.s(DVec3::new(0.05, 0.05, -0.02)).abs() < 1e-9
+            r.s(DVec3::new(0.05, 0.05, 0.0)).abs() <= QB
+                && r.s(DVec3::new(0.05, 0.05, -0.02)).abs() <= QB
         );
-        assert!((r.s(DVec3::new(0.05, 0.05, -0.01)) + 0.01).abs() < 1e-9);
+        assert!((r.s(DVec3::new(0.05, 0.05, -0.01)) + 0.01).abs() <= QB);
         // the X: z = 0.003 (normal +z) and y = 0.004 (normal +y), both through the whole box, crossing off the split grid
         let mut x = sq(0.003, true);
         let (a, b2, c, d) = (
