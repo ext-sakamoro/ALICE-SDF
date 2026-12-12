@@ -1532,6 +1532,8 @@ jobs:
       # The sheet field's GPU suites run on real adapters (the A6000 receipts); lavapipe is too slow for the march's
       # work budget, so here its admission is tested: the upload is refused as too slow, with the speed the first
       # step measured. A refusal for another reason, or an admitted upload, fails
+      # Without a table row the same adapter is admitted, its speed measured at upload (the log line names the figure
+      # and that it was calibrated); the march's results at two dispatch sizings are compared on the real adapters
       - name: Sheet field admission of this adapter (refused as too slow)
         shell: bash
         env:
@@ -1541,6 +1543,11 @@ jobs:
           cargo test --features gpu --test test_sheet_field_admission -- --nocapture 2>&1 | tee test_sheet_field_admission.log
           python3 scripts/libtest_count.py test_sheet_field_admission.log --min 1 --what test_sheet_field_admission
           grep -E '^admission refused: [0-9.]+ ns per tick' test_sheet_field_admission.log
+          # with no table row the same adapter is measured at upload and admitted: the log names the figure and its source
+          cargo test --features gpu --test test_sheet_field_work_budget this_adapter_is_measured_and_a_field_uploads_with_or_without_its_row -- --exact --nocapture 2>&1 | tee test_sheet_field_work_budget.log
+          python3 scripts/libtest_count.py test_sheet_field_work_budget.log --min 1 --what test_sheet_field_work_budget
+          grep -E '^admitted speed [0-9.]+e[-+]?[0-9]+ ns/tick from Calibrated' test_sheet_field_work_budget.log
+          grep -E '^calibrated march: 64 rays in [0-9.]+ s .*ok=true' test_sheet_field_work_budget.log
           cargo test --features gpu --test test_stairs_contract -- --nocapture 2>&1 | tee test_stairs_contract.log
           python3 scripts/libtest_count.py test_stairs_contract.log --min 6 --what test_stairs_contract
 
