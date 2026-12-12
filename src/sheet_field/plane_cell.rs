@@ -221,10 +221,15 @@ pub fn quantise(p: &Plane, c: DVec3, h: f64) -> Option<([u16; 3], Plane)> {
     let foot = c - p.n * p.eval(c);
     let e = nq.dot(foot - c);
     // NaN e or h reads as outside, as the negated comparison did
-    if !matches!(e.abs().partial_cmp(&h), Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)) {
+    if !matches!(
+        e.abs().partial_cmp(&h),
+        Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
+    ) {
         return None;
     }
-    let qd = (f64::midpoint(e / h, 1.0) * OFF_MAX).round().clamp(0.0, OFF_MAX) as u16;
+    let qd = (f64::midpoint(e / h, 1.0) * OFF_MAX)
+        .round()
+        .clamp(0.0, OFF_MAX) as u16;
     let eq = (f64::from(qd) / OFF_MAX * 2.0 - 1.0) * h;
     Some((
         [qx, qy, qd],
@@ -538,7 +543,11 @@ fn smallest_eigvec(m: [[f64; 3]; 3]) -> DVec3 {
             }
             let th = 0.5 * (a[q][q] - a[p][p]) / a[p][q];
             // sign of th as signum().max(0) * 2 - 1 gave it: -1 for -0.0 and NaN, else +1
-            let sg = if th.is_nan() || th.is_sign_negative() { -1.0 } else { 1.0 };
+            let sg = if th.is_nan() || th.is_sign_negative() {
+                -1.0
+            } else {
+                1.0
+            };
             let t = sg / (th.abs() + (th * th + 1.0).sqrt());
             let c = 1.0 / (t * t + 1.0).sqrt();
             let s = t * c;
@@ -1013,7 +1022,9 @@ fn make_record(
             .map(|i| {
                 (
                     i,
-                    seg.iter().map(|v| q[i].eval(*v).abs()).fold(0.0, law_max_f64),
+                    seg.iter()
+                        .map(|v| q[i].eval(*v).abs())
+                        .fold(0.0, law_max_f64),
                 )
             })
             .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
@@ -1467,9 +1478,17 @@ mod tests {
     /// p + e must equal a x b exactly as integers (p and e are integers here: |e| >= 1 is below 2^53).
     #[test]
     fn two_product_is_exact_against_integers() {
-        for (a, b) in [((1i64 << 53) - 1, (1i64 << 52) + 3), (987_654_321_987, 123_456_789_123), (-(1i64 << 50) - 7, 3_000_000_019)] {
+        for (a, b) in [
+            ((1i64 << 53) - 1, (1i64 << 52) + 3),
+            (987_654_321_987, 123_456_789_123),
+            (-(1i64 << 50) - 7, 3_000_000_019),
+        ] {
             let (p, e) = two_product(a as f64, b as f64);
-            assert_eq!(p as i128 + e as i128, i128::from(a) * i128::from(b), "{a} x {b}: p {p} e {e}");
+            assert_eq!(
+                p as i128 + e as i128,
+                i128::from(a) * i128::from(b),
+                "{a} x {b}: p {p} e {e}"
+            );
         }
     }
 }

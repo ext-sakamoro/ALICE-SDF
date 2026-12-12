@@ -919,7 +919,10 @@ impl SheetField {
         }
         // n must be unit length: the window is measured along it (|n| = 1 within 1e-4, a few f32 ulps of a normalised vector)
         if !n.is_finite() || (n.length() - 1.0).abs() > 1e-4 {
-            return Err(SheetFieldError::Range(format!("accepts_within: |n| {}", n.length())));
+            return Err(SheetFieldError::Range(format!(
+                "accepts_within: |n| {}",
+                n.length()
+            )));
         }
         let hit = self.march_decided(q - n * eps, n, 2.0 * eps)?;
         Ok(matches!(hit, MarchResult::Hit(h) if h.t <= 2.0 * eps))

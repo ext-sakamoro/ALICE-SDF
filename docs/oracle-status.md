@@ -6,22 +6,23 @@ _Generated from `tests/*.rs` (no timestamp: the file changes only when its conte
 
 | Category | Count |
 |----------|-------|
-| 🟢 Not ignored | 1602 |
-| 🔴 Red by design | 7 |
+| 🟢 Not ignored | 1623 |
+| 🔴 Red by design | 8 |
 | ⏱ Gated (runtime / diagnostic / manual) | 10 |
 | ⚪ Pending (bare `#[ignore]`) | 0 |
 | 🟠 Known defect in one arm (the test runs) | 2 |
-| **Total** | **1619** |
+| **Total** | **1641** |
 
 `Not ignored` means only that the test carries no `#[ignore]`: this report does not run it.
 CI's `cargo test` is what says whether it passes.
 
-## 🔴 Red by design (7)
+## 🔴 Red by design (8)
 
 Oracles kept red on purpose: the implementation is not there yet, and a companion test pins
 today's behaviour so CI coverage is not lost. The fix is in `src/`; the expected value is never loosened.
 
 - `a_countersunk_hole_reads_the_ball_inscribed_at_its_rings` (test_validity_air_proof.rs) — known defect: gap prover cannot close tilted walls
+- `accepts_within_at_the_geometric_plane_on_the_strip` (test_sheet_field_kink.rs) — src gap: sheet-field-quantised-zero: the stored zero is up to half a quantisation level off the plane
 - `the_call_sites_do_not_grow_with_the_lofts_and_stacks` (test_one_call_site.rs) — known defect: B1 lofts/stacks one-call-site pending (sdf b1 one call site)
 - `the_compile_memory_does_not_grow_with_the_lofts` (test_gpu_compile_memory.rs) — known defect: B1 lofts/stacks one-call-site pending (sdf b1 one call site)
 - `the_compiled_marcher_agrees_with_the_interpreter_near_a_scaled_surface` (test_trace_hit_scale.rs) — known defect: SDF-COMPILED-HIT-SCALE-001: the compiled, SIMD and JIT marchers hit on |d| < eps while the inter…
@@ -55,7 +56,7 @@ Run them with `python3 scripts/run_ignored.py` or `cargo test --release -- --ign
 - `this_crate_writes_what_the_alembic_library_writes_for_the_same_mesh` (test_alembic_oracle.rs) — needs the Alembic library programs of tests/oracle (the alembic-oracle CI job)
 - `write_bincode1_fixtures` (test_bincode1_fixtures.rs) — writes tests/fixtures/bincode1; run only to capture
 
-## 🟢 Not ignored (1602)
+## 🟢 Not ignored (1623)
 
 Per-file counts (the test names are in `tests/`):
 
@@ -90,6 +91,7 @@ Per-file counts (the test names are in `tests/`):
 | `test_io_format_oracle.rs` | 13 |
 | `test_texture_fit_oracle.rs` | 13 |
 | `test_union_bound_oracle.rs` | 13 |
+| `test_sheet_field_kink.rs` | 12 |
 | `test_smooth_blend_oracle.rs` | 12 |
 | `test_validity_oracle.rs` | 12 |
 | `mesh_bvh_closest_triangle.rs` | 11 |
@@ -133,7 +135,7 @@ Per-file counts (the test names are in `tests/`):
 | `test_npr_analytic.rs` | 8 |
 | `test_point_transform_oracle.rs` | 8 |
 | `test_shader_data_bounds.rs` | 8 |
-| `test_sheet_field_kink.rs` | 8 |
+| `test_sheet_field_plane_rim.rs` | 8 |
 | `test_tight_aabb_elongate_oracle.rs` | 8 |
 | `test_validity_distance_bound.rs` | 8 |
 | `test_volume_api_oracle.rs` | 8 |
@@ -216,6 +218,7 @@ Per-file counts (the test names are in `tests/`):
 | `test_sheet_field_decided.rs` | 4 |
 | `test_sheet_field_gpu_parity.rs` | 4 |
 | `test_sheet_field_rim.rs` | 4 |
+| `test_sheet_field_window_end.rs` | 4 |
 | `test_smooth_stack_shader.rs` | 4 |
 | `test_soa_oracle.rs` | 4 |
 | `test_soft_shadow_glsl_parity.rs` | 4 |
@@ -245,6 +248,7 @@ Per-file counts (the test names are in `tests/`):
 | `test_sheet_field_attr_normal.rs` | 3 |
 | `test_sheet_field_bvh_oracle.rs` | 3 |
 | `test_sheet_field_live_bound.rs` | 3 |
+| `test_sheet_field_plane_certificate.rs` | 3 |
 | `test_validity_small_features.rs` | 3 |
 | `float_environment.rs` | 2 |
 | `noise_shader_validate.rs` | 2 |
@@ -265,6 +269,7 @@ Per-file counts (the test names are in `tests/`):
 | `test_sheet_field_graze_budget.rs` | 2 |
 | `test_sheet_field_march_steps.rs` | 2 |
 | `test_sheet_field_masked_bound.rs` | 2 |
+| `test_sheet_field_quantise_zero.rs` | 2 |
 | `test_smooth_blend_decode.rs` | 2 |
 | `test_stored_variant_index.rs` | 2 |
 | `test_tight_aabb_cover_oracle.rs` | 2 |
