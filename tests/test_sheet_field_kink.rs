@@ -870,9 +870,11 @@ fn s_cell_boxes_are_the_s_cells_kink_sheet_flags() {
     assert!(boxes.iter().all(|(_, h)| (*h - f64::from(H)).abs() < 1e-12));
 }
 
-/// What a plane record stands for in the sidecar (the census's replaced bytes): `flagged_cells(CELL_S)` counts the same
-/// cells as `s_cell_boxes`, which marks them without building the record (oracle: an independent count), its references
-/// over every flag add up to the builder's reference total, and a cover with no s cell (eps 1e9) has none.
+/// What a plane record stands for in the sidecar (the census's replaced bytes), on a built record: consistency with the
+/// builder, not an independent count (`s_cell_boxes` shares the builder's s-cell marking; the hand-counted oracle is
+/// `flagged_cells_by_hand` in the module's unit tests). `flagged_cells(CELL_S)` counts the cells `s_cell_boxes` returns,
+/// its references over every flag add up to the builder's reference total, and at eps 1e9 the fold keeps a record (its
+/// rim gives `d_b` cells) with no s cell.
 #[test]
 fn flagged_cells_count_the_s_cells_and_their_references() {
     use alice_sdf::sheet_field::kink::{CELL_ATTR, CELL_DB, CELL_S};
@@ -917,8 +919,8 @@ fn flagged_cells_count_the_s_cells_and_their_references() {
         "every cell's references add up to the total"
     );
     assert_eq!(rec.flagged_cells(0), (0, 0));
-    let (none, _) = kink_sheet(&geom, &sh, 1e9);
-    if let Some(r) = none {
-        assert_eq!(r.flagged_cells(CELL_S).0, 0, "no s cell at eps 1e9");
-    }
+    let (loose, st_loose) = kink_sheet(&geom, &sh, 1e9);
+    let loose = loose.expect("the rim's d_b cells keep a record at eps 1e9");
+    assert!(st_loose.db_cells > 0, "{st_loose:?}");
+    assert_eq!(loose.flagged_cells(CELL_S), (0, 0), "no s cell at eps 1e9");
 }
