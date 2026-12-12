@@ -1,4 +1,6 @@
-//! Plane records: a sheet's surface inside one cell as at most 3 planes and a fixed combine rule, for the cells where the
+//! Plane records: a sheet's surface inside one cell as at most 3 planes and a fixed combine rule.
+//!
+//! They are for the cells where the
 //! trilinear `s` cannot follow the surface (folds, ridges, corners). The record is field data of fixed size: the cell
 //! holds no vertex or index list, and evaluating it intersects no triangle. Triangles are read only by the build.
 //!
@@ -26,7 +28,7 @@
 
 use glam::DVec3;
 
-use crate::compiled::real::LawMinMax;
+use crate::compiled::real::{law_max_f64, law_min_f64, LawMinMax};
 
 /// The one geometric seam tolerance (mm): the width below which two surfaces are the same surface for the gate.
 pub const EPS_SEAM: f64 = 0.01;
@@ -104,7 +106,9 @@ pub const D_B_INSIDE: f64 = -EPS_SEAM;
 /// d_b of a record plane whose rim lies past the whole cell: the certified "outside" constant (`> EPS_SEAM`).
 pub const D_B_OUTSIDE: f64 = 2.0 * EPS_SEAM;
 
-/// A rim plane: the plane through a rim line that contains the normal of the surface plane it bounds, normal pointing
+/// A rim plane: the plane through a rim line that contains the normal of the surface plane it bounds.
+///
+/// Its normal points
 /// out of the sheet, so on that surface plane it is the in-plane signed distance to the rim.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RimPlane {
@@ -189,7 +193,9 @@ fn oct_canonical(qx: u16, qy: u16) -> (u16, u16) {
     q
 }
 
-/// The plane quantised for the cell of centre `c` and size `h`: the stored code (octahedral normal 2 x 12 bits, offset
+/// The plane quantised for the cell of centre `c` and size `h`.
+///
+/// Returns the stored code (octahedral normal 2 x 12 bits, offset
 /// 16 bits over [-h, h] from the centre) and the plane it reads back as. The normal code is the nearest of the 4 grid
 /// points around the encoded value (by angle; ties to the lower code); the read-back plane passes through the original
 /// plane's foot point of the centre, up to the offset step. `None` when that foot point is farther than `h` from the
@@ -197,8 +203,8 @@ fn oct_canonical(qx: u16, qy: u16) -> (u16, u16) {
 #[must_use]
 pub fn quantise(p: &Plane, c: DVec3, h: f64) -> Option<([u16; 3], Plane)> {
     let (ex, ey) = oct_enc(p.n);
-    let gx = (ex + 1.0) * 0.5 * OCT_MAX;
-    let gy = (ey + 1.0) * 0.5 * OCT_MAX;
+    let gx = f64::midpoint(ex, 1.0) * OCT_MAX;
+    let gy = f64::midpoint(ey, 1.0) * OCT_MAX;
     let mut best: Option<(f64, u16, u16)> = None;
     for qx in [gx.floor(), gx.ceil()] {
         for qy in [gy.floor(), gy.ceil()] {
@@ -214,10 +220,11 @@ pub fn quantise(p: &Plane, c: DVec3, h: f64) -> Option<([u16; 3], Plane)> {
     let nq = oct_dec(qx, qy);
     let foot = c - p.n * p.eval(c);
     let e = nq.dot(foot - c);
-    if !(e.abs() <= h) {
+    // NaN e or h reads as outside, as the negated comparison did
+    if !matches!(e.abs().partial_cmp(&h), Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)) {
         return None;
     }
-    let qd = ((e / h + 1.0) * 0.5 * OFF_MAX).round().clamp(0.0, OFF_MAX) as u16;
+    let qd = (f64::midpoint(e / h, 1.0) * OFF_MAX).round().clamp(0.0, OFF_MAX) as u16;
     let eq = (f64::from(qd) / OFF_MAX * 2.0 - 1.0) * h;
     Some((
         [qx, qy, qd],
@@ -357,7 +364,7 @@ pub enum Built {
     /// A certified record.
     Record(PlaneRecord),
     /// Eight children in x-major order (`x * 4 + y * 2 + z`).
-    Split(Vec<Built>),
+    Split(Vec<Self>),
     /// Uncertified at [`D_MAX`]: why.
     Error(String),
 }
@@ -418,6 +425,11 @@ fn two_product(a: f64, b: f64) -> (f64, f64) {
     let ((ah, al), (bh, bl)) = (split(a), split(b));
     let e = al * bl - (((p - ah * bh) - al * bh) - ah * bl);
     (p, e)
+}
+
+/// The largest component of `v`, as `DVec3::max_element` (`x` then `y` then `z`) with the Law maximum.
+fn max_el(v: DVec3) -> f64 {
+    v.x.law_max(v.y).law_max(v.z)
 }
 
 /// `a + b` as `s + e` exactly (`s` the rounded sum).
@@ -525,19 +537,19 @@ fn smallest_eigvec(m: [[f64; 3]; 3]) -> DVec3 {
                 continue;
             }
             let th = 0.5 * (a[q][q] - a[p][p]) / a[p][q];
-            let t = th.signum().max(0.0) * 2.0 - 1.0 / (th.abs() + (th * th + 1.0).sqrt());
+            // sign of th as signum().max(0) * 2 - 1 gave it: -1 for -0.0 and NaN, else +1
+            let sg = if th.is_nan() || th.is_sign_negative() { -1.0 } else { 1.0 };
+            let t = sg / (th.abs() + (th * th + 1.0).sqrt());
             let c = 1.0 / (t * t + 1.0).sqrt();
             let s = t * c;
-            for k in 0..3 {
-                let (akp, akq) = (a[k][p], a[k][q]);
-                a[k][p] = c * akp - s * akq;
-                a[k][q] = s * akp + c * akq;
+            for row in &mut a {
+                let (akp, akq) = (row[p], row[q]);
+                row[p] = c * akp - s * akq;
+                row[q] = s * akp + c * akq;
             }
-            for k in 0..3 {
-                let (apk, aqk) = (a[p][k], a[q][k]);
-                a[p][k] = c * apk - s * aqk;
-                a[q][k] = s * apk + c * aqk;
-            }
+            let (rp, rq) = (a[p], a[q]);
+            a[p] = std::array::from_fn(|k| c * rp[k] - s * rq[k]);
+            a[q] = std::array::from_fn(|k| s * rp[k] + c * rq[k]);
             for row in &mut v {
                 let (vp, vq) = (row[p], row[q]);
                 row[p] = c * vp - s * vq;
@@ -579,7 +591,7 @@ fn max_dev(plane: &Plane, polys: &[Vec<DVec3>]) -> f64 {
         .iter()
         .flatten()
         .map(|v| plane.eval(*v).abs())
-        .fold(0.0, f64::max)
+        .fold(0.0, law_max_f64)
 }
 
 /// Group polygons into planes within [`GROUP_TOL`]; deterministic order: by area, then input index.
@@ -822,10 +834,10 @@ fn dist_to_convex(x: DVec3, poly: &[DVec3], n: DVec3) -> f64 {
         .map(|k| {
             let (a, b) = (poly[k], poly[(k + 1) % poly.len()]);
             let ab = b - a;
-            let t = ((x - a).dot(ab) / ab.length_squared().max(1e-300)).clamp(0.0, 1.0);
+            let t = ((x - a).dot(ab) / ab.length_squared().law_max(1e-300)).clamp(0.0, 1.0);
             (x - (a + ab * t)).length()
         })
-        .fold(f64::INFINITY, f64::min)
+        .fold(f64::INFINITY, law_min_f64)
 }
 
 /// Certificate of a record (design §2 as written, on the quantised planes; margin `m = EPS_SEAM / 4`):
@@ -846,7 +858,7 @@ fn certify(
     hi: DVec3,
 ) -> Result<(), String> {
     let m = EPS_SEAM / 4.0;
-    let pb = position_bound((hi - lo).max_element());
+    let pb = position_bound(max_el(hi - lo));
     for (i, polys) in facets.iter().enumerate() {
         let sel = selected_terms(&rec.planes, rec.combine, i);
         let inside = inside_terms(rec, i);
@@ -905,9 +917,9 @@ fn certify(
                             .map(|v| {
                                 proj.iter()
                                     .map(|f| dist_to_convex(*v, f, n))
-                                    .fold(f64::INFINITY, f64::min)
+                                    .fold(f64::INFINITY, law_min_f64)
                             })
-                            .fold(0.0, f64::max);
+                            .fold(0.0, law_max_f64);
                         return Err(format!(
                             "extra zero set: plane {i} accepts a piece up to {far:.3e} from its facets"
                         ));
@@ -935,8 +947,9 @@ fn rim_plane(pts: &[DVec3], n: DVec3, inner: DVec3) -> Plane {
         suw += a * b;
         sww += b * b;
     }
-    let th = 0.5 * (2.0 * suw).atan2(suu - sww);
-    let dir = u * th.cos() + w * th.sin();
+    let th = 0.5 * alice_det_math::atan2_64(2.0 * suw, suu - sww);
+    let (sn, cs) = alice_det_math::sin_cos64(th);
+    let dir = u * cs + w * sn;
     let mut m = dir.cross(n).normalize_or_zero();
     if m.dot(inner - c) > 0.0 {
         m = -m;
@@ -981,7 +994,7 @@ fn make_record(
     lo: DVec3,
     hi: DVec3,
 ) -> Result<PlaneRecord, String> {
-    let (c, h) = (0.5 * (lo + hi), (hi - lo).max_element());
+    let (c, h) = (0.5 * (lo + hi), max_el(hi - lo));
     if position_bound(h) > GROUP_TOL {
         return Err(format!("cell size {h} over the position bound"));
     }
@@ -1000,7 +1013,7 @@ fn make_record(
             .map(|i| {
                 (
                     i,
-                    seg.iter().map(|v| q[i].eval(*v).abs()).fold(0.0, f64::max),
+                    seg.iter().map(|v| q[i].eval(*v).abs()).fold(0.0, law_max_f64),
                 )
             })
             .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
@@ -1044,7 +1057,7 @@ fn make_record(
 /// The distance from `x` to the segment [a, b].
 fn seg_dist(x: DVec3, a: DVec3, b: DVec3) -> f64 {
     let ab = b - a;
-    let t = ((x - a).dot(ab) / ab.length_squared().max(1e-300)).clamp(0.0, 1.0);
+    let t = ((x - a).dot(ab) / ab.length_squared().law_max(1e-300)).clamp(0.0, 1.0);
     (x - (a + ab * t)).length()
 }
 
@@ -1069,7 +1082,7 @@ pub fn build_cell_to(
         .iter()
         .filter_map(|f| {
             let p = clip_box(&f.v, lo, hi);
-            (p.len() >= 3 && area(&p) > 0.0).then(|| (p, f.n))
+            (p.len() >= 3 && area(&p) > 0.0).then_some((p, f.n))
         })
         .collect();
     if polys.is_empty() && depth > 0 {
@@ -1100,7 +1113,7 @@ pub fn build_cell_to(
             return Built::Empty;
         }
         // the rim plane from the whole segment (the line continues through the box's neighbourhood)
-        let (cc, h) = (c, (hi - lo).max_element());
+        let (cc, h) = (c, max_el(hi - lo));
         let rp = rim_plane(&[r.a, r.b], r.n, r.inner);
         let corners_past = (0..8).all(|k| {
             let x = DVec3::new(

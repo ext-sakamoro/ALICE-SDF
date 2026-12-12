@@ -1182,12 +1182,15 @@ impl SheetField {
                     dd_s,
                 });
             }
-            let dd_step = dd - margin;
-            floor_step = dd_step < MIN_STEP;
-            t += dd_step.law_max(MIN_STEP);
+            // the step just checked ended at tmax: the whole window [0, tmax] has been sampled
             if t >= tmax {
                 return MarchResult::Miss;
             }
+            let dd_step = dd - margin;
+            floor_step = dd_step < MIN_STEP;
+            // the last step is cut at tmax and its end sampled like any other, so a crossing in (t_last, tmax] is
+            // found (a step that stopped short of tmax without sampling there would lose it)
+            t = (t + dd_step.law_max(MIN_STEP)).law_min(tmax);
         }
         MarchResult::Undecided
     }
