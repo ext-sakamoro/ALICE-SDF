@@ -3605,7 +3605,50 @@ mod tests {
                 }
             }
         }
-        let g = GpuSheetField::build_on(&f, &|src: String| src, false);
+        // case a: ALICE_SDF_DIAG_MARCH=empty returns at the top of march_main (the dispatch runs with every binding but
+        // no march code)
+        // case c' canary: ALICE_SDF_DIAG_MARCH=canary reads IX far past its end once (a known out-of-bounds read that
+        // GPU-based validation must report, or its silence on the real march says nothing)
+        let mode = std::env::var("ALICE_SDF_DIAG_MARCH").unwrap_or_default();
+        let empty = mode == "empty";
+        let canary = mode == "canary";
+        // the debug layer's messages reach the log crate (wgpu-hal's handler): print them
+        struct ErrLog;
+        impl log::Log for ErrLog {
+            fn enabled(&self, m: &log::Metadata) -> bool {
+                m.level() <= log::Level::Info
+            }
+            fn log(&self, r: &log::Record) {
+                if self.enabled(r.metadata()) {
+                    eprintln!("LOG {} {}: {}", r.level(), r.target(), r.args());
+                }
+            }
+            fn flush(&self) {}
+        }
+        static LOGGER: ErrLog = ErrLog;
+        if log::set_logger(&LOGGER).is_ok() {
+            log::set_max_level(log::LevelFilter::Info);
+        }
+        let head = "fn march_main(@builtin(global_invocation_id) gid: vec3<u32>) {";
+        let edit = move |src: String| {
+            if empty || canary {
+                assert_eq!(
+                    src.matches(head).count(),
+                    1,
+                    "march_main head not found once"
+                );
+                let body = if empty {
+                    "    if (gid.x < 0xffffffffu) { return; }"
+                } else {
+                    "    if (gid.x == 0u && IX[0x0ffffff0u] == 0x5a5a5a5au) { OUT[0] = vec4<f32>(1.0); }"
+                };
+                src.replace(head, &format!("{head}\n{body}"))
+            } else {
+                src
+            }
+        };
+        step(&format!("march body empty={empty} canary={canary}"));
+        let g = GpuSheetField::build_on(&f, &edit, false);
         step(&format!("built ok={}", g.is_ok()));
         let Some(g) = mark(g) else { return };
         let limits = g.context().device().limits();

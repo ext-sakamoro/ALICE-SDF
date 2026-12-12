@@ -279,6 +279,9 @@ fn instance(held: &mut Lifecycle) -> &wgpu::Instance {
     held.instance.get_or_insert_with(|| {
         wgpu::Instance::new(&wgpu::InstanceDescriptor {
             backends: wgpu::Backends::all(),
+            // wip diagnostics: WGPU_VALIDATION / WGPU_GPU_BASED_VALIDATION turn on the D3D12 debug layer and GPU-based
+            // validation
+            flags: wgpu::InstanceFlags::default().with_env(),
             ..Default::default()
         })
     })

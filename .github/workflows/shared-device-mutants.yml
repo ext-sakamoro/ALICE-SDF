@@ -1,4 +1,5 @@
 # Evidence (not for main): on the hosted runner's WARP D3D12, which step of a first march crashes.
+# Run 3: a (empty march body) and c (D3D12 debug layer + GPU-based validation, with an out-of-bounds canary).
 # One case per process (ALICE_SDF_DIAG_CASE): values (the 2000-ray march with every derived size printed first),
 # eval (eval pipeline only), one_ray (one ray of the same scene), probe (one ray on the speed-probe field).
 # Each case prints `CASE <name> exit=<code>` and its STEP lines; a case whose log lacks `gpu-test: ran` did not run
@@ -22,26 +23,39 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build the lib tests
         run: cargo test --lib --features "glsl,hlsl,gpu,texture-fit" --no-run
+      - name: D3D12 debug layer (Graphics Tools)
+        shell: pwsh
+        run: |
+          Add-WindowsCapability -Online -Name Tools.Graphics.DirectX~~~~0.0.1.0 | Out-Null
+          if (-not (Test-Path "$env:SystemRoot\System32\d3d12SDKLayers.dll")) { Write-Error "d3d12SDKLayers.dll missing: the debug layer cannot start"; exit 1 }
+          Write-Output "d3d12SDKLayers.dll present"
       - name: Cases
         continue-on-error: true
         run: |
           set +e
           F="glsl,hlsl,gpu,texture-fit"
           t=sheet_field::gpu::tests::diag_warp_first_march
-          for c in values eval one_ray probe; do
-            env ALICE_SDF_DIAG_CASE=$c cargo test --lib --features "$F" "$t" -- --exact --nocapture > "d_$c.log" 2>&1; rc=$?
+          # a: the march dispatch with every binding and an empty body; c: the as-is march under GPU-based validation;
+          # c_canary: GPU-based validation with one known out-of-bounds read of IX added
+          run() { c=$1; shift; env ALICE_SDF_DIAG_CASE=one_ray "$@" cargo test --lib --features "$F" "$t" -- --exact --nocapture > "d_$c.log" 2>&1; rc=$?
             echo "CASE $c exit=$rc"
-            grep -aoE "STEP [^\r]*|gpu-test: [a-z]+ [a-z_]+|test result: [a-zA-Z]+\. [0-9]+ passed|STATUS_[A-Z_]+|panicked at [^ ]+" "d_$c.log"
-          done
-      - name: Gate (every case ran on the device)
+            grep -aoE "STEP [^\r]*|gpu-test: [a-z]+ [a-z_]+|LOG [A-Z]+ [^\r]{0,300}|test result: [a-zA-Z]+\. [0-9]+ passed|STATUS_[A-Z_]+|panicked at [^ ]+" "d_$c.log" | head -60; }
+          run a_empty ALICE_SDF_DIAG_MARCH=empty
+          run c_gbv WGPU_VALIDATION=1 WGPU_GPU_BASED_VALIDATION=1
+          run c_canary WGPU_VALIDATION=1 WGPU_GPU_BASED_VALIDATION=1 ALICE_SDF_DIAG_MARCH=canary
+      - name: Gate (every case ran on the device; validation started in the c cases)
         run: |
-          want=4
-          ran=0
-          for c in values eval one_ray probe; do
-            if grep -aq "gpu-test: ran diag_warp_first_march" "d_$c.log"; then ran=$((ran+1)); else echo "case $c: no 'gpu-test: ran' line"; fi
+          bad=0
+          for c in a_empty c_gbv c_canary; do
+            grep -aq "gpu-test: ran diag_warp_first_march" "d_$c.log" || { echo "case $c: no 'gpu-test: ran' line"; bad=1; }
           done
-          echo "ran $ran of $want"
-          [ "$ran" -eq "$want" ]
+          for c in c_gbv c_canary; do
+            n=$(grep -ac "LOG [A-Z]* .*D3D12\|LOG [A-Z]* wgpu_hal::auxil::dxgi::exception" "d_$c.log")
+            echo "case $c: $n debug-layer log lines"
+            [ "$n" -gt 0 ] || { echo "case $c: the debug layer did not start (no message): not 'no findings'"; bad=1; }
+          done
+          echo "canary GPU-based validation reports: $(grep -aci "GPU-BASED VALIDATION" d_c_canary.log)"
+          exit $bad
       - name: Logs
         if: always()
         uses: actions/upload-artifact@v6
