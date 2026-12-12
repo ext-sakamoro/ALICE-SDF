@@ -3630,24 +3630,93 @@ mod tests {
             log::set_max_level(log::LevelFilter::Info);
         }
         let head = "fn march_main(@builtin(global_invocation_id) gid: vec3<u32>) {";
+        // case b: ALICE_SDF_DIAG_CUT=<name> ends march_main after one part of its body, writing a value computed from
+        // the state so far (kind 99) so the part's work is used and cannot be dropped by the compiler
+        let cut = std::env::var("ALICE_SDF_DIAG_CUT").unwrap_or_default();
+        let ret = |v: &str| {
+            format!("if (gid.x < 0xffffffffu) {{ OUT[4u * i] = vec4<f32>({v}, 99.0, 0.0, 0.0); return; }}")
+        };
+        // (name, anchor, insert before (false) or after (true) the anchor, value)
+        let cuts: [(&str, &str, bool, String); 5] = [
+            (
+                "live0",
+                "    let n0 = live_sheets(pp, &lv);\n",
+                true,
+                ret("f32(n0) + f32(lv[0]) * 0.001"),
+            ),
+            (
+                "prev",
+                "    var wbase = 0u;\n",
+                false,
+                ret("prev_g[0] + prev_s[0] + f32(n_prev)"),
+            ),
+            (
+                "step_eval",
+                "        let dd = eval_union(p).f;\n",
+                true,
+                ret("dd + t"),
+            ),
+            (
+                "step_live",
+                "        if (nl > MAX_LIVE) { overflow = true; break; }\n",
+                true,
+                ret("dd + f32(nl) + f32(lv[0])"),
+            ),
+            (
+                "after_loop",
+                "    var nrm = vec3<f32>(0.0, 0.0, 1.0);\n",
+                false,
+                ret("t + f32(kind) + f32(own)"),
+            ),
+        ];
+        let canary_empty = mode == "canary_empty";
         let edit = move |src: String| {
-            if empty || canary {
+            let out = if empty || canary || canary_empty {
                 assert_eq!(
                     src.matches(head).count(),
                     1,
                     "march_main head not found once"
                 );
                 let body = if empty {
-                    "    if (gid.x < 0xffffffffu) { return; }"
+                    "    if (gid.x < 0xffffffffu) { return; }".to_string()
+                } else if canary {
+                    "    if (gid.x == 0u && IX[0x0ffffff0u] == 0x5a5a5a5au) { OUT[0] = vec4<f32>(1.0); }".to_string()
                 } else {
-                    "    if (gid.x == 0u && IX[0x0ffffff0u] == 0x5a5a5a5au) { OUT[0] = vec4<f32>(1.0); }"
+                    "    if (gid.x == 0u) { OUT[0] = vec4<f32>(f32(IX[0x0ffffff0u]), 98.0, 0.0, 0.0); }\n    \
+                     if (gid.x < 0xffffffffu) { return; }"
+                        .to_string()
                 };
                 src.replace(head, &format!("{head}\n{body}"))
+            } else if let Some((_, anchor, after, v)) = cuts.iter().find(|c| c.0 == cut) {
+                let at = src.find(head).expect("march_main head");
+                let rel = src[at..]
+                    .find(anchor)
+                    .unwrap_or_else(|| panic!("cut {cut}: anchor not in march_main"));
+                assert_eq!(
+                    src[at..].matches(anchor).count(),
+                    1,
+                    "cut {cut}: anchor not once in march_main"
+                );
+                let pos = at + rel + if *after { anchor.len() } else { 0 };
+                let indent = &anchor[..anchor.len() - anchor.trim_start().len()];
+                format!("{}{indent}{v}\n{}", &src[..pos], &src[pos..])
             } else {
+                assert!(cut.is_empty(), "unknown cut {cut}");
                 src
-            }
+            };
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            out.hash(&mut h);
+            eprintln!(
+                "STEP shader hash {:016x} len {} cut={cut:?} mode={mode:?}",
+                h.finish(),
+                out.len()
+            );
+            out
         };
-        step(&format!("march body empty={empty} canary={canary}"));
+        step(&format!(
+            "march body empty={empty} canary={canary} canary_empty={canary_empty}"
+        ));
         let g = GpuSheetField::build_on(&f, &edit, false);
         step(&format!("built ok={}", g.is_ok()));
         let Some(g) = mark(g) else { return };
@@ -3681,6 +3750,21 @@ mod tests {
                 step("eval");
                 let r = g.eval_batch(&pts);
                 step(&format!("evaluated ok={}", r.is_ok()));
+            }
+            "raw" => {
+                // one ray through the march pipeline, its output read raw (a cut writes kind 99 and its value)
+                step("raw march one ray");
+                let input = [[os[0].x, os[0].y, os[0].z, 0.0], [0.0f32; 4]];
+                let u = g.uniforms(1, 4096, -Vec3::Z, 10.0);
+                let r = g.run(&g.march_pipeline, &input, 4, u);
+                match &r {
+                    Ok(v) => step(&format!(
+                        "raw out0 {:?} bits {:08x}",
+                        v[0],
+                        v[0][0].to_bits()
+                    )),
+                    Err(e) => step(&format!("raw error {e}")),
+                }
             }
             "one_ray" => {
                 step("march one ray");

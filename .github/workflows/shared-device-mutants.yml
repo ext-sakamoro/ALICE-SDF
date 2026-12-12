@@ -1,5 +1,6 @@
 # Evidence (not for main): on the hosted runner's WARP D3D12, which step of a first march crashes.
 # Run 3: a (empty march body) and c (D3D12 debug layer + GPU-based validation, with an out-of-bounds canary).
+# Run 4: b (the march body cut after each part, read raw) and canary_empty (GPU-based validation on a lone out-of-bounds read).
 # One case per process (ALICE_SDF_DIAG_CASE): values (the 2000-ray march with every derived size printed first),
 # eval (eval pipeline only), one_ray (one ray of the same scene), probe (one ray on the speed-probe field).
 # Each case prints `CASE <name> exit=<code>` and its STEP lines; a case whose log lacks `gpu-test: ran` did not run
@@ -35,26 +36,26 @@ jobs:
           set +e
           F="glsl,hlsl,gpu,texture-fit"
           t=sheet_field::gpu::tests::diag_warp_first_march
-          # a: the march dispatch with every binding and an empty body; c: the as-is march under GPU-based validation;
-          # c_canary: GPU-based validation with one known out-of-bounds read of IX added
-          run() { c=$1; shift; env ALICE_SDF_DIAG_CASE=one_ray "$@" cargo test --lib --features "$F" "$t" -- --exact --nocapture > "d_$c.log" 2>&1; rc=$?
-            echo "CASE $c exit=$rc"
-            grep -aoE "STEP [^\r]*|gpu-test: [a-z]+ [a-z_]+|LOG [A-Z]+ [^\r]{0,300}|test result: [a-zA-Z]+\. [0-9]+ passed|STATUS_[A-Z_]+|panicked at [^ ]+" "d_$c.log" | head -60; }
-          run a_empty ALICE_SDF_DIAG_MARCH=empty
-          run c_gbv WGPU_VALIDATION=1 WGPU_GPU_BASED_VALIDATION=1
-          run c_canary WGPU_VALIDATION=1 WGPU_GPU_BASED_VALIDATION=1 ALICE_SDF_DIAG_MARCH=canary
-      - name: Gate (every case ran on the device; validation started in the c cases)
+          # b: the march body cut after one part (each cut writes a value computed from the state so far, kind 99),
+          # one ray read raw; raw_asis: the uncut body on the same raw path (the crash control)
+          # canary_empty: one known out-of-bounds read of IX and nothing else, under GPU-based validation (900 s cap)
+          run() { c=$1; lim=$2; shift 2; env ALICE_SDF_DIAG_CASE=raw "$@" timeout "$lim" cargo test --lib --features "$F" "$t" -- --exact --nocapture > "d_$c.log" 2>&1; rc=$?
+            echo "CASE $c exit=$rc"; echo "$rc" > "rc_$c"
+            grep -aoE "STEP [^\r]*|gpu-test: [a-z]+ [a-z_]+|LOG [A-Z]+ [^\r]{0,300}|test result: [a-zA-Z]+\. [0-9]+ passed|STATUS_[A-Z_]+|panicked at [^ ]+" "d_$c.log" | grep -av "STEP chan " | head -40; }
+          for c in live0 prev step_eval step_live after_loop; do run "b_$c" 600 ALICE_SDF_DIAG_CUT=$c; done
+          run raw_asis 600
+          run canary_empty 900 WGPU_VALIDATION=1 WGPU_GPU_BASED_VALIDATION=1 ALICE_SDF_DIAG_MARCH=canary_empty
+      - name: Gate (every case ran on the device; the canary is reported by GPU-based validation)
         run: |
           bad=0
-          for c in a_empty c_gbv c_canary; do
+          for c in b_live0 b_prev b_step_eval b_step_live b_after_loop raw_asis canary_empty; do
             grep -aq "gpu-test: ran diag_warp_first_march" "d_$c.log" || { echo "case $c: no 'gpu-test: ran' line"; bad=1; }
+            echo "case $c exit=$(cat "rc_$c" 2>/dev/null): $(grep -aoE 'STEP shader hash [0-9a-f]+ len [0-9]+' "d_$c.log" | head -1) | $(grep -aoE 'STEP raw (out0|error) [^\r]*' "d_$c.log" | head -1)"
           done
-          for c in c_gbv c_canary; do
-            n=$(grep -ac "LOG [A-Z]* .*D3D12\|LOG [A-Z]* wgpu_hal::auxil::dxgi::exception" "d_$c.log")
-            echo "case $c: $n debug-layer log lines"
-            [ "$n" -gt 0 ] || { echo "case $c: the debug layer did not start (no message): not 'no findings'"; bad=1; }
-          done
-          echo "canary GPU-based validation reports: $(grep -aci "GPU-BASED VALIDATION" d_c_canary.log)"
+          [ "$(cat rc_canary_empty 2>/dev/null)" = "124" ] && { echo "canary_empty: timed out at 900 s: inconclusive, not a pass"; bad=1; }
+          g=$(grep -aci "GPU-BASED VALIDATION" d_canary_empty.log)
+          echo "canary_empty: $g GPU-based validation message(s)"
+          [ "$g" -ge 1 ] || { echo "canary_empty: GPU-based validation reported nothing (or timed out): c' stays dropped"; bad=1; }
           exit $bad
       - name: Logs
         if: always()
