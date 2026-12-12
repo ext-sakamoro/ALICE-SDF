@@ -36,7 +36,8 @@ jobs:
           hits=0; ran=0
           for i in $(seq 1 60); do
             start=$(date +%s)
-            timeout 600 cargo test --lib --features "glsl,hlsl,gpu,texture-fit" > "logs/run_$i.log" 2>&1; rc=$?
+            # macOS has no GNU timeout: perl's alarm ends a run that hangs past 600 s
+            perl -e 'alarm shift; exec @ARGV' 600 cargo test --lib --features "glsl,hlsl,gpu,texture-fit" > "logs/run_$i.log" 2>&1; rc=$?
             n=$(grep -ac 'Compilation failed' "logs/run_$i.log")
             res=$(grep -aoE 'test result: [a-zA-Z]+\. [0-9]+ passed; [0-9]+ failed' "logs/run_$i.log" | tail -1)
             [ -n "$res" ] && ran=$((ran+1))
