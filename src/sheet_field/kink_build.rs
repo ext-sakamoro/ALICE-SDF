@@ -88,6 +88,21 @@ pub struct KinkRecord {
     refs: Vec<u32>,
 }
 
+impl KinkRecord {
+    /// Of the cells carrying any bit of `flags`: how many there are and how many triangle and segment references they
+    /// hold. In the ASKC file a cell entry takes 12 bytes and a reference 4, so `12 * cells + 4 * refs` is what those
+    /// cells cost in the sidecar (a plane record that covers them stands for these bytes).
+    #[must_use]
+    pub fn flagged_cells(&self, flags: u32) -> (usize, usize) {
+        self.cells
+            .iter()
+            .filter(|c| c.3 & flags != 0)
+            .fold((0, 0), |(n, r), c| {
+                (n + 1, r + usize::from(c.1) + usize::from(c.2))
+            })
+    }
+}
+
 const fn key(a: u32, b: u32) -> (u32, u32) {
     if a < b {
         (a, b)
