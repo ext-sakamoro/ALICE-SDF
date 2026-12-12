@@ -8,7 +8,7 @@
 use std::io::{BufReader, Read};
 
 use alice_sdf::sheet_field::kink_build::{s_cell_boxes, SheetGeom};
-use alice_sdf::sheet_field::plane_cell::{build_cell_to, Built, Face, D_MAX};
+use alice_sdf::sheet_field::plane_cell::{build_cell_to, Built, Face, RimSeg, D_MAX};
 use alice_sdf::sheet_field::stream::AshfIndex;
 use glam::DVec3;
 use rayon::prelude::*;
@@ -165,10 +165,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 )
             })
             .collect();
-        let segs: Vec<[DVec3; 2]> = rim
+        // each rim edge with its one face (the face holding both ends): that face's normal and its third corner
+        let segs: Vec<RimSeg> = rim
             .iter()
-            .map(|e| [verts[e[0] as usize], verts[e[1] as usize]])
+            .filter_map(|e| {
+                let t = faces
+                    .iter()
+                    .find(|t| t.contains(&e[0]) && t.contains(&e[1]))?;
+                let third = *t.iter().find(|&&v| v != e[0] && v != e[1])?;
+                let f = Face::new(
+                    verts[t[0] as usize],
+                    verts[t[1] as usize],
+                    verts[t[2] as usize],
+                );
+                Some(RimSeg {
+                    a: verts[e[0] as usize],
+                    b: verts[e[1] as usize],
+                    n: f.n,
+                    inner: verts[third as usize],
+                })
+            })
             .collect();
+        assert_eq!(segs.len(), rim.len(), "a rim edge without its face");
         let part: Tally = boxes
             .par_iter()
             .map(|&(lo, h)| {
@@ -182,9 +200,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     })
                     .copied()
                     .collect();
-                let rs: Vec<[DVec3; 2]> = segs
+                let rs: Vec<RimSeg> = segs
                     .iter()
-                    .filter(|s| s[0].min(s[1]).cmple(hi).all() && s[0].max(s[1]).cmpge(lo).all())
+                    .filter(|s| s.a.min(s.b).cmple(hi).all() && s.a.max(s.b).cmpge(lo).all())
                     .copied()
                     .collect();
                 let b = build_cell_to(&near, &rs, lo, hi, 0, d_max);

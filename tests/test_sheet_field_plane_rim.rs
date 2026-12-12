@@ -1,0 +1,281 @@
+//! Rim planes in the plane record (design rev 4 §2 / §3, rulings 1, 2, 10): d_b as a combine of rim planes paired with
+//! the surface plane they bound, the acceptance (|s| <= tau_s and d_b <= EPS_SEAM), the certificate with the rim (no
+//! skip of the extra-zero-set check), the extension plane of a rim-cover cell that no face crosses, and the quantised
+//! planes with the position bound.
+//!
+//! Oracles are closed forms: on a flat sheet the in-plane signed distance to a straight rim line is `x - x_rim`, a
+//! convex outline corner is the max of the two line distances and a reflex one the min.
+
+use alice_sdf::sheet_field::plane_cell::{
+    build_cell, position_bound, quantise, Built, Combine, Face, Plane, PlaneRecord, RimSeg,
+    EPS_SEAM, GROUP_TOL,
+};
+use glam::DVec3;
+
+fn quad(a: DVec3, b: DVec3, c: DVec3, d: DVec3) -> [Face; 2] {
+    [Face::new(a, b, c), Face::new(a, c, d)]
+}
+
+fn rec_of(b: &Built) -> &PlaneRecord {
+    match b {
+        Built::Record(r) => r,
+        other => panic!("expected a record at the top, got {other:?}"),
+    }
+}
+
+/// The flat sheet z = 0 over x in [-1, xr], y in [-1, 2] (normal +z) and its rim along x = xr.
+fn half_sheet(xr: f64) -> (Vec<Face>, Vec<RimSeg>) {
+    let f = quad(
+        DVec3::new(-1.0, -1.0, 0.0),
+        DVec3::new(xr, -1.0, 0.0),
+        DVec3::new(xr, 2.0, 0.0),
+        DVec3::new(-1.0, 2.0, 0.0),
+    )
+    .to_vec();
+    let rim = vec![RimSeg {
+        a: DVec3::new(xr, -1.0, 0.0),
+        b: DVec3::new(xr, 2.0, 0.0),
+        n: DVec3::Z,
+        inner: DVec3::new(-1.0, 0.0, 0.0),
+    }];
+    (f, rim)
+}
+
+const LO: DVec3 = DVec3::new(0.0, 0.0, -0.125);
+const HI: DVec3 = DVec3::new(0.25, 0.25, 0.125);
+
+// oracle: on the plane z = 0, d_b is the in-plane signed distance to the rim line x = 0.1, positive outside (x > 0.1)
+#[test]
+fn a_straight_rim_gives_d_b_equal_to_the_distance_past_the_rim() {
+    let (f, rim) = half_sheet(0.1);
+    let b = build_cell(&f, &rim, LO, HI, 0);
+    let r = rec_of(&b);
+    assert_eq!(r.planes.len(), 1);
+    assert_eq!(r.rims.len(), 1, "{r:?}");
+    assert_eq!(r.rims[0].surface, 0);
+    let qb = position_bound(0.25);
+    for (x, y) in [(0.02, 0.1), (0.09, 0.2), (0.11, 0.05), (0.2, 0.2)] {
+        let p = DVec3::new(x, y, 0.0);
+        let want = x - 0.1;
+        assert!(
+            (r.d_b(p) - want).abs() <= 2.0 * qb,
+            "d_b({x}, {y}) = {} want {want}",
+            r.d_b(p)
+        );
+    }
+    // accepted inside, refused past the rim (beyond EPS_SEAM)
+    assert!(r.accepts(DVec3::new(0.05, 0.1, 0.0), 0.02));
+    assert!(!r.accepts(DVec3::new(0.15, 0.1, 0.0), 0.02));
+    // the extension of the surface past the rim has s = 0 there: it is d_b, not s, that refuses it
+    assert!(r.s(DVec3::new(0.15, 0.1, 0.0)).abs() <= 2.0 * qb);
+}
+
+/// The flat sheet z = 0 cut to a quarter (x <= 0.1 and y <= 0.1, convex corner) or an L (x <= 0.1 or y <= 0.1, reflex
+/// corner), as faces and rim segments.
+fn corner_sheet(convex: bool) -> (Vec<Face>, Vec<RimSeg>) {
+    let c = 0.1;
+    let p = |x: f64, y: f64| DVec3::new(x, y, 0.0);
+    let mut f = Vec::new();
+    let mut rim = Vec::new();
+    if convex {
+        f.extend(quad(p(-1.0, -1.0), p(c, -1.0), p(c, c), p(-1.0, c)));
+        rim.push(RimSeg {
+            a: p(c, -1.0),
+            b: p(c, c),
+            n: DVec3::Z,
+            inner: p(-1.0, -1.0),
+        });
+        rim.push(RimSeg {
+            a: p(c, c),
+            b: p(-1.0, c),
+            n: DVec3::Z,
+            inner: p(-1.0, -1.0),
+        });
+    } else {
+        // the L = [-1, c] x [-1, 2] and [c, 2] x [-1, c]
+        f.extend(quad(p(-1.0, -1.0), p(c, -1.0), p(c, 2.0), p(-1.0, 2.0)));
+        f.extend(quad(p(c, -1.0), p(2.0, -1.0), p(2.0, c), p(c, c)));
+        rim.push(RimSeg {
+            a: p(c, c),
+            b: p(c, 2.0),
+            n: DVec3::Z,
+            inner: p(-1.0, 1.0),
+        });
+        rim.push(RimSeg {
+            a: p(c, c),
+            b: p(2.0, c),
+            n: DVec3::Z,
+            inner: p(1.0, -1.0),
+        });
+    }
+    (f, rim)
+}
+
+// oracle: a convex outline corner is max(x - 0.1, y - 0.1), a reflex one min(x - 0.1, y - 0.1)
+#[test]
+fn outline_corners_combine_by_convexity() {
+    let qb = position_bound(0.25);
+    for (convex, want) in [(true, Combine::Max2), (false, Combine::Min2)] {
+        let (f, rim) = corner_sheet(convex);
+        let b = build_cell(&f, &rim, LO, HI, 0);
+        let r = rec_of(&b);
+        assert_eq!(r.rims.len(), 2, "convex {convex}: {r:?}");
+        assert_eq!(r.rim_combine_of(0), Some(want), "convex {convex}");
+        for (x, y) in [
+            (0.05, 0.05),
+            (0.15, 0.05),
+            (0.05, 0.15),
+            (0.15, 0.15),
+            (0.2, 0.12),
+        ] {
+            let p = DVec3::new(x, y, 0.0);
+            let (a, c) = (x - 0.1, y - 0.1);
+            let w = if convex { a.max(c) } else { a.min(c) };
+            assert!(
+                (r.d_b(p) - w).abs() <= 2.0 * qb,
+                "convex {convex} d_b({x}, {y}) = {} want {w}",
+                r.d_b(p)
+            );
+        }
+    }
+}
+
+// oracle: a rim across a convex fold (both faces end at x = 0.1): each surface plane carries its own rim plane, and on
+// each face d_b = x - 0.1
+#[test]
+fn a_rim_across_a_ridge_pairs_one_rim_plane_with_each_face() {
+    let xr = 0.1;
+    let (s60, c60) = 60f64.to_radians().sin_cos();
+    let a = quad(
+        DVec3::new(-1.0, 0.0, 0.0),
+        DVec3::new(xr, 0.0, 0.0),
+        DVec3::new(xr, 1.0, 0.0),
+        DVec3::new(-1.0, 1.0, 0.0),
+    );
+    let bq = quad(
+        DVec3::new(-1.0, -c60, -s60),
+        DVec3::new(xr, -c60, -s60),
+        DVec3::new(xr, 0.0, 0.0),
+        DVec3::new(-1.0, 0.0, 0.0),
+    );
+    let mut f = a.to_vec();
+    f.extend(bq);
+    let nb = f[2].n;
+    let rim = vec![
+        RimSeg {
+            a: DVec3::new(xr, 0.0, 0.0),
+            b: DVec3::new(xr, 1.0, 0.0),
+            n: DVec3::Z,
+            inner: DVec3::new(-1.0, 0.5, 0.0),
+        },
+        RimSeg {
+            a: DVec3::new(xr, -c60, -s60),
+            b: DVec3::new(xr, 0.0, 0.0),
+            n: nb,
+            inner: DVec3::new(-1.0, -0.5 * c60, -0.5 * s60),
+        },
+    ];
+    let lo = DVec3::new(0.0, -0.125, -0.125);
+    let hi = DVec3::new(0.25, 0.125, 0.125);
+    let b = build_cell(&f, &rim, lo, hi, 0);
+    let r = rec_of(&b);
+    assert_eq!(r.planes.len(), 2, "{r:?}");
+    assert_eq!(r.rims.len(), 2, "{r:?}");
+    assert_ne!(
+        r.rims[0].surface, r.rims[1].surface,
+        "each face its own rim plane"
+    );
+    let qb = position_bound(0.25);
+    for x in [0.03, 0.08, 0.12, 0.2] {
+        for p in [
+            DVec3::new(x, 0.05, 0.0),
+            DVec3::new(x, -0.05 * c60, -0.05 * s60),
+        ] {
+            assert!(
+                (r.d_b(p) - (x - 0.1)).abs() <= 2.0 * qb,
+                "d_b at {p} = {} want {}",
+                r.d_b(p),
+                x - 0.1
+            );
+        }
+    }
+}
+
+// the certificate checks the accepted zero set against the facets also where the rim crosses the cell: a rim line
+// that is not where the facets end (here x = 0.15 while the facets end at 0.1) is not certified at the top level
+#[test]
+fn a_rim_line_away_from_the_facet_edge_is_not_certified() {
+    let (f, _) = half_sheet(0.1);
+    let wrong = vec![RimSeg {
+        a: DVec3::new(0.15, -1.0, 0.0),
+        b: DVec3::new(0.15, 2.0, 0.0),
+        n: DVec3::Z,
+        inner: DVec3::new(-1.0, 0.0, 0.0),
+    }];
+    let b = build_cell(&f, &wrong, LO, HI, 0);
+    assert!(
+        !matches!(b, Built::Record(_)),
+        "certified a rim 0.05 mm away from the facets' edge: {b:?}"
+    );
+}
+
+// a rim-cover cell that no face crosses (the cell past the rim) still holds the surface's extension plane and a rim
+// plane, so s and d_b both come from planes and every crossing in it is refused
+#[test]
+fn a_rim_cover_cell_without_faces_holds_the_extension_and_refuses_it() {
+    let (f, rim) = half_sheet(0.1);
+    let (lo, hi) = (DVec3::new(0.25, 0.0, -0.125), DVec3::new(0.5, 0.25, 0.125));
+    let b = build_cell(&f, &rim, lo, hi, 0);
+    let r = rec_of(&b);
+    assert_eq!((r.planes.len(), r.rims.len()), (1, 1), "{r:?}");
+    for x in [0.26, 0.4, 0.49] {
+        let p = DVec3::new(x, 0.1, 0.0);
+        assert!(
+            r.s(p).abs() <= 2.0 * position_bound(0.25),
+            "extension plane s at {p}"
+        );
+        assert!(
+            !r.accepts(p, 0.02),
+            "accepted a crossing past the rim at {p}"
+        );
+    }
+}
+
+// oracle: quantisation moves a plane by at most sqrt(3) h * 7.7e-4 + h / 2^15 anywhere in the cell (design §2 bound 3),
+// and position_bound(0.25) is the 3.4e-4 mm the design states (by hand: 0.433 * 7.7e-4 + 0.25 / 32768)
+#[test]
+fn quantised_planes_stay_within_the_position_bound() {
+    let h = 0.25;
+    let b = position_bound(h);
+    assert!((b - (3f64.sqrt() * h * 7.7e-4 + h / 32768.0)).abs() < 1e-15);
+    assert!(b <= GROUP_TOL && b < 3.5e-4, "{b}");
+    let c = DVec3::new(0.3, -0.2, 0.1);
+    let mut k = 0u32;
+    let mut next = || {
+        k = k.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        f64::from(k) / f64::from(u32::MAX) * 2.0 - 1.0
+    };
+    let mut worst = 0.0f64;
+    for _ in 0..2000 {
+        let n = DVec3::new(next(), next(), next()).normalize_or(DVec3::Z);
+        let through = c + DVec3::new(next(), next(), next()) * (0.5 * h);
+        let p = Plane {
+            n,
+            d: n.dot(through),
+        };
+        let (code, q) = quantise(&p, c, h).expect("a plane through the cell quantises");
+        // the code reproduces the plane exactly (a stored record reads back the same plane)
+        assert_eq!(quantise(&q, c, h).expect("again").0, code);
+        for _ in 0..8 {
+            let x = c + DVec3::new(next(), next(), next()) * (0.5 * h);
+            worst = worst.max((q.eval(x) - p.eval(x)).abs());
+        }
+    }
+    assert!(worst <= b, "worst move {worst:e} over the bound {b:e}");
+    assert!(
+        worst > 0.0,
+        "quantisation changed nothing: the test did not measure it"
+    );
+    // a cell too large for the bound: EPS_SEAM / 4 is passed at h about 0.7
+    assert!(position_bound(0.8) > EPS_SEAM / 4.0);
+}
