@@ -6,6 +6,8 @@
 # Run 7: the march with max_live 64, and with one function's body stubbed out per case.
 # Run 8: one part of kink_exact removed per case, a fewer-copies size control, and the stub with a long wait.
 # Run 9: four more kink_exact parts, the shader dumped with FXC's listing, and the debug-build instance flags.
+# Run 10: a minimal shader that copies a record with five small arrays N times (a), the march with the record read
+# through a pointer and its output compared with the CPU march (b), and the kink_exact stub dumped for FXC (c).
 # One case per process (ALICE_SDF_DIAG_CASE): values (the 2000-ray march with every derived size printed first),
 # eval (eval pipeline only), one_ray (one ray of the same scene), probe (one ray on the speed-probe field).
 # Each case prints `CASE <name> exit=<code>` and its STEP lines; a case whose log lacks `gpu-test: ran` did not run
@@ -41,41 +43,56 @@ jobs:
           run() { c=$1; lim=$2; shift 2; env ALICE_SDF_DIAG_CASE=raw ALICE_SDF_DIAG_WAIT_MS=120000 "$@" timeout "$lim" cargo test --lib --features "$F" "$t" -- --exact --nocapture > "d_$c.log" 2>&1; rc=$?
             echo "CASE $c exit=$rc"; echo "$rc" > "rc_$c"
             grep -aoE "STEP [^\r]*|gpu-test: [a-z]+ [a-z_]+|LOG [A-Z]+ [^\r]{0,300}|test result: [a-zA-Z]+\. [0-9]+ passed|STATUS_[A-Z_]+|panicked at [^ ]+" "d_$c.log" | grep -av "STEP chan " | head -40; }
-          # Run 9 (FXC): one more part of kink_exact removed per case on the uncut march; raw_asis with the shader
-          # dumped (the WGSL, naga's HLSL for FXC, and FXC's listing of it with the flags wgpu uses in a debug build,
-          # /Zi /Od /Ges, and with the default optimisation); and the two debug-build instance flags turned off one at a time
-          run raw_asis 600
-          run r_closest 600 ALICE_SDF_DIAG_STUB=k_closest
-          run r_feat 600 ALICE_SDF_DIAG_KINK_RANGE=feat
-          run r_sdb 600 ALICE_SDF_DIAG_KINK_RANGE=sdb
-          run r_trionly 600 ALICE_SDF_DIAG_KINK_RANGE=tri_only
-          run f_nodebug 600 WGPU_DEBUG=0
-          run f_novalid 600 WGPU_VALIDATION=0
-          run dump_raw 600 ALICE_SDF_DIAG_DUMP_DIR="$PWD/dump"
+          # Run 10. Timeout: 11 cases capped at 600 s (110 min) + 2 FXC /Od listings of the march (7 min each,
+          # run 9) + 5 small ones + the build (run 9: 14 min) = 145 min at worst; the job allows 240.
+          # (a) the minimal shader, N whole-record copies (diag_min_struct_copies), output compared with the CPU
+          ta=sheet_field::gpu::tests::diag_min_struct_copies
+          runa() { c=$1; shift; env "$@" ALICE_SDF_DIAG_DUMP_DIR="$PWD/dump_a" timeout 600 cargo test --lib --features "$F" "$ta" -- --exact --nocapture > "d_$c.log" 2>&1; rc=$?
+            echo "CASE $c exit=$rc"; echo "$rc" > "rc_$c"
+            grep -aoE "STEP [^\r]*|gpu-test: [a-z]+ [a-z_]+|LOG [A-Z]+ [^\r]{0,300}|STATUS_[A-Z_]+|panicked at [^ ]+" "d_$c.log" | head -30; }
+          for n in 8 32 64 128 256; do runa "a$n" ALICE_SDF_DIAG_MIN_N=$n; done
+          runa a_mut ALICE_SDF_DIAG_MIN_N=8 ALICE_SDF_DIAG_MIN_MUT=1
+          # (b) the record through a pointer; the 64-ray march compared with the CPU march; the same with t + 1 written
+          # (the comparison's tooth); the uncut march on the same compare path (the crash control)
+          run b_ptr 600 ALICE_SDF_DIAG_CASE=cpu ALICE_SDF_DIAG_LV_PTR=1 ALICE_SDF_DIAG_DUMP_DIR="$PWD/dump_b"
+          run b_mut 600 ALICE_SDF_DIAG_CASE=cpu ALICE_SDF_DIAG_LV_PTR=1 ALICE_SDF_DIAG_OUT_MUT=1
+          run cpu_asis 600 ALICE_SDF_DIAG_CASE=cpu
+          # (c) the kink_exact stub (no crash in run 7), dumped to count its local arrays
+          run c_stub 600 ALICE_SDF_DIAG_STUB=kink_exact ALICE_SDF_DIAG_DUMP_DIR="$PWD/dump_c"
           FXC=$(printf '%s\n' "/c/Program Files (x86)/Windows Kits/10/bin/"10.*/x64/fxc.exe | sort -V | tail -1)
           echo "fxc: $FXC"
-          if [ -s dump/march.hlsl ]; then
-            "$FXC" -nologo -T cs_5_1 -E march_main -Zi -Od -Ges -Fc dump/march_debug.asm dump/march.hlsl > dump/fxc_debug.txt 2>&1; echo "fxc debug rc=$?"
-            "$FXC" -nologo -T cs_5_1 -E march_main -Ges -Fc dump/march_opt.asm dump/march.hlsl > dump/fxc_opt.txt 2>&1; echo "fxc opt rc=$?"
-            wc -l dump/*.asm dump/march.hlsl || true
-          fi
+          # the listings with the flags wgpu uses in a debug build; count the indexable temps and their dwords
+          lst() { h=$1; e=$2; o=${h%.hlsl}_od.asm; "$FXC" -nologo -T cs_5_1 -E "$e" -Zi -Od -Ges -Fc "$o" "$h" > "${o%.asm}.txt" 2>&1; r=$?
+            echo "XTEMP $h rc=$r arrays=$(grep -c dcl_indexableTemp "$o" 2>/dev/null) dwords=$(grep -oE 'dcl_indexableTemp x[0-9]+\[[0-9]+\], [0-9]+' "$o" 2>/dev/null | awk -F'[][, ]+' '{s+=$3*$4} END {print s+0}')"; }
+          for h in dump_a/min_*.hlsl; do [ -s "$h" ] && lst "$h" main; done
+          for h in dump_b/march.hlsl dump_c/march.hlsl; do [ -s "$h" ] && lst "$h" march_main; done
           for f in d_*.log; do c=${f#d_}; echo "${c%.log}"; done > cases.txt
-      - name: Gate (every case ran on the device)
+      - name: Gate (every case ran on the device; the comparisons compared; the mutants were caught)
         run: |
-          bad=0; n=0
+          bad=0; n=0; res=0
           while read -r c; do
             n=$((n+1))
-            grep -aq "gpu-test: ran diag_warp_first_march" "d_$c.log" || { echo "case $c: no 'gpu-test: ran' line"; bad=1; }
+            case $c in a*) t=diag_min_struct_copies;; *) t=diag_warp_first_march;; esac
+            grep -aq "gpu-test: ran $t" "d_$c.log" || { echo "case $c: no 'gpu-test: ran' line"; bad=1; }
             grep -aq "Using FXC for shader compilation" "d_$c.log" || { echo "case $c: no 'Using FXC' line"; bad=1; }
-            case $c in r_closest) grep -aq "STEP stub k_closest" "d_$c.log" || { echo "case $c: no stub applied"; bad=1; };; esac
-            case $c in r_feat|r_sdb|r_trionly) grep -aq "STEP kink range " "d_$c.log" || { echo "case $c: no range removed"; bad=1; };; esac
-            case $c in f_novalid) ! grep -aq "VALIDATION requested" "d_$c.log" || { echo "case $c: validation still on"; bad=1; };; esac
-            case $c in f_nodebug) grep -aq "VALIDATION requested" "d_$c.log" || { echo "case $c: validation should stay on"; bad=1; };; esac
-            case $c in dump_raw) grep -aq "STEP dump hlsl " "d_$c.log" || { echo "case $c: no hlsl dump"; bad=1; };; esac
-            echo "case $c exit=$(cat "rc_$c" 2>/dev/null): $(grep -aoE 'STEP shader hash [0-9a-f]+ len [0-9]+' "d_$c.log" | head -1) | $(grep -aoE 'STEP raw (out0|error) [^\r]*' "d_$c.log" | head -1)"
+            case $c in b_*) grep -aq "STEP lv_ptr 3 loads" "d_$c.log" || { echo "case $c: pointer edit not applied"; bad=1; };; esac
+            case $c in b_mut) grep -aq "STEP out mutant applied" "d_$c.log" || { echo "case $c: mutant not applied"; bad=1; };; esac
+            case $c in c_stub) grep -aq "STEP stub kink_exact" "d_$c.log" || { echo "case $c: no stub applied"; bad=1; };; esac
+            case $c in a*|b_ptr|c_stub) grep -aq "STEP dump hlsl " "d_$c.log" || { echo "case $c: no hlsl dump"; bad=1; };; esac
+            m=$(grep -aoE 'MIN_CMP n=[0-9]+ compared=[0-9]+ mismatched=[0-9]+|CPU_CMP compared=[0-9]+ hits=[0-9]+ mismatched=[0-9]+|STEP raw (out0|error) [^\r]*' "d_$c.log" | head -1)
+            [ -n "$m" ] && res=$((res+1))
+            # a result line that compared nothing is a failed comparison, not a pass
+            case "$m" in *compared=0*) echo "case $c: compared 0"; bad=1;; esac
+            case $c in a_mut) case "$m" in ""|*"mismatched=64"*) ;; *) echo "case $c: the mutant was not caught: $m"; bad=1;; esac;; esac
+            if [ "$c" = b_mut ] && [ -n "$m" ]; then
+              case "$m" in *"hits=0 "*) echo "case $c: no hits to catch the mutant"; bad=1;;
+                           *"mismatched=0"*) echo "case $c: the mutant was not caught: $m"; bad=1;; esac
+            fi
+            echo "case $c exit=$(cat "rc_$c" 2>/dev/null): $(grep -aoE 'STEP shader hash [0-9a-f]+ len [0-9]+' "d_$c.log" | head -1) | ${m:-no result line (crash or hang)}"
           done < cases.txt
-          echo "cases: $n (want 8)"
-          [ "$n" -eq 8 ] || bad=1
+          echo "cases: $n (want 11), with a result line: $res"
+          [ "$n" -eq 11 ] || bad=1
+          [ "$res" -gt 0 ] || { echo "no case reached a result"; bad=1; }
           exit $bad
       - name: Logs
         if: always()
@@ -84,5 +101,7 @@ jobs:
           name: first-march-logs
           path: |
             *.log
-            dump/
+            dump_a/
+            dump_b/
+            dump_c/
           retention-days: 30

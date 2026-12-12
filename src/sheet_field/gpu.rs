@@ -3865,6 +3865,40 @@ mod tests {
                 eprintln!("STEP kink range {range}: {} chars removed", j - i);
                 out = format!("{}{to}{}", &out[..i], &out[j..]);
             }
+            // run 10: ALICE_SDF_DIAG_OUT_MUT=1 writes t + 1 for every ray (the CPU comparison must count every hit)
+            if std::env::var_os("ALICE_SDF_DIAG_OUT_MUT").is_some() {
+                let line = "    OUT[4u * i] = vec4<f32>(t, f32(kind), f32(own), miss);";
+                assert_eq!(out.matches(line).count(), 1, "the march output line moved");
+                out = out.replace(line, "    OUT[4u * i] = vec4<f32>(t + 1.0, f32(kind), f32(own), miss);");
+                eprintln!("STEP out mutant applied");
+            }
+            // run 10 (b): ALICE_SDF_DIAG_LV_PTR=1 takes the three LEVELS[i] loads through a pointer, so the
+            // whole 208-byte level record is not copied into a local (naga 24 needs (*lv).field on a let pointer;
+            // march_main's own `lv` array is only used as lv[..] and &lv, so \blv\. names only these three)
+            if std::env::var_os("ALICE_SDF_DIAG_LV_PTR").is_some() {
+                let load = "let lv = LEVELS[sh.level_start + li];";
+                assert_eq!(out.matches(load).count(), 3, "LEVELS loads");
+                out = out.replace(load, "let lv = &LEVELS[sh.level_start + li];");
+                let mut uses = 0usize;
+                let mut s2 = String::with_capacity(out.len() + 256);
+                let b = out.as_bytes();
+                let mut i = 0usize;
+                while i < b.len() {
+                    let word_start = i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_');
+                    if word_start && out[i..].starts_with("lv.") {
+                        s2.push_str("(*lv).");
+                        i += 3;
+                        uses += 1;
+                    } else {
+                        let c = out[i..].chars().next().unwrap();
+                        s2.push(c);
+                        i += c.len_utf8();
+                    }
+                }
+                out = s2;
+                eprintln!("STEP lv_ptr 3 loads, {uses} member uses");
+                assert!(uses >= 30, "lv member uses {uses}");
+            }
             // case 3: ALICE_SDF_DIAG_STUB=<fn>[,<fn>] replaces whole function bodies (the call sites stay), so the
             // compiled program loses that function's code; the stubs return a value of the right type
             for name in std::env::var("ALICE_SDF_DIAG_STUB")
@@ -3998,6 +4032,49 @@ mod tests {
                     Err(e) => step(&format!("raw error {e}")),
                 }
             }
+            "cpu" => {
+                // run 10 (b): the march output against the CPU march, under the GPU parity test's tolerance
+                // (tests/test_sheet_field_gpu_parity.rs: same kind, t within 1e-3, same sheet)
+                let k = std::env::var("ALICE_SDF_DIAG_CPU_RAYS")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(64usize)
+                    .min(os.len());
+                if let Some(ms) = std::env::var("ALICE_SDF_DIAG_WAIT_MS")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                {
+                    g.set_dispatch_wait(std::time::Duration::from_millis(ms));
+                    step(&format!("wait set {ms} ms"));
+                }
+                step(&format!("cpu compare {k} rays"));
+                let r = g.march_batch_decided(&os[..k], -Vec3::Z, 10.0);
+                match r {
+                    Err(e) => step(&format!("cpu march error {e}")),
+                    Ok(gpu) => {
+                        let steps = crate::sheet_field::decided_steps(10.0).unwrap();
+                        let (mut compared, mut hits, mut bad) = (0usize, 0usize, 0usize);
+                        for (o, b) in os[..k].iter().zip(&gpu) {
+                            let a = f.march(*o, -Vec3::Z, 10.0, steps);
+                            compared += 1;
+                            let same = match (&a, b) {
+                                (MarchResult::Hit(x), MarchResult::Hit(y)) => {
+                                    hits += 1;
+                                    (x.t - y.t).abs() <= 1e-3 && x.sheet == y.sheet
+                                }
+                                (x, y) => std::mem::discriminant(x) == std::mem::discriminant(y),
+                            };
+                            if !same {
+                                bad += 1;
+                                if bad <= 5 {
+                                    step(&format!("cpu mismatch {o:?}: cpu {a:?} gpu {b:?}"));
+                                }
+                            }
+                        }
+                        step(&format!("CPU_CMP compared={compared} hits={hits} mismatched={bad}"));
+                    }
+                }
+            }
             "one_ray" => {
                 step("march one ray");
                 let r = g.march_batch_decided(&os[..1], -Vec3::Z, 10.0);
@@ -4015,6 +4092,196 @@ mod tests {
             }
         }
         step("end");
+    }
+
+    /// wip branch only, run 10 (a): a minimal shader with the march's pattern and nothing else. A storage array of
+    /// 192-byte records holding five array<vec4<u32>, 2>; one function loads a whole record into a local (naga copies
+    /// it field by field) and reads each array with a dynamic index; main calls it ALICE_SDF_DIAG_MIN_N times in a
+    /// dependent chain, so FXC inlines N copies. 64 threads; each output is compared with the same chain on the CPU.
+    /// ALICE_SDF_DIAG_MIN_MUT=1 adds 1 to every output (the comparison must then count 64 mismatches). Not for main.
+    #[test]
+    #[allow(clippy::disallowed_methods, reason = "wip diagnostic: a module outside the sheet field's checks")]
+    fn diag_min_struct_copies() {
+        let Some(n) = std::env::var("ALICE_SDF_DIAG_MIN_N")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+        else {
+            return;
+        };
+        use wgpu::util::DeviceExt as _;
+        let mutant = std::env::var_os("ALICE_SDF_DIAG_MIN_MUT").is_some();
+        let step = |s: &str| {
+            use std::io::Write;
+            eprintln!("STEP {s}");
+            let _ = std::io::stderr().flush();
+        };
+        step(&format!("min start n={n} mutant={mutant}"));
+        const M: u32 = 16;
+        // record r: lo (4 f32), a..e (5 x 8 u32), nn (4 u32) = 48 words
+        let words: Vec<u32> = (0..M)
+            .flat_map(|r| {
+                (0..48u32).map(move |w| {
+                    if w < 4 {
+                        (r as f32 + w as f32 * 0.25).to_bits()
+                    } else {
+                        r.wrapping_mul(2654435761).wrapping_add(w.wrapping_mul(40503)) >> 7
+                    }
+                })
+            })
+            .collect();
+        let get = |i: u32, k: u32| -> u32 {
+            let rec = &words[(i * 48) as usize..(i * 48 + 48) as usize];
+            let mut v = 0u32;
+            for a in 0..5u32 {
+                v = v.wrapping_add(rec[(4 + a * 8 + k) as usize]);
+            }
+            v.wrapping_add(rec[44])
+        };
+        let cpu: Vec<u32> = (0..64u32)
+            .map(|x| {
+                let mut acc = x;
+                for _ in 0..n {
+                    acc = acc.wrapping_mul(3).wrapping_add(get(acc % M, acc % 8));
+                }
+                acc
+            })
+            .collect();
+        let mut src = String::from(
+            "struct L { lo: vec4<f32>, a: array<vec4<u32>, 2>, b: array<vec4<u32>, 2>, c: array<vec4<u32>, 2>, \
+             d: array<vec4<u32>, 2>, e: array<vec4<u32>, 2>, nn: vec4<u32> }\n\
+             @group(0) @binding(0) var<storage, read> LV: array<L>;\n\
+             @group(0) @binding(1) var<storage, read_write> OUT: array<u32>;\n\
+             fn get(i: u32, k: u32) -> u32 {\n\
+             \x20   let lv = LV[i];\n\
+             \x20   let q = k / 4u; let r = k % 4u;\n\
+             \x20   return lv.a[q][r] + lv.b[q][r] + lv.c[q][r] + lv.d[q][r] + lv.e[q][r] + lv.nn.x;\n\
+             }\n\
+             @compute @workgroup_size(64)\n\
+             fn main(@builtin(global_invocation_id) gid: vec3<u32>) {\n\
+             \x20   var acc = gid.x;\n",
+        );
+        for _ in 0..n {
+            src.push_str(&format!("    acc = acc * 3u + get(acc % {M}u, acc % 8u);\n"));
+        }
+        src.push_str(if mutant { "    OUT[gid.x] = acc + 1u;\n}\n" } else { "    OUT[gid.x] = acc;\n}\n" });
+        struct ErrLog;
+        impl log::Log for ErrLog {
+            fn enabled(&self, m: &log::Metadata) -> bool {
+                m.level() <= log::Level::Info
+                    || (m.level() <= log::Level::Debug && m.target().starts_with("wgpu_hal::dx12"))
+            }
+            fn log(&self, r: &log::Record) {
+                if self.enabled(r.metadata()) {
+                    eprintln!("LOG {} {}: {}", r.level(), r.target(), r.args());
+                }
+            }
+            fn flush(&self) {}
+        }
+        static LOGGER: ErrLog = ErrLog;
+        if log::set_logger(&LOGGER).is_ok() {
+            log::set_max_level(log::LevelFilter::Debug);
+        }
+        if let Ok(dir) = std::env::var("ALICE_SDF_DIAG_DUMP_DIR") {
+            std::fs::create_dir_all(&dir).expect("dump dir");
+            std::fs::write(format!("{dir}/min_{n}.wgsl"), &src).expect("dump wgsl");
+            #[cfg(windows)]
+            {
+                use wgpu::naga;
+                let module = naga::front::wgsl::parse_str(&src).expect("dump: parse");
+                let info = naga::valid::Validator::new(
+                    naga::valid::ValidationFlags::all(),
+                    naga::valid::Capabilities::all(),
+                )
+                .validate(&module)
+                .expect("dump: validate");
+                let opts = naga::back::hlsl::Options {
+                    shader_model: naga::back::hlsl::ShaderModel::V5_1,
+                    ..Default::default()
+                };
+                let mut hlsl = String::new();
+                naga::back::hlsl::Writer::new(&mut hlsl, &opts)
+                    .write(&module, &info, None)
+                    .expect("dump: hlsl");
+                std::fs::write(format!("{dir}/min_{n}.hlsl"), &hlsl).expect("dump hlsl");
+                eprintln!("STEP dump hlsl {} chars", hlsl.len());
+            }
+        }
+        let ctx = match crate::gpu_context::GpuContext::request("diag min struct copies") {
+            Ok(c) => c,
+            Err(e) => {
+                step(&format!("min no device {e}"));
+                return;
+            }
+        };
+        eprintln!("gpu-test: ran diag_min_struct_copies");
+        let device = ctx.device();
+        let queue = ctx.queue();
+        step(&format!("min adapter {:?} src {} chars", ctx.adapter_info().name, src.len()));
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("diag min"),
+            source: wgpu::ShaderSource::Wgsl(src.into()),
+        });
+        step("min module");
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("diag min"),
+            layout: None,
+            module: &module,
+            entry_point: Some("main"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        step("min pipeline");
+        let b_lv = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("diag min records"),
+            contents: bytemuck::cast_slice(&words),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+        let b_out = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("diag min out"),
+            size: 256,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let staging = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("diag min staging"),
+            size: 256,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("diag min"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: b_lv.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: b_out.as_entire_binding() },
+            ],
+        });
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("diag min") });
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("diag min"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &bg, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        enc.copy_buffer_to_buffer(&b_out, 0, &staging, 0, 256);
+        ctx.before_host_read(&mut enc);
+        queue.submit(std::iter::once(enc.finish()));
+        step("min submitted");
+        let slice = staging.slice(..);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = sender.send(r);
+        });
+        if let Err(e) = ctx.wait_for_mapping_within(&receiver, std::time::Duration::from_secs(300)) {
+            step(&format!("min wait error {e}"));
+            return;
+        }
+        let got: Vec<u32> = bytemuck::cast_slice(&slice.get_mapped_range()).to_vec();
+        let bad = got.iter().zip(&cpu).filter(|(a, b)| a != b).count();
+        step(&format!("MIN_CMP n={n} compared={} mismatched={bad} out0={:08x} cpu0={:08x}", got.len(), got[0], cpu[0]));
     }
 
     #[test]
