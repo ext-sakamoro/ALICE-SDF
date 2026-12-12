@@ -265,12 +265,12 @@ jobs:
           cargo test --lib --features "glsl,hlsl,gpu,gpu-mesh,texture-fit" -- --nocapture 2>&1 | tee lib-gpu.log
           # the GPU tests this runner runs and the ones it skips, declared per runner (Linux has no device)
           case "$RUNNER_OS" in
-            Linux) exp="--ran 0 --skipped 0" ;;
-            macOS) exp="--ran 1 --skipped 0" ;;
-            Windows) exp="--ran 1 --skipped 0" ;;
+            # no device on the Linux runner: every GPU test skips, and only for that reason
+            Linux) exp=(--ran 0 --skipped 17 --skip-reason "Failed to create GPU adapter") ;;
+            macOS) exp=(--ran 17 --skipped 0) ;;
+            Windows) echo "::error::Windows (WARP): the expected GPU count waits on the sheet_field march result on WARP (17/0 once it runs, or 12/5 with that defect's reason)"; exit 1 ;;
           esac
-          # shellcheck disable=SC2086
-          python3 scripts/gpu_test_count.py lib-gpu.log $exp  || true  # measuring run: the counts are set from its log
+          python3 scripts/gpu_test_count.py lib-gpu.log "${exp[@]}"
 
       - name: Test (integration)
         run: cargo test --tests
@@ -345,12 +345,12 @@ jobs:
           cargo test --features "aaa,image,codec,texture-fit" --test test_gi_volume_oracle --test test_terrain_destruction_oracle --test test_svo_api_oracle --test test_volume_api_oracle --test test_terrain_api_oracle --test test_gi_api_oracle --test test_destruction_api_oracle --test test_provenance -- --nocapture 2>&1 | tee aaa-oracles.log
           # the GPU tests this runner runs and the ones it skips, declared per runner (Linux has no device)
           case "$RUNNER_OS" in
-            Linux) exp="--ran 0 --skipped 0" ;;
-            macOS) exp="--ran 1 --skipped 0" ;;
-            Windows) exp="--ran 1 --skipped 0" ;;
+            # no device on the Linux runner: every GPU test skips, and only for that reason
+            Linux) exp=(--ran 0 --skipped 2 --skip-reason "Failed to create GPU adapter") ;;
+            macOS) exp=(--ran 2 --skipped 0) ;;
+            Windows) exp=(--ran 2 --skipped 0) ;;
           esac
-          # shellcheck disable=SC2086
-          python3 scripts/gpu_test_count.py aaa-oracles.log $exp  || true  # measuring run: the counts are set from its log
+          python3 scripts/gpu_test_count.py aaa-oracles.log "${exp[@]}"
       # the SVO chunk's semantics identifier (tests/test_provenance.rs, *svo_chunk*, gated on svo):
       # counted on their own so a feature set without svo cannot drop them to 0 unnoticed
       # the Nanite HLSL material's semantics identifier (tests/test_provenance.rs,
@@ -528,7 +528,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo test --features msl --test test_msl_metal_oracle -- --nocapture 2>&1 | tee msl-metal.log
-          python3 scripts/gpu_test_count.py msl-metal.log --ran 1 --skipped 0  || true  # measuring run: the counts are set from its log
+          python3 scripts/gpu_test_count.py msl-metal.log --ran 4 --skipped 0
 
       - name: update_params on the Metal engine
         if: matrix.os == 'macos-latest'
@@ -536,7 +536,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo test --features msl --test test_gpu_dynamic_shape -- --nocapture 2>&1 | tee dynamic-shape-metal.log
-          python3 scripts/gpu_test_count.py dynamic-shape-metal.log --ran 1 --skipped 0  || true  # measuring run: the counts are set from its log
+          python3 scripts/gpu_test_count.py dynamic-shape-metal.log --ran 2 --skipped 0
 
       # ALICE-Law G8: the msl arms of tests/test_shader_text_provenance.rs (MslShader::from_wgsl
       # and its pinned twin, the MSL of the transpiler, the Nanite header form), counted
@@ -547,7 +547,7 @@ jobs:
           set -euo pipefail
           cargo test --features msl --test test_shader_text_provenance -- --nocapture 2>&1 | tee shader-text-provenance-msl.log
           python3 scripts/libtest_count.py shader-text-provenance-msl.log --min 13 --what "shader text provenance tests (msl)"
-          python3 scripts/gpu_test_count.py shader-text-provenance-msl.log --ran 1 --skipped 0  || true  # measuring run: the counts are set from its log
+          python3 scripts/gpu_test_count.py shader-text-provenance-msl.log --ran 1 --skipped 0
 
       # ALICE-Law G3: GpuEvaluator は macOS の msl で MslShader の MSL (fast math off) を
       # Metal で実行する その経路が積和を融合しないことを、この runner の Metal device で確かめる
@@ -563,7 +563,7 @@ jobs:
           set -euo pipefail
           cargo test --features msl --test test_gpu_fma_contraction -- --nocapture 2>&1 | tee gpu-fma.log
           python3 scripts/libtest_count.py gpu-fma.log --min 1 --what "GpuEvaluator fma contraction tests (msl, Metal)"
-          python3 scripts/gpu_test_count.py gpu-fma.log --ran 1 --skipped 0  || true  # measuring run: the counts are set from its log
+          python3 scripts/gpu_test_count.py gpu-fma.log --ran 1 --skipped 0
 
       # The const and variable GLSL arrays agree on a loft (12 arrays). Metal compiles the shader when
       # the pipeline is created, where llvmpipe compiles the const form at the first dispatch and does
@@ -577,7 +577,7 @@ jobs:
           set -euo pipefail
           cargo test --features "gpu,glsl" --test test_glsl_array_form const_and_variable_arrays_agree_on_a_loft -- --ignored --exact --nocapture 2>&1 | tee glsl-const-loft.log
           python3 scripts/libtest_count.py glsl-const-loft.log --min 1 --what "GLSL const and variable arrays on a loft (Metal)"
-          python3 scripts/gpu_test_count.py glsl-const-loft.log --ran 1 --skipped 0  || true  # measuring run: the counts are set from its log
+          python3 scripts/gpu_test_count.py glsl-const-loft.log --ran 1 --skipped 0
 
       # The 2047-element WGSL chunks keep the GPU as close to the CPU as the 16384-element chunks
       # before, on the corpus trees with a split array and a 300 x 300 height map. llvmpipe cannot
@@ -592,7 +592,7 @@ jobs:
           set -euo pipefail
           cargo test --features gpu --test test_wgsl_chunk_ulp -- --ignored --nocapture 2>&1 | tee wgsl-chunk-ulp.log
           python3 scripts/libtest_count.py wgsl-chunk-ulp.log --min 2 --what "WGSL chunk ulp rule (Metal)"
-          python3 scripts/gpu_test_count.py wgsl-chunk-ulp.log --ran 1 --skipped 0  || true  # measuring run: the counts are set from its log
+          python3 scripts/gpu_test_count.py wgsl-chunk-ulp.log --ran 2 --skipped 0
           grep -q "loft_faded: max |gpu - cpu| " wgsl-chunk-ulp.log
           grep -q "height map 300 x 300: max |gpu - cpu| " wgsl-chunk-ulp.log
 
@@ -1197,7 +1197,7 @@ jobs:
           set -euo pipefail
           cargo test --features "physics,codec,asp,sdf-cache,gpu" --test test_codec_bridge_oracle --test test_asp_bridge_oracle --test test_g8_tree_text --test test_sdf_eval_cache_oracle --test test_sim_bridge_oracle --test test_bincode1_fixtures -- --nocapture 2>&1 | tee bridges.log
           # no device on this runner: the GPU case skips here and runs on lavapipe (gpu-parity)
-          python3 scripts/gpu_test_count.py bridges.log --ran 0 --skipped 0  || true  # measuring run: the counts are set from its log
+          python3 scripts/gpu_test_count.py bridges.log --ran 0 --skipped 1 --skip-reason "Failed to create GPU adapter"
       # RepeatCells through the ASP packet, the GLSL / HLSL text and the WGSL text
       # (the oracle's feature arms; the plain arms run in the default `cargo test --tests`)
       - name: RepeatCells oracle (asp + glsl + hlsl + gpu)
@@ -1545,7 +1545,7 @@ jobs:
           --test test_gpu_lifecycle_oracle
           --test test_one_call_site
           -- --nocapture 2>&1 | tee gpu-law-parity.log;
-          python3 scripts/gpu_test_count.py gpu-law-parity.log --ran 1 --skipped 0  || true  # measuring run: the counts are set from its log
+          python3 scripts/gpu_test_count.py gpu-law-parity.log --ran 53 --skipped 0
 
       # Every value the CPU reads back from a mapped buffer is the one the GPU just wrote, over
       # 39,321,600 values (tests/test_gpu_readback_volume.rs). Here it runs the barrier that
@@ -1560,7 +1560,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo test --features gpu --test test_gpu_readback_volume -- --nocapture 2>&1 | tee test_gpu_readback_volume.log
-          python3 scripts/gpu_test_count.py test_gpu_readback_volume.log --ran 1 --skipped 0  || true  # measuring run: the counts are set from its log
+          python3 scripts/gpu_test_count.py test_gpu_readback_volume.log --ran 1 --skipped 0
 
       # The sheet field files whose tests (or arms) need the gpu feature, each run here with its own count: a file
       # that compiles to fewer passing tests than it holds is red (a gpu arm that stops compiling, a test filtered
@@ -1601,7 +1601,7 @@ jobs:
           python3 scripts/libtest_count.py test_shader_no_fused_multiply_add.log --min 5 --what test_shader_no_fused_multiply_add
           cargo test --features physics,gpu --test test_sim_bridge_oracle -- --nocapture 2>&1 | tee test_sim_bridge_oracle.log
           python3 scripts/libtest_count.py test_sim_bridge_oracle.log --min 7 --what test_sim_bridge_oracle
-          python3 scripts/gpu_test_count.py test_sim_bridge_oracle.log --ran 1 --skipped 0  || true  # measuring run: the counts are set from its log
+          python3 scripts/gpu_test_count.py test_sim_bridge_oracle.log --ran 1 --skipped 0
           cargo test --features gpu,glsl,hlsl --test transpile_deep_nest -- --nocapture 2>&1 | tee transpile_deep_nest.log
           python3 scripts/libtest_count.py transpile_deep_nest.log --min 5 --what transpile_deep_nest
           cargo test --features gpu,glsl,hlsl --test transpile_deep_tree -- --nocapture 2>&1 | tee transpile_deep_tree.log
@@ -1661,20 +1661,20 @@ jobs:
           cargo build --tests --features "gpu,glsl,hlsl"
           python3 scripts/peak_rss.py --max-mib 3072 --what "test_polygon_2d_general_oracle" -- cargo test --features "gpu,glsl,hlsl" --test test_polygon_2d_general_oracle -- --nocapture 2>&1 | tee test_polygon_2d_general_oracle.log
           python3 scripts/libtest_count.py test_polygon_2d_general_oracle.log --min 11 --what "test_polygon_2d_general_oracle"
-          python3 scripts/gpu_test_count.py test_polygon_2d_general_oracle.log --ran 1 --skipped 0  || true  # measuring run: the counts are set from its log
+          python3 scripts/gpu_test_count.py test_polygon_2d_general_oracle.log --ran 1 --skipped 0
           cargo test --features "gpu,glsl,hlsl" --test test_section_stack_shader_oracle -- --nocapture 2>&1 | tee test_section_stack_shader_oracle.log
           python3 scripts/libtest_count.py test_section_stack_shader_oracle.log --min 4 --what "test_section_stack_shader_oracle"
-          python3 scripts/gpu_test_count.py test_section_stack_shader_oracle.log --ran 1 --skipped 0  || true  # measuring run: the counts are set from its log
+          python3 scripts/gpu_test_count.py test_section_stack_shader_oracle.log --ran 2 --skipped 0
           cargo test --features "gpu,glsl,hlsl" --test test_smooth_stack_shader -- --nocapture 2>&1 | tee test_smooth_stack_shader.log
           python3 scripts/libtest_count.py test_smooth_stack_shader.log --min 4 --what "test_smooth_stack_shader"
-          python3 scripts/gpu_test_count.py test_smooth_stack_shader.log --ran 1 --skipped 0  || true  # measuring run: the counts are set from its log
+          python3 scripts/gpu_test_count.py test_smooth_stack_shader.log --ran 2 --skipped 0
           # the CPU side evaluates about 1e6 field values: release, without the link time work
           CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test --release --features "gpu,glsl,hlsl" --test test_shader_data_bounds -- --nocapture 2>&1 | tee test_shader_data_bounds.log
           python3 scripts/libtest_count.py test_shader_data_bounds.log --min 8 --what "test_shader_data_bounds"
-          python3 scripts/gpu_test_count.py test_shader_data_bounds.log --ran 1 --skipped 0  || true  # measuring run: the counts are set from its log
+          python3 scripts/gpu_test_count.py test_shader_data_bounds.log --ran 2 --skipped 0
           cargo test --features "gpu,glsl,hlsl" --test test_shader_minimal_trees -- --nocapture 2>&1 | tee test_shader_minimal_trees.log
           python3 scripts/libtest_count.py test_shader_minimal_trees.log --min 3 --what "test_shader_minimal_trees"
-          python3 scripts/gpu_test_count.py test_shader_minimal_trees.log --ran 1 --skipped 0  || true  # measuring run: the counts are set from its log
+          python3 scripts/gpu_test_count.py test_shader_minimal_trees.log --ran 1 --skipped 0
           # the budget tells a compile that outgrows the runner (exit 3 with the peak) from a wait
           # that does not end (the time on the peak-rss line, and libtest's "running for over 60
           # seconds"); the test binary is built first so the peak is the test's, not rustc's, and one
@@ -1682,13 +1682,13 @@ jobs:
           cargo test --no-run --features "gpu,glsl,hlsl" --test test_gpu_dynamic_shape
           python3 scripts/peak_rss.py --max-mib 3072 --what "test_gpu_dynamic_shape" -- cargo test --features "gpu,glsl,hlsl" --test test_gpu_dynamic_shape -- --nocapture --test-threads=1 2>&1 | tee test_gpu_dynamic_shape.log
           python3 scripts/libtest_count.py test_gpu_dynamic_shape.log --min 2 --what "test_gpu_dynamic_shape"
-          python3 scripts/gpu_test_count.py test_gpu_dynamic_shape.log --ran 1 --skipped 0  || true  # measuring run: the counts are set from its log
+          python3 scripts/gpu_test_count.py test_gpu_dynamic_shape.log --ran 2 --skipped 0
           # the compile memory per kind, measured in a fresh child process per case (the peak budget
           # covers the children); the two measurement lines show it compared something
           cargo test --no-run --features "gpu,glsl,hlsl" --test test_gpu_compile_memory
           ALICE_SDF_REQUIRE_COMPILE_MEMORY=1 python3 scripts/peak_rss.py --max-mib 3072 --what "test_gpu_compile_memory" -- cargo test --features "gpu,glsl,hlsl" --test test_gpu_compile_memory -- --nocapture --test-threads=1 2>&1 | tee test_gpu_compile_memory.log
           python3 scripts/libtest_count.py test_gpu_compile_memory.log --min 3 --what "test_gpu_compile_memory"
-          python3 scripts/gpu_test_count.py test_gpu_compile_memory.log --ran 1 --skipped 0  || true  # measuring run: the counts are set from its log
+          python3 scripts/gpu_test_count.py test_gpu_compile_memory.log --ran 2 --skipped 0
           grep -q "^looped polygons: " test_gpu_compile_memory.log && grep -q "^per-node polygons: " test_gpu_compile_memory.log && grep -q "^dynamic curve loft: " test_gpu_compile_memory.log
           cargo test --features "gpu,glsl,hlsl" --test test_shader_integer_wraps -- --nocapture 2>&1 | tee test_shader_integer_wraps.log
           python3 scripts/libtest_count.py test_shader_integer_wraps.log --min 2 --what "test_shader_integer_wraps"
@@ -1715,7 +1715,7 @@ jobs:
           set -euo pipefail
           cargo test --features "gpu,glsl,hlsl,volume,blinkscript,texture-fit" --test test_shader_text_provenance -- --nocapture 2>&1 | tee shader-text-provenance.log
           python3 scripts/libtest_count.py shader-text-provenance.log --min 14 --what "shader text provenance tests (gpu, glsl, hlsl, volume, blinkscript, texture-fit)"
-          python3 scripts/gpu_test_count.py shader-text-provenance.log --ran 1 --skipped 0  || true  # measuring run: the counts are set from its log
+          python3 scripts/gpu_test_count.py shader-text-provenance.log --ran 1 --skipped 0
 
       # The GPU unit tests (src/compiled/wgsl/gpu_eval.rs, src/mesh/gpu_marching_cubes.rs)
       # return early without a usable device and libtest still says ok; each prints
@@ -1747,7 +1747,7 @@ jobs:
           set -euo pipefail
           cargo test --features "gpu,glsl" --test test_glsl_array_form -- --nocapture 2>&1 | tee test_glsl_array_form.log
           python3 scripts/libtest_count.py test_glsl_array_form.log --min 3 --what "test_glsl_array_form"
-          python3 scripts/gpu_test_count.py test_glsl_array_form.log --ran 1 --skipped 0  || true  # measuring run: the counts are set from its log
+          python3 scripts/gpu_test_count.py test_glsl_array_form.log --ran 2 --skipped 0
 
       # the pipelines this crate builds (volume bake, marching cubes, the async evaluator) read the
       # node data buffer and agree with the CPU; every pass that embeds the SDF has its own binding
@@ -1757,7 +1757,7 @@ jobs:
           set -euo pipefail
           cargo test --features "gpu,volume,gpu-mesh" --test test_node_data_pipelines -- --nocapture 2>&1 | tee test_node_data_pipelines.log
           python3 scripts/libtest_count.py test_node_data_pipelines.log --min 7 --what "test_node_data_pipelines"
-          python3 scripts/gpu_test_count.py test_node_data_pipelines.log --ran 1 --skipped 0  || true  # measuring run: the counts are set from its log
+          python3 scripts/gpu_test_count.py test_node_data_pipelines.log --ran 6 --skipped 0
           cargo test --lib --features "gpu,volume,gpu-mesh" node_data -- --nocapture 2>&1 | tee node-data-unit.log
           python3 scripts/libtest_count.py node-data-unit.log --min 5 --what "node data unit tests"
 
@@ -1774,7 +1774,7 @@ jobs:
           mkdir -p "$dir"
           ALICE_SDF_SPIRV_DIR="$dir" cargo test --features "gpu,glsl" --test test_module_array_chunks -- --nocapture 2>&1 | tee test_module_array_chunks.log
           python3 scripts/libtest_count.py test_module_array_chunks.log --min 3 --what "test_module_array_chunks"
-          python3 scripts/gpu_test_count.py test_module_array_chunks.log --ran 1 --skipped 0  || true  # measuring run: the counts are set from its log
+          python3 scripts/gpu_test_count.py test_module_array_chunks.log --ran 1 --skipped 0
           n=0
           for f in "$dir"/*.spv; do
             [ -e "$f" ] || continue
@@ -1802,7 +1802,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo test --features "aaa" --test test_gi_volume_oracle --test test_volume_api_oracle -- --nocapture 2>&1 | tee gpu-aaa.log
-          python3 scripts/gpu_test_count.py gpu-aaa.log --ran 1 --skipped 0  || true  # measuring run: the counts are set from its log
+          python3 scripts/gpu_test_count.py gpu-aaa.log --ran 2 --skipped 0
 
       # LiveSdf の SdfNode 形 (基底 − crater) の GPU marching cubes と CPU の chunk mesh の突合
       - name: GPU ↔ CPU parity (physics — LiveSdf gpu_mesh)
@@ -1810,7 +1810,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo test --features "physics,gpu" --test test_live_sdf_gpu_parity -- --nocapture 2>&1 | tee test_live_sdf_gpu_parity.log
-          python3 scripts/gpu_test_count.py test_live_sdf_gpu_parity.log --ran 1 --skipped 0  || true  # measuring run: the counts are set from its log
+          python3 scripts/gpu_test_count.py test_live_sdf_gpu_parity.log --ran 1 --skipped 0
 
   doc:
     name: Doc (RUSTDOCFLAGS=-Dwarnings)

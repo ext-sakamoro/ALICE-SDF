@@ -18,9 +18,11 @@ captured: compared nothing), when fewer than `--ran` tests ran, when the skips d
 the number the lane declares (`--skipped`, for a lane whose device cannot run some tests)
 or exceed `--max-skipped`, when one name is marked twice, and when a `gpu-test:` line has
 no test name. `--ran 0` is refused unless the lane declares its skips: a lane that expects
-nothing to run and declares nothing compares nothing.
+nothing to run and declares nothing compares nothing. A lane that declares skips also declares
+why (`--skip-reason`): every skip's reason must contain that text, so a test that skips on such a
+lane for another reason (a device that is present but refused) fails instead of being counted.
 
-usage: gpu_test_count.py <log> --ran N [--skipped S | --max-skipped M]
+usage: gpu_test_count.py <log> --ran N [--skipped S --skip-reason TEXT | --max-skipped M]
 """
 from __future__ import annotations
 
@@ -65,11 +67,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--ran", type=int, required=True)
     ap.add_argument("--skipped", type=int, default=None)
     ap.add_argument("--max-skipped", type=int, default=None)
+    ap.add_argument("--skip-reason", default=None)
     a = ap.parse_args(argv)
     if a.skipped is not None and a.max_skipped is not None:
         ap.error("--skipped and --max-skipped together")
     if a.ran == 0 and a.skipped is None:
         ap.error("--ran 0 without --skipped: a lane that expects nothing to run declares its skips")
+    if (a.skipped or a.max_skipped) and not a.skip_reason:
+        ap.error("skips declared without --skip-reason: a lane that declares skips says why")
+    if a.skip_reason is not None and not a.skip_reason.strip():
+        ap.error("--skip-reason is empty: it would match every reason")
     ran, skipped, twice, unnamed = count_all(Path(a.log).read_text(encoding="utf-8", errors="replace"))
     print(f"gpu-test-count: {len(ran)} ran, {len(skipped)} skipped")
     for name, reason in skipped:
@@ -83,6 +90,10 @@ def main(argv: list[str] | None = None) -> int:
         problems.append(f"{len(skipped)} GPU tests skipped, this lane declares {a.skipped}")
     if a.max_skipped is not None and len(skipped) > a.max_skipped:
         problems.append(f"{len(skipped)} GPU tests skipped, at most {a.max_skipped} allowed")
+    if a.skip_reason:
+        for name, reason in skipped:
+            if a.skip_reason not in reason:
+                problems.append(f"{name} skipped for another reason than the lane declares ({a.skip_reason!r}): {reason}")
     for line in unnamed:
         problems.append(f"a gpu-test line without a test name (not from src/gpu_test_marker.rs): {line}")
     if twice:

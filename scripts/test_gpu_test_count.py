@@ -56,11 +56,21 @@ class Count(unittest.TestCase):
         self.assertEqual(run(RAN + SKIP.replace("test_gpu_mc_empty", "test_gpu_mc_sphere"), "--ran", "2", "--max-skipped", "0"), 1)
 
     def test_declared_skips_pass_on_a_lane_without_a_device(self):
-        self.assertEqual(run(SKIP, "--ran", "0", "--skipped", "1"), 0)
+        self.assertEqual(run(SKIP, "--ran", "0", "--skipped", "1", "--skip-reason", "device creation failed"), 0)
 
     def test_a_skip_more_than_declared_fails(self):
         two = SKIP + SKIP.replace("test_gpu_mc_empty", "test_gpu_mc_sphere")
-        self.assertEqual(run(two, "--ran", "0", "--skipped", "1"), 1)
+        self.assertEqual(run(two, "--ran", "0", "--skipped", "1", "--skip-reason", "device creation failed"), 1)
+
+    def test_a_skip_for_another_reason_than_declared_fails(self):
+        other = SKIP.replace("device creation failed: Parent device is lost", "no measured march speed for adapter")
+        self.assertEqual(run(other, "--ran", "0", "--skipped", "1", "--skip-reason", "device creation failed"), 1)
+
+    def test_declared_skips_without_a_reason_are_refused(self):
+        for args in (["--skipped", "1"], ["--skipped", "1", "--skip-reason", " "], ["--max-skipped", "1"]):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as e:
+                run(SKIP, "--ran", "0", *args)
+            self.assertEqual(e.exception.code, 2, args)
 
     def test_ran_zero_without_declared_skips_is_refused(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as e:

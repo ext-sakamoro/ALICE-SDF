@@ -413,11 +413,11 @@ cargo test --lib
 step "test: cargo test --lib --features glsl,hlsl,gpu,gpu-mesh,texture-fit (shader transpilers + texture-fit + GPU lib tests, GPU tests counted)"
 cargo test --lib --features "glsl,hlsl,gpu,gpu-mesh,texture-fit" -- --nocapture 2>&1 | tee "${TMPDIR:-/tmp}/sdf-lib-gpu.log"
 case "$(uname -s)" in
-  Darwin) exp="--ran 1 --skipped 0" ;;
-  *) exp="--ran 0 --skipped 0" ;;
+  Darwin) exp=(--ran 17 --skipped 0) ;;
+  # a host without a device: every GPU test skips, and only for that reason
+  *) exp=(--ran 0 --skipped 17 --skip-reason "Failed to create GPU adapter") ;;
 esac
-# shellcheck disable=SC2086
-python3 scripts/gpu_test_count.py "${TMPDIR:-/tmp}/sdf-lib-gpu.log" $exp  || true  # measuring run: the counts are set from its log
+python3 scripts/gpu_test_count.py "${TMPDIR:-/tmp}/sdf-lib-gpu.log" "${exp[@]}"
 
 step "test: cargo fetch --locked (the offline metadata lookup of the metal guard test)"
 cargo fetch --locked
@@ -538,26 +538,26 @@ cargo test --lib --features "ffi,hlsl,glsl"
 if [ "$(uname -s)" = "Darwin" ]; then
   step "test: MSL -> Metal oracle (corpus compile + CPU parity, macOS のみ)"
   ALICE_SDF_REQUIRE_METAL=1 cargo test --features msl --test test_msl_metal_oracle -- --nocapture 2>&1 | tee "${TMPDIR:-/tmp}/sdf-msl-metal.log"
-  python3 scripts/gpu_test_count.py "${TMPDIR:-/tmp}/sdf-msl-metal.log" --ran 1 --skipped 0  || true  # measuring run: the counts are set from its log
+  python3 scripts/gpu_test_count.py "${TMPDIR:-/tmp}/sdf-msl-metal.log" --ran 4 --skipped 0
   step "test: update_params on the Metal engine (msl、ci.yml の macOS step と対)"
   ALICE_SDF_REQUIRE_GPU=1 cargo test --features msl --test test_gpu_dynamic_shape -- --nocapture 2>&1 | tee "${TMPDIR:-/tmp}/sdf-dynamic-shape-metal.log"
-  python3 scripts/gpu_test_count.py "${TMPDIR:-/tmp}/sdf-dynamic-shape-metal.log" --ran 1 --skipped 0  || true  # measuring run: the counts are set from its log
+  python3 scripts/gpu_test_count.py "${TMPDIR:-/tmp}/sdf-dynamic-shape-metal.log" --ran 2 --skipped 0
   step "test: shader text semantics identifier (msl、ci.yml の macOS step と対、9 件未満で fail)"
   cargo test --features msl --test test_shader_text_provenance -- --nocapture 2>&1 | tee "${TMPDIR:-/tmp}/sdf-shader-text-provenance-msl.log"
   python3 scripts/libtest_count.py "${TMPDIR:-/tmp}/sdf-shader-text-provenance-msl.log" --min 13 --what "shader text provenance tests (msl)"
-  python3 scripts/gpu_test_count.py "${TMPDIR:-/tmp}/sdf-shader-text-provenance-msl.log" --ran 1 --skipped 0  || true  # measuring run: the counts are set from its log
+  python3 scripts/gpu_test_count.py "${TMPDIR:-/tmp}/sdf-shader-text-provenance-msl.log" --ran 1 --skipped 0
   step "test: GpuEvaluator on Metal does not fuse a multiply-add (msl、ci.yml の macOS step と対、走った件数 0 で fail)"
   ALICE_SDF_REQUIRE_METAL=1 cargo test --features msl --test test_gpu_fma_contraction -- --nocapture 2>&1 | tee "${TMPDIR:-/tmp}/sdf-gpu-fma.log"
   python3 scripts/libtest_count.py "${TMPDIR:-/tmp}/sdf-gpu-fma.log" --min 1 --what "GpuEvaluator fma contraction tests (msl, Metal)"
-  python3 scripts/gpu_test_count.py "${TMPDIR:-/tmp}/sdf-gpu-fma.log" --ran 1 --skipped 0  || true  # measuring run: the counts are set from its log
+  python3 scripts/gpu_test_count.py "${TMPDIR:-/tmp}/sdf-gpu-fma.log" --ran 1 --skipped 0
   step "test: GLSL const and variable arrays agree on a loft (Metal、ci.yml の macOS step と対、走った件数 0 で fail)"
   ALICE_SDF_REQUIRE_GPU=1 cargo test --features "gpu,glsl" --test test_glsl_array_form const_and_variable_arrays_agree_on_a_loft -- --ignored --exact --nocapture 2>&1 | tee "${TMPDIR:-/tmp}/sdf-glsl-const-loft.log"
   python3 scripts/libtest_count.py "${TMPDIR:-/tmp}/sdf-glsl-const-loft.log" --min 1 --what "GLSL const and variable arrays on a loft (Metal)"
-  python3 scripts/gpu_test_count.py "${TMPDIR:-/tmp}/sdf-glsl-const-loft.log" --ran 1 --skipped 0  || true  # measuring run: the counts are set from its log
+  python3 scripts/gpu_test_count.py "${TMPDIR:-/tmp}/sdf-glsl-const-loft.log" --ran 1 --skipped 0
   step "test: WGSL chunk ulp rule (Metal、ci.yml の macOS step と対、2 件未満か行が無ければ fail)"
   ALICE_SDF_REQUIRE_GPU=1 cargo test --features gpu --test test_wgsl_chunk_ulp -- --ignored --nocapture 2>&1 | tee "${TMPDIR:-/tmp}/sdf-wgsl-chunk-ulp.log"
   python3 scripts/libtest_count.py "${TMPDIR:-/tmp}/sdf-wgsl-chunk-ulp.log" --min 2 --what "WGSL chunk ulp rule (Metal)"
-  python3 scripts/gpu_test_count.py "${TMPDIR:-/tmp}/sdf-wgsl-chunk-ulp.log" --ran 1 --skipped 0  || true  # measuring run: the counts are set from its log
+  python3 scripts/gpu_test_count.py "${TMPDIR:-/tmp}/sdf-wgsl-chunk-ulp.log" --ran 2 --skipped 0
   grep -q "loft_faded: max |gpu - cpu| " "${TMPDIR:-/tmp}/sdf-wgsl-chunk-ulp.log"
   grep -q "height map 300 x 300: max |gpu - cpu| " "${TMPDIR:-/tmp}/sdf-wgsl-chunk-ulp.log"
 else
@@ -582,11 +582,11 @@ step "test: bridge oracles (ci.yml の bridges job の bridge oracles と対)"
 cargo test --features "$BRIDGES,gpu" --test test_codec_bridge_oracle --test test_asp_bridge_oracle --test test_g8_tree_text \
   --test test_sdf_eval_cache_oracle --test test_sim_bridge_oracle --test test_bincode1_fixtures -- --nocapture 2>&1 | tee "${TMPDIR:-/tmp}/sdf-bridges.log"
 case "$(uname -s)" in
-  Darwin) exp="--ran 1 --skipped 0" ;;
-  *) exp="--ran 0 --skipped 0" ;;
+  Darwin) exp=(--ran 1 --skipped 0) ;;
+  # a host without a device: every GPU test skips, and only for that reason
+  *) exp=(--ran 0 --skipped 1 --skip-reason "Failed to create GPU adapter") ;;
 esac
-# shellcheck disable=SC2086
-python3 scripts/gpu_test_count.py "${TMPDIR:-/tmp}/sdf-bridges.log" $exp  || true  # measuring run: the counts are set from its log
+python3 scripts/gpu_test_count.py "${TMPDIR:-/tmp}/sdf-bridges.log" "${exp[@]}"
 
 step "test: RepeatCells oracle (asp + glsl + hlsl + gpu、ci.yml の bridges job と対)"
 cargo test --features "asp,glsl,hlsl,gpu" --test test_repeat_cells_oracle
@@ -599,11 +599,11 @@ cargo test --features "aaa,image,codec,texture-fit" --test test_gi_volume_oracle
   --test test_svo_api_oracle --test test_volume_api_oracle --test test_terrain_api_oracle \
   --test test_gi_api_oracle --test test_destruction_api_oracle --test test_provenance -- --nocapture 2>&1 | tee "${TMPDIR:-/tmp}/sdf-aaa-oracles.log"
 case "$(uname -s)" in
-  Darwin) exp="--ran 1 --skipped 0" ;;
-  *) exp="--ran 0 --skipped 0" ;;
+  Darwin) exp=(--ran 2 --skipped 0) ;;
+  # a host without a device: every GPU test skips, and only for that reason
+  *) exp=(--ran 0 --skipped 2 --skip-reason "Failed to create GPU adapter") ;;
 esac
-# shellcheck disable=SC2086
-python3 scripts/gpu_test_count.py "${TMPDIR:-/tmp}/sdf-aaa-oracles.log" $exp  || true  # measuring run: the counts are set from its log
+python3 scripts/gpu_test_count.py "${TMPDIR:-/tmp}/sdf-aaa-oracles.log" "${exp[@]}"
 
 step "test: openvdb"
 cargo build --lib --no-default-features --features openvdb
@@ -644,7 +644,7 @@ ALICE_SDF_REQUIRE_GPU=1 cargo test --features "gpu,glsl,gpu-mesh,texture-fit" \
   --test test_gpu_eval_api_oracle --test test_glsl_export_oracle --test test_soft_shadow_glsl_parity --test test_shader_precise_temporaries \
   --test test_rest_point --test test_node_data_gpu_parity --test test_union_bound_oracle --test test_gpu_lifecycle_oracle --test test_one_call_site \
   -- --nocapture 2>&1 | tee "${TMPDIR:-/tmp}/sdf-gpu-law-parity.log"
-python3 scripts/gpu_test_count.py "${TMPDIR:-/tmp}/sdf-gpu-law-parity.log" --ran 1 --skipped 0  || true  # measuring run: the counts are set from its log
+python3 scripts/gpu_test_count.py "${TMPDIR:-/tmp}/sdf-gpu-law-parity.log" --ran 53 --skipped 0
 
 step "gpu-parity: sheet field GPU tests, each with its own count (ci.yml の Sheet field GPU tests と対)"
 ALICE_SDF_REQUIRE_GPU=1 cargo test --features gpu --test test_sheet_field_band -- --nocapture 2>&1 | tee "${TMPDIR:-/tmp}/sdf-test_sheet_field_band.log"
@@ -699,7 +699,7 @@ ALICE_SDF_REQUIRE_GPU=1 cargo test --features glsl,hlsl,gpu --test test_shader_n
 python3 scripts/libtest_count.py "${TMPDIR:-/tmp}/sdf-test_shader_no_fused_multiply_add.log" --min 5 --what test_shader_no_fused_multiply_add
 ALICE_SDF_REQUIRE_GPU=1 cargo test --features physics,gpu --test test_sim_bridge_oracle -- --nocapture 2>&1 | tee "${TMPDIR:-/tmp}/sdf-test_sim_bridge_oracle.log"
 python3 scripts/libtest_count.py "${TMPDIR:-/tmp}/sdf-test_sim_bridge_oracle.log" --min 7 --what test_sim_bridge_oracle
-python3 scripts/gpu_test_count.py "${TMPDIR:-/tmp}/sdf-test_sim_bridge_oracle.log" --ran 1 --skipped 0  || true  # measuring run: the counts are set from its log
+python3 scripts/gpu_test_count.py "${TMPDIR:-/tmp}/sdf-test_sim_bridge_oracle.log" --ran 1 --skipped 0
 ALICE_SDF_REQUIRE_GPU=1 cargo test --features gpu,glsl,hlsl --test transpile_deep_nest -- --nocapture 2>&1 | tee "${TMPDIR:-/tmp}/sdf-transpile_deep_nest.log"
 python3 scripts/libtest_count.py "${TMPDIR:-/tmp}/sdf-transpile_deep_nest.log" --min 5 --what transpile_deep_nest
 ALICE_SDF_REQUIRE_GPU=1 cargo test --features gpu,glsl,hlsl --test transpile_deep_tree -- --nocapture 2>&1 | tee "${TMPDIR:-/tmp}/sdf-transpile_deep_tree.log"
@@ -710,7 +710,7 @@ spv_dir="${CARGO_TARGET_DIR:-target}/spirv-modules"
 rm -rf "$spv_dir"; mkdir -p "$spv_dir"
 ALICE_SDF_SPIRV_DIR="$spv_dir" ALICE_SDF_REQUIRE_GPU=1 cargo test --features "gpu,glsl" --test test_module_array_chunks -- --nocapture 2>&1 | tee "${TMPDIR:-/tmp}/sdf-test_module_array_chunks.log"
 python3 scripts/libtest_count.py "${TMPDIR:-/tmp}/sdf-test_module_array_chunks.log" --min 3 --what "test_module_array_chunks"
-python3 scripts/gpu_test_count.py "${TMPDIR:-/tmp}/sdf-test_module_array_chunks.log" --ran 1 --skipped 0  || true  # measuring run: the counts are set from its log
+python3 scripts/gpu_test_count.py "${TMPDIR:-/tmp}/sdf-test_module_array_chunks.log" --ran 1 --skipped 0
 if command -v spirv-val >/dev/null; then
   n=0
   for f in "$spv_dir"/*.spv; do [ -e "$f" ] || continue; spirv-val "$f"; n=$((n + 1)); done
@@ -729,28 +729,28 @@ python3 scripts/test_peak_rss.py
 cargo build --tests --features "gpu,glsl,hlsl"
 ALICE_SDF_REQUIRE_GPU=1 python3 scripts/peak_rss.py --max-mib 3072 --what "test_polygon_2d_general_oracle" -- cargo test --features "gpu,glsl,hlsl" --test test_polygon_2d_general_oracle -- --nocapture 2>&1 | tee "${TMPDIR:-/tmp}/sdf-test_polygon_2d_general_oracle.log"
 python3 scripts/libtest_count.py "${TMPDIR:-/tmp}/sdf-test_polygon_2d_general_oracle.log" --min 11 --what "test_polygon_2d_general_oracle"
-python3 scripts/gpu_test_count.py "${TMPDIR:-/tmp}/sdf-test_polygon_2d_general_oracle.log" --ran 1 --skipped 0  || true  # measuring run: the counts are set from its log
+python3 scripts/gpu_test_count.py "${TMPDIR:-/tmp}/sdf-test_polygon_2d_general_oracle.log" --ran 1 --skipped 0
 ALICE_SDF_REQUIRE_GPU=1 cargo test --features "gpu,glsl,hlsl" --test test_section_stack_shader_oracle -- --nocapture 2>&1 | tee "${TMPDIR:-/tmp}/sdf-test_section_stack_shader_oracle.log"
 python3 scripts/libtest_count.py "${TMPDIR:-/tmp}/sdf-test_section_stack_shader_oracle.log" --min 4 --what "test_section_stack_shader_oracle"
-python3 scripts/gpu_test_count.py "${TMPDIR:-/tmp}/sdf-test_section_stack_shader_oracle.log" --ran 1 --skipped 0  || true  # measuring run: the counts are set from its log
+python3 scripts/gpu_test_count.py "${TMPDIR:-/tmp}/sdf-test_section_stack_shader_oracle.log" --ran 2 --skipped 0
 ALICE_SDF_REQUIRE_GPU=1 cargo test --features "gpu,glsl,hlsl" --test test_smooth_stack_shader -- --nocapture 2>&1 | tee "${TMPDIR:-/tmp}/sdf-test_smooth_stack_shader.log"
 python3 scripts/libtest_count.py "${TMPDIR:-/tmp}/sdf-test_smooth_stack_shader.log" --min 4 --what "test_smooth_stack_shader"
-python3 scripts/gpu_test_count.py "${TMPDIR:-/tmp}/sdf-test_smooth_stack_shader.log" --ran 1 --skipped 0  || true  # measuring run: the counts are set from its log
+python3 scripts/gpu_test_count.py "${TMPDIR:-/tmp}/sdf-test_smooth_stack_shader.log" --ran 2 --skipped 0
 ALICE_SDF_REQUIRE_GPU=1 CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test --release --features "gpu,glsl,hlsl" --test test_shader_data_bounds -- --nocapture 2>&1 | tee "${TMPDIR:-/tmp}/sdf-test_shader_data_bounds.log"
 python3 scripts/libtest_count.py "${TMPDIR:-/tmp}/sdf-test_shader_data_bounds.log" --min 8 --what "test_shader_data_bounds"
-python3 scripts/gpu_test_count.py "${TMPDIR:-/tmp}/sdf-test_shader_data_bounds.log" --ran 1 --skipped 0  || true  # measuring run: the counts are set from its log
+python3 scripts/gpu_test_count.py "${TMPDIR:-/tmp}/sdf-test_shader_data_bounds.log" --ran 2 --skipped 0
 ALICE_SDF_REQUIRE_GPU=1 cargo test --features "gpu,glsl,hlsl" --test test_shader_minimal_trees -- --nocapture 2>&1 | tee "${TMPDIR:-/tmp}/sdf-test_shader_minimal_trees.log"
 python3 scripts/libtest_count.py "${TMPDIR:-/tmp}/sdf-test_shader_minimal_trees.log" --min 3 --what "test_shader_minimal_trees"
-python3 scripts/gpu_test_count.py "${TMPDIR:-/tmp}/sdf-test_shader_minimal_trees.log" --ran 1 --skipped 0  || true  # measuring run: the counts are set from its log
+python3 scripts/gpu_test_count.py "${TMPDIR:-/tmp}/sdf-test_shader_minimal_trees.log" --ran 1 --skipped 0
 cargo test --no-run --features "gpu,glsl,hlsl" --test test_gpu_dynamic_shape
 ALICE_SDF_REQUIRE_GPU=1 python3 scripts/peak_rss.py --max-mib 3072 --what "test_gpu_dynamic_shape" -- cargo test --features "gpu,glsl,hlsl" --test test_gpu_dynamic_shape -- --nocapture --test-threads=1 2>&1 | tee "${TMPDIR:-/tmp}/sdf-test_gpu_dynamic_shape.log"
 python3 scripts/libtest_count.py "${TMPDIR:-/tmp}/sdf-test_gpu_dynamic_shape.log" --min 2 --what "test_gpu_dynamic_shape"
-python3 scripts/gpu_test_count.py "${TMPDIR:-/tmp}/sdf-test_gpu_dynamic_shape.log" --ran 1 --skipped 0  || true  # measuring run: the counts are set from its log
+python3 scripts/gpu_test_count.py "${TMPDIR:-/tmp}/sdf-test_gpu_dynamic_shape.log" --ran 2 --skipped 0
 cargo test --no-run --features "gpu,glsl,hlsl" --test test_gpu_compile_memory
 if [ -r /proc/self/status ]; then
   ALICE_SDF_REQUIRE_GPU=1 ALICE_SDF_REQUIRE_COMPILE_MEMORY=1 python3 scripts/peak_rss.py --max-mib 3072 --what "test_gpu_compile_memory" -- cargo test --features "gpu,glsl,hlsl" --test test_gpu_compile_memory -- --nocapture --test-threads=1 2>&1 | tee "${TMPDIR:-/tmp}/sdf-test_gpu_compile_memory.log"
   python3 scripts/libtest_count.py "${TMPDIR:-/tmp}/sdf-test_gpu_compile_memory.log" --min 3 --what "test_gpu_compile_memory"
-  python3 scripts/gpu_test_count.py "${TMPDIR:-/tmp}/sdf-test_gpu_compile_memory.log" --ran 1 --skipped 0  || true  # measuring run: the counts are set from its log
+  python3 scripts/gpu_test_count.py "${TMPDIR:-/tmp}/sdf-test_gpu_compile_memory.log" --ran 2 --skipped 0
   grep -q "^looped polygons: " "${TMPDIR:-/tmp}/sdf-test_gpu_compile_memory.log" && grep -q "^per-node polygons: " "${TMPDIR:-/tmp}/sdf-test_gpu_compile_memory.log" && grep -q "^dynamic curve loft: " "${TMPDIR:-/tmp}/sdf-test_gpu_compile_memory.log"
 else
   echo "PREFLIGHT-SKIP: test_gpu_compile_memory: no /proc here (the driver may compile in another process), measured by the lavapipe CI lane"
@@ -765,17 +765,17 @@ python3 scripts/libtest_count.py "${TMPDIR:-/tmp}/sdf-test_loft_shader_cpu_agree
 step "gpu-parity: shader text semantics identifier (gpu, glsl, hlsl, volume, blinkscript, texture-fit、ci.yml の gpu-parity job と対、14 件未満で fail)"
 ALICE_SDF_REQUIRE_GPU=1 cargo test --features "gpu,glsl,hlsl,volume,blinkscript,texture-fit" --test test_shader_text_provenance -- --nocapture 2>&1 | tee "${TMPDIR:-/tmp}/sdf-shader-text-provenance.log"
 python3 scripts/libtest_count.py "${TMPDIR:-/tmp}/sdf-shader-text-provenance.log" --min 14 --what "shader text provenance tests (gpu, glsl, hlsl, volume, blinkscript, texture-fit)"
-python3 scripts/gpu_test_count.py "${TMPDIR:-/tmp}/sdf-shader-text-provenance.log" --ran 1 --skipped 0  || true  # measuring run: the counts are set from its log
+python3 scripts/gpu_test_count.py "${TMPDIR:-/tmp}/sdf-shader-text-provenance.log" --ran 1 --skipped 0
 
 step "gpu-parity: GPU readback at volume, GLSL array form, node data in the pipelines (ci.yml の gpu-parity job の 3 step と対)"
 ALICE_SDF_REQUIRE_GPU=1 ALICE_SDF_VOLUME_READBACK=1 cargo test --features gpu --test test_gpu_readback_volume -- --nocapture 2>&1 | tee "${TMPDIR:-/tmp}/sdf-test_gpu_readback_volume.log"
-python3 scripts/gpu_test_count.py "${TMPDIR:-/tmp}/sdf-test_gpu_readback_volume.log" --ran 1 --skipped 0  || true  # measuring run: the counts are set from its log
+python3 scripts/gpu_test_count.py "${TMPDIR:-/tmp}/sdf-test_gpu_readback_volume.log" --ran 1 --skipped 0
 ALICE_SDF_REQUIRE_GPU=1 cargo test --features "gpu,glsl" --test test_glsl_array_form -- --nocapture 2>&1 | tee "${TMPDIR:-/tmp}/sdf-test_glsl_array_form.log"
 python3 scripts/libtest_count.py "${TMPDIR:-/tmp}/sdf-test_glsl_array_form.log" --min 3 --what "test_glsl_array_form"
-python3 scripts/gpu_test_count.py "${TMPDIR:-/tmp}/sdf-test_glsl_array_form.log" --ran 1 --skipped 0  || true  # measuring run: the counts are set from its log
+python3 scripts/gpu_test_count.py "${TMPDIR:-/tmp}/sdf-test_glsl_array_form.log" --ran 2 --skipped 0
 ALICE_SDF_REQUIRE_GPU=1 cargo test --features "gpu,volume,gpu-mesh" --test test_node_data_pipelines -- --nocapture 2>&1 | tee "${TMPDIR:-/tmp}/sdf-test_node_data_pipelines.log"
 python3 scripts/libtest_count.py "${TMPDIR:-/tmp}/sdf-test_node_data_pipelines.log" --min 7 --what "test_node_data_pipelines"
-python3 scripts/gpu_test_count.py "${TMPDIR:-/tmp}/sdf-test_node_data_pipelines.log" --ran 1 --skipped 0  || true  # measuring run: the counts are set from its log
+python3 scripts/gpu_test_count.py "${TMPDIR:-/tmp}/sdf-test_node_data_pipelines.log" --ran 6 --skipped 0
 
 step "gpu-parity: GPU unit tests ran, not skipped (ci.yml の GPU unit tests ran と対)"
 python3 scripts/test_gpu_test_count.py
@@ -784,11 +784,11 @@ python3 scripts/gpu_test_count.py "${TMPDIR:-/tmp}/sdf-gpu-unit.log" --ran 8 --s
 
 step "gpu-parity: aaa (volume gpu_bake, ci.yml の GPU ↔ CPU parity (aaa — volume gpu_bake) と対)"
 ALICE_SDF_REQUIRE_GPU=1 cargo test --features "aaa" --test test_gi_volume_oracle --test test_volume_api_oracle -- --nocapture 2>&1 | tee "${TMPDIR:-/tmp}/sdf-gpu-aaa.log"
-python3 scripts/gpu_test_count.py "${TMPDIR:-/tmp}/sdf-gpu-aaa.log" --ran 1 --skipped 0  || true  # measuring run: the counts are set from its log
+python3 scripts/gpu_test_count.py "${TMPDIR:-/tmp}/sdf-gpu-aaa.log" --ran 2 --skipped 0
 
 step "gpu-parity: physics (LiveSdf gpu_mesh、ci.yml の GPU ↔ CPU parity (physics — LiveSdf gpu_mesh) と対)"
 ALICE_SDF_REQUIRE_GPU=1 cargo test --features "physics,gpu" --test test_live_sdf_gpu_parity -- --nocapture 2>&1 | tee "${TMPDIR:-/tmp}/sdf-test_live_sdf_gpu_parity.log"
-python3 scripts/gpu_test_count.py "${TMPDIR:-/tmp}/sdf-test_live_sdf_gpu_parity.log" --ran 1 --skipped 0  || true  # measuring run: the counts are set from its log
+python3 scripts/gpu_test_count.py "${TMPDIR:-/tmp}/sdf-test_live_sdf_gpu_parity.log" --ran 1 --skipped 0
 
 # examples/bake_assets: SDF -> mesh (CPU, and GPU where available) + physics
 # manifest, verified from disk, then each corruption in scripts/bake_teeth.sh
