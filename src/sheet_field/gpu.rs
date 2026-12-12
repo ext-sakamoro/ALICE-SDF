@@ -2625,8 +2625,8 @@ fn sample_sheet(k: u32, p: vec3<f32>, nmax: u32) -> Sample {
                 // an attribute on a coarse grid: trilinear on its own nodes (every BRICK / (nn - 1)-th corner)
                 let sc = SC[2u * (lv.sc_off[ci / 4u][ci % 4u] + u32(row))];
                 let off = SC[2u * (lv.sc_off[ci / 4u][ci % 4u] + u32(row)) + 1u];
-                let wc = w / f32(BRICK / (nn - 1u));
-                let cc = min(vec3<u32>(max(floor(wc), vec3<f32>(0.0))), vec3<u32>(nn - 2u));
+                let wc = w / f32(BRICK / (max(nn, 2u) - 1u));
+                let cc = min(vec3<u32>(max(floor(wc), vec3<f32>(0.0))), vec3<u32>(max(nn, 2u) - 2u));
                 let tc = wc - vec3<f32>(cc);
                 let base = lv.q_off[ci / 4u][ci % 4u] + u32(row) * nn * nn * nn;
                 for (var dx = 0u; dx < 2u; dx = dx + 1u) { if (!tick()) { break; }
@@ -3592,6 +3592,19 @@ mod tests {
         } else {
             stack_and_rays(2_000)
         };
+        for (si, sh) in f.sheets.iter().enumerate() {
+            for (li, lv) in sh.levels.iter().enumerate() {
+                for (ci, ch) in lv.channels.iter().enumerate() {
+                    let kept = ch.rows.iter().filter(|r| **r >= 0).count();
+                    step(&format!(
+                        "chan sheet={si} level={li} ch={ci} nodes={} rows={} kept={kept} coarse_reached={}",
+                        ch.nodes,
+                        ch.rows.len(),
+                        kept > 0 && ch.nodes != crate::sheet_field::BAND && ch.nodes != crate::sheet_field::NODES as u32
+                    ));
+                }
+            }
+        }
         let g = GpuSheetField::build_on(&f, &|src: String| src, false);
         step(&format!("built ok={}", g.is_ok()));
         let Some(g) = mark(g) else { return };
