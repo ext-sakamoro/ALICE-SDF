@@ -3616,7 +3616,9 @@ mod tests {
         struct ErrLog;
         impl log::Log for ErrLog {
             fn enabled(&self, m: &log::Metadata) -> bool {
+                // and the DX12 backend's debug lines, which name the shader compiler in use
                 m.level() <= log::Level::Info
+                    || (m.level() <= log::Level::Debug && m.target().starts_with("wgpu_hal::dx12"))
             }
             fn log(&self, r: &log::Record) {
                 if self.enabled(r.metadata()) {
@@ -3627,7 +3629,7 @@ mod tests {
         }
         static LOGGER: ErrLog = ErrLog;
         if log::set_logger(&LOGGER).is_ok() {
-            log::set_max_level(log::LevelFilter::Info);
+            log::set_max_level(log::LevelFilter::Debug);
         }
         let head = "fn march_main(@builtin(global_invocation_id) gid: vec3<u32>) {";
         // case b: ALICE_SDF_DIAG_CUT=<name> ends march_main after one part of its body, writing a value computed from

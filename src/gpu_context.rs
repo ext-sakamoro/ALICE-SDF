@@ -282,6 +282,8 @@ fn instance(held: &mut Lifecycle) -> &wgpu::Instance {
             // wip diagnostics: WGPU_VALIDATION / WGPU_GPU_BASED_VALIDATION turn on the D3D12 debug layer and GPU-based
             // validation
             flags: wgpu::InstanceFlags::default().with_env(),
+            // wip diagnostics: WGPU_DX12_COMPILER picks the DX12 shader compiler (fxc / dxc)
+            backend_options: wgpu::BackendOptions::from_env_or_default(),
             ..Default::default()
         })
     })

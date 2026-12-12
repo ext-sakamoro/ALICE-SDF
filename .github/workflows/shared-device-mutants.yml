@@ -2,6 +2,7 @@
 # Run 3: a (empty march body) and c (D3D12 debug layer + GPU-based validation, with an out-of-bounds canary).
 # Run 4: b (the march body cut after each part, read raw) and canary_empty (GPU-based validation on a lone out-of-bounds read).
 # Run 5: cuts inside the step loop that fire only from step N on, to find the first step and the part of it that crashes.
+# Run 6: FXC against DXC on the uncut march, a return before the loop, and the 2000-ray values case.
 # One case per process (ALICE_SDF_DIAG_CASE): values (the 2000-ray march with every derived size printed first),
 # eval (eval pipeline only), one_ray (one ray of the same scene), probe (one ray on the speed-probe field).
 # Each case prints `CASE <name> exit=<code>` and its STEP lines; a case whose log lacks `gpu-test: ran` did not run
@@ -37,14 +38,15 @@ jobs:
           run() { c=$1; lim=$2; shift 2; env ALICE_SDF_DIAG_CASE=raw "$@" timeout "$lim" cargo test --lib --features "$F" "$t" -- --exact --nocapture > "d_$c.log" 2>&1; rc=$?
             echo "CASE $c exit=$rc"; echo "$rc" > "rc_$c"
             grep -aoE "STEP [^\r]*|gpu-test: [a-z]+ [a-z_]+|LOG [A-Z]+ [^\r]{0,300}|test result: [a-zA-Z]+\. [0-9]+ passed|STATUS_[A-Z_]+|panicked at [^ ]+" "d_$c.log" | grep -av "STEP chan " | head -40; }
-          # controls: step_live returns on step 0 before the crossing loop (ran before), raw_asis is the uncut body (crashed)
-          run b_step_live 600 ALICE_SDF_DIAG_CUT=step_live
-          run raw_asis 600
-          run b_loop_gate 600 ALICE_SDF_DIAG_CUT=loop_gate
-          # cuts inside the step loop that fire only from step N on (ALICE_SDF_DIAG_CUT_STEP); the value is step * 1000 + x
-          for cs in iter_end:0 iter_end:1 iter_end:2 iter_end:5 li_sample:1 jp_walk:1 floor_entry:1 bisect_entry:1 step_tail:1; do
-            run "s_${cs/:/_}" 600 ALICE_SDF_DIAG_CUT=${cs%%:*} ALICE_SDF_DIAG_CUT_STEP=${cs##*:}
-          done
+          # Run 6: the same march compiled by FXC (the default) and by DXC (WGPU_DX12_COMPILER=dxc, the SDK's
+          # dxcompiler.dll / dxil.dll put on PATH); wgpu-hal's debug line names the compiler that loaded
+          K=$(printf '%s\n' "/c/Program Files (x86)/Windows Kits/10/bin/"10.*/x64 | sort -V | tail -1)
+          echo "DXC dir: $K"; ls -l "$K/dxcompiler.dll" "$K/dxil.dll"
+          run f_raw_asis 600 WGPU_DX12_COMPILER=fxc
+          run x_raw_asis 600 WGPU_DX12_COMPILER=dxc PATH="$K:$PATH"
+          run x_loop_gate 600 WGPU_DX12_COMPILER=dxc PATH="$K:$PATH" ALICE_SDF_DIAG_CUT=loop_gate
+          run x_step_live 600 WGPU_DX12_COMPILER=dxc PATH="$K:$PATH" ALICE_SDF_DIAG_CUT=step_live
+          run x_values 900 WGPU_DX12_COMPILER=dxc PATH="$K:$PATH" ALICE_SDF_DIAG_CASE=values
           for f in d_*.log; do c=${f#d_}; echo "${c%.log}"; done > cases.txt
       - name: Gate (every case ran on the device)
         run: |
@@ -52,10 +54,12 @@ jobs:
           while read -r c; do
             n=$((n+1))
             grep -aq "gpu-test: ran diag_warp_first_march" "d_$c.log" || { echo "case $c: no 'gpu-test: ran' line"; bad=1; }
+            want=FXC; case $c in x_*) want=DXC;; esac
+            grep -aq "Using $want for shader compilation" "d_$c.log" || { echo "case $c: no 'Using $want' line"; bad=1; }
             echo "case $c exit=$(cat "rc_$c" 2>/dev/null): $(grep -aoE 'STEP shader hash [0-9a-f]+ len [0-9]+' "d_$c.log" | head -1) | $(grep -aoE 'STEP raw (out0|error) [^\r]*' "d_$c.log" | head -1)"
           done < cases.txt
-          echo "cases: $n (want 12)"
-          [ "$n" -eq 12 ] || bad=1
+          echo "cases: $n (want 5)"
+          [ "$n" -eq 5 ] || bad=1
           exit $bad
       - name: Logs
         if: always()
