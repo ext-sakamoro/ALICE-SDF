@@ -829,6 +829,10 @@ pub struct MarchStats {
     /// Hits that needed an attribute node outside its band: that attribute is `None` in the hit (as on the CPU).
     /// A field whose kink cells carry the banded attributes ([`super::kink::KinkSheet::covers_band`]) reads 0.
     pub band_misses: u64,
+    /// Per ray, for a miss: the signed `g` of the first live sheet (by index) at the march's last sample, which is
+    /// at `tmax` for a decided miss; NaN for a hit, an undecided ray, or a last sample in no sheet's box. It is the
+    /// shader's own value at the shader's own point, the reference for a window that ends on a zero.
+    pub ray_end_g: Vec<f32>,
 }
 
 #[derive(Debug)]
@@ -1697,6 +1701,7 @@ impl GpuSheetField {
             ray_slices: vec![0; n],
             ray_work: vec![0; n],
             ray_discarded: vec![0; n],
+            ray_end_g: vec![f32::NAN; n],
             ..MarchStats::default()
         };
         let block = self.control.lock().map_or(SPREAD_BLOCK, |c| c.spread_block);
@@ -1909,7 +1914,10 @@ impl GpuSheetField {
                     uv: (r[2][2] != 0.0).then_some([r[2][0], r[2][1]]),
                     attr_normal: (r[3][3] != 0.0).then(|| Vec3::new(r[3][0], r[3][1], r[3][2])),
                 }),
-                0 => MarchResult::Miss,
+                0 => {
+                    stats.ray_end_g[i] = if r[3][1] == 0.0 { f32::NAN } else { r[3][0] };
+                    MarchResult::Miss
+                }
                 2 => MarchResult::Undecided,
                 6 => return Err(unfinished_walk(i)),
                 5 => {
@@ -2775,6 +2783,9 @@ fn march_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     var bfloor = floor_step;
     var bwork = work;
     var slice_end = false;
+    // the signed g of the first live sheet at the ray's last sample, and whether there was one (read back for a miss)
+    var g_end = 0.0;
+    var has_end = 0.0;
     for (var step = step0; step < U.steps; step = step + 1u) { if (!tick()) { break; }
         if (overflow) { break; }
         let p = o + d * t;
@@ -2832,6 +2843,7 @@ fn march_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             let tm = 0.5 * (a + b);
             if (tm < thit && crossing_inside(k, o + d * tm)) { thit = tm; khit = k; }
         }
+        if (n_cur > 0u) { g_end = cur_g[0]; has_end = 1.0; } else { has_end = 0.0; }
         if (overflow || walk_out) { break; }
         if (thit < 1e29) { t = thit; own = khit; kind = 1; break; }
         tprev = t;
@@ -2839,10 +2851,12 @@ fn march_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         n_prev = n_cur;
         // the step margin (CPU SheetField::step_margin): with kink cells the step is taken from dd less the cover's position
         // bound, so a step is free of every crossing the field can show whatever the rounding of t
+        // the step just checked ended at tmax: the whole window [0, tmax] has been sampled (CPU SheetField::march)
+        if (t >= U.tmax) { kind = 0; break; }
         let dd_step = dd - __STEP_MARGIN__;
         floor_step = dd_step < __MIN_STEP__;
-        t = t + max(dd_step, __MIN_STEP__);
-        if (t >= U.tmax) { kind = 0; break; }
+        // the last step is cut at tmax and its end sampled like any other, so a crossing in (t_last, tmax] is found
+        t = min(t + max(dd_step, __MIN_STEP__), U.tmax);
         // a step that ran out of its slice partway (any tick of it refused) is not complete: its crossing check or its
         // list copy may be cut short, so it is no boundary; the boundary stays at the step before and the step is redone
         if (work <= U.work_budget) {
@@ -2890,7 +2904,8 @@ fn march_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     OUT[4u * i] = vec4<f32>(t, f32(kind), f32(own), miss);
     OUT[4u * i + 1u] = vec4<f32>(nrm, bitcast<f32>(work));
     OUT[4u * i + 2u] = vec4<f32>(uv.xy, uv.z, bitcast<f32>(wbase));
-    OUT[4u * i + 3u] = an;
+    // a miss has no attribute normal: its last word pair carries the end sample's g instead (MarchStats::ray_end_g)
+    OUT[4u * i + 3u] = select(an, vec4<f32>(g_end, has_end, 0.0, 0.0), kind == 0);
 }
 ";
 
