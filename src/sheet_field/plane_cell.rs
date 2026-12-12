@@ -12,10 +12,11 @@
 //! 4. Combine from the convexity of each pair of groups: convex edge -> `max`, concave edge -> `min`; with 3 planes, all
 //!    convex -> `max3`, all concave -> `min3`, one concave pair (b, c) -> `max(a, min(b, c))`, one convex pair (b, c) ->
 //!    `min(a, max(b, c))`. A pair that is neither (the groups cross each other inside the cell) -> split.
-//! 5. Certificate: (coverage) every polygon vertex has |s| <= [`GROUP_TOL`] + the plane fit's own bound; (no extra zero
-//!    set) for each plane, the part of its zero set inside the box where the combine selects it has the area of its facets
-//!    within a band of [`GROUP_TOL`] around the region's boundary. A cell the rim crosses skips the area check: the zero set
-//!    there continues past the rim, and the rim planes (a later record part) refuse it. Uncertified -> split.
+//! 5. Certificate (design §2), with margin m = [`EPS_SEAM`] / 4 and the quantisation bound pb ([`position_bound`]):
+//!    (grouping) every vertex of a group's facets is within m + pb of its plane; (coverage) each facet lies where the
+//!    combine selects its group, within m; (outline) each facet lies on the inner side of its group's rim planes,
+//!    within m; (no extra zero set) every point of a plane's zero set that the record accepts in the box is within m
+//!    of that plane's facets. Side tests are exact (TwoProduct and an expansion sum). Uncertified -> split.
 //!
 //! A cell that is still uncertified at depth [`D_MAX`] is a build error, never a fallback. The case is an apex (4 or more
 //! sharp creases meeting) or two layers of the sheet inside one cell.
@@ -399,7 +400,6 @@ impl Built {
     }
 }
 
-/// Clip a convex polygon to the half-space `n . x <= c`.
 /// `a * b` as `p + e` exactly (`p` the rounded product).
 fn two_product(a: f64, b: f64) -> (f64, f64) {
     let p = a * b;
@@ -1225,12 +1225,17 @@ mod tests {
         }
     }
 
-    // oracle: a flat sheet is one plane, s = z exactly
-    // oracle (closed form): a facet at z = 0.01 is 0.01 off the plane z = 0, more than EPS_SEAM / 4 plus the position
-    // bound of a 0.25 box (2.5e-3 + 3.4e-4); its vertices lie in the plane's selection and its projection covers the
-    // accepted zero set exactly, so only the grouping test can refuse it. The same facet at z = 0.002 passes.
+    // oracle (closed form): the grouping bound for a 0.25 box is m + pb, m = EPS_SEAM / 4 = 2.5e-3 and
+    // pb = sqrt(3) * 0.25 * NORMAL_ANGLE_ERR + 0.25 / 2^15 = 3.334e-4 + 7.6e-6 = 3.410e-4, so m + pb = 2.841e-3.
+    // A facet at z = 0.003 is 1.6e-4 past it and is refused by grouping (first check); a margin raised by more than
+    // 6 % (2m + pb = 5.341e-3 among them) lets it through grouping, and the containment check then refuses it under
+    // another name, so the assert on "grouping" is red. The same facet at z = 0.002 (below m, so containment holds)
+    // passes; a margin lowered by more than a third refuses it.
     #[test]
     fn a_facet_off_its_plane_by_more_than_the_margin_is_refused() {
+        let bound = EPS_SEAM / 4.0 + position_bound(0.25);
+        assert!((bound - 2.841e-3).abs() < 1e-6, "bound {bound}");
+        assert!(bound < 0.003 && 0.003 < 2.0 * EPS_SEAM / 4.0 + position_bound(0.25));
         let rec = PlaneRecord {
             planes: vec![Plane {
                 n: DVec3::Z,
@@ -1249,7 +1254,7 @@ mod tests {
                 DVec3::new(0.0, 0.25, z),
             ]]]
         };
-        let off = certify(&rec, &sq(0.01), lo, hi);
+        let off = certify(&rec, &sq(0.003), lo, hi);
         assert!(
             off.as_ref().is_err_and(|e| e.contains("grouping")),
             "{off:?}"
@@ -1257,6 +1262,7 @@ mod tests {
         assert_eq!(certify(&rec, &sq(0.002), lo, hi), Ok(()));
     }
 
+    // oracle: a flat sheet is one plane, s = z exactly
     #[test]
     fn a_flat_sheet_is_one_plane_with_s_equal_to_z() {
         let f = quad(
