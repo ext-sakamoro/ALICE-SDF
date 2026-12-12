@@ -1040,14 +1040,14 @@ fn strip_zero_z(f: &SheetField) -> f32 {
     let na = neg(lo);
     assert_ne!(na, neg(hi), "no sign change of g along z at (1, 0)");
     for _ in 0..60 {
-        let m = 0.5 * (lo + hi);
+        let m = lo.midpoint(hi);
         if neg(m) == na {
             lo = m;
         } else {
             hi = m;
         }
     }
-    (0.5 * (lo + hi)) as f32
+    lo.midpoint(hi) as f32
 }
 
 /// `accepts_within` on the strip (face normal +z: winding a c b gives (c - a) x (b - a) along +z), at the point
@@ -1055,11 +1055,13 @@ fn strip_zero_z(f: &SheetField) -> f32 {
 /// judged against the field: `z_f` is the zero of the field's own `g` along +z at (1, 0) (eval bisection), and
 /// q = (1, 0, z_f + dz), so the zero along n = +z is at signed offset -dz from q and the window is [-eps, +eps]
 /// around q. Expected values:
+///
 /// - dz = 0: the zero is at q -> accepted;
 /// - dz = +0.005: the zero is 0.005 behind q (inside the window's near half) -> accepted;
 /// - dz = -0.008: the zero is 0.008 ahead of q (inside the far half, beyond eps / 2) -> accepted;
 /// - dz = +0.02 and -0.02: the zero is 0.02 away, outside the window -> not accepted;
 /// - eps = 0, NaN or negative, n of length 2 or NaN -> refused.
+///
 /// Teeth: the window starting at q (not q - eps n) misses the +0.005 case; a window of length eps misses -0.008; a
 /// march that does not sample the end of its window misses dz = 0 when the zero falls in the last step.
 /// Where the field puts its zero against the geometric plane z = 0 is a separate defect, judged by
@@ -1142,7 +1144,7 @@ fn the_strip_zero_is_the_zero_of_the_stored_node_values() {
         let (bx, by, bz) = (i / BRICK, j / BRICK, k / BRICK);
         // a node on a brick face belongs to both bricks; take the lower one's last node when it exists
         let pick = |n: usize, b: usize| {
-            if b > 0 && n % BRICK == 0 {
+            if b > 0 && n.is_multiple_of(BRICK) {
                 (b - 1, BRICK)
             } else {
                 (b, n - b * BRICK)
