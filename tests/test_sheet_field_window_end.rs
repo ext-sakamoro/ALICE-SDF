@@ -1,10 +1,12 @@
 //! The march samples the end of its window: a crossing in the last step, between the last full step and `tmax`, is
 //! found (CPU `SheetField` marches and, with the `gpu` feature, the WGSL march through the production dispatch).
 //!
-//! Field: one sheet whose side channel is `s = z` (trilinear, so exact up to the f32 rounding of the node values); its
-//! zero is the plane z = 0. A ray starts at height `D` on either side of the plane, at an angle `theta` off the plane's
-//! normal (0, 30 and 75 degrees), and marches toward it, so the crossing is at `t0 = D / cos(theta)`. Expected values
-//! come from that geometry, not from the march:
+//! Field: one sheet built from `s = z`. A ray starts at height `D` on either side of the plane z = 0, at an angle
+//! `theta` off the plane's normal (0, 30 and 75 degrees), and marches toward it. The march is judged against the
+//! field, not against the geometry: the stored field puts its zero up to one half quantisation level off z = 0
+//! (`tests/test_sheet_field_quantise_zero.rs`, a defect of the field judged there), so the crossing `t0` is the zero
+//! of the field's own `g` along the ray, found by bisecting the sign of `eval` in f64 (eval only, no march code). The
+//! geometry gives only the bracket (`D / cos(theta)` within 0.02) and the side. Expected values:
 //! - `tmax = t0 + delta`, `delta` in (0, MIN_STEP): the crossing is inside the window: a hit at `t0` (within `TOL_T`);
 //! - `tmax = t0 - delta`: the crossing is beyond the window: a miss.
 //!
@@ -33,7 +35,15 @@ use alice_sdf::sheet_field::build::{level_from_fn, sheet};
 use alice_sdf::sheet_field::{decided_steps, MarchResult, RootMode, SheetField, ValidRule};
 use glam::Vec3;
 
-/// The crossing's `t` within the f32 rounding of the trilinear `s = z`, of `t0` and of the bisection.
+/// How far the march's hit may lie from the field's zero `t0`. Derivation (the terms add):
+/// - the march bisects the step whose ends change sign 30 times; that step is at most the free-ball step, below
+///   0.6 here (the farthest start), so 0.6 / 2^30 = 5.6e-10;
+/// - the f32 position `origin + dir * t` near t <= 0.6 rounds by at most 2^-24 * 1.6 (|origin| + t) = 9.5e-8 in
+///   position, so the same `g` is read up to that far along the ray from where t says;
+/// - `g` itself is the dequantised trilinear in f32: a few ulp of values below 1 (1e-6), over the slope of `g`
+///   along the ray, at least cos 75 deg * 0.5 (the smallest level step over 0.25) = 0.13: 7.7e-6;
+/// - `t0` is bisected 60 times on a bracket of 0.04 (3.5e-20) and rounded to f32 (3.6e-8).
+/// Sum below 1e-5; the tolerance is 10x that, and still 38x below the quantisation offset (3.8e-3) it must not hide.
 const TOL_T: f32 = 1e-4;
 /// The angles off the plane's normal (degrees).
 const ANGLES: [f32; 3] = [0.0, 30.0, 75.0];
@@ -64,7 +74,11 @@ enum March {
 const MARCHES: [March; 3] = [March::CellWalk, March::FixedFloor, March::Linear];
 
 fn field_for(m: March) -> SheetField {
-    plane(if m == March::FixedFloor { RootMode::FixedFloor } else { RootMode::CellWalk })
+    plane(if m == March::FixedFloor {
+        RootMode::FixedFloor
+    } else {
+        RootMode::CellWalk
+    })
 }
 
 /// One ray: origin, unit direction, the crossing's `t0`, and which side it comes from.
@@ -76,9 +90,46 @@ struct Ray {
     from_positive: bool,
 }
 
-/// Rays at 40 heights x 3 start points x 3 angles x 2 sides; every ray stays inside the field's box up to `t0 + 0.01`
-/// (x travels at most 0.554 tan 75 deg = 2.07 from x <= -0.47, so x stays below 1.61 against the box's 2.013).
+/// The zero of `g` along the ray, by bisecting the sign of `eval`'s `g` in f64 over `[a, b]` (the field's own zero).
+/// The bracket must hold exactly one sign change: its ends differ in sign, and a scan at steps of at most 1e-4 finds
+/// exactly one change (else the case fails, it is not skipped).
+fn field_zero(f: &SheetField, o: Vec3, d: Vec3, a: f64, b: f64) -> f32 {
+    let neg = |t: f64| f.eval(o + d * t as f32).1 < 0.0;
+    let (mut lo, mut hi) = (a, b);
+    let na = neg(lo);
+    assert_ne!(
+        na,
+        neg(hi),
+        "no sign change of g along {o} + t {d} in [{a}, {b}]"
+    );
+    let k = ((b - a) / 1e-4).ceil() as usize;
+    let changes = (0..k)
+        .filter(|&i| {
+            neg(a + (b - a) * i as f64 / k as f64) != neg(a + (b - a) * (i + 1) as f64 / k as f64)
+        })
+        .count();
+    assert_eq!(
+        changes,
+        1,
+        "{changes} sign changes of g along {o} + t {d} in [{a}, {b}] (scan step {:e})",
+        (b - a) / k as f64
+    );
+    for _ in 0..60 {
+        let m = 0.5 * (lo + hi);
+        if neg(m) == na {
+            lo = m;
+        } else {
+            hi = m;
+        }
+    }
+    (0.5 * (lo + hi)) as f32
+}
+
+/// Rays at 40 heights x 3 start points x 3 angles x 2 sides, each with `t0` = the field's zero along it; every ray
+/// stays inside the field's box up to `t0 + 0.01` (x travels at most 0.56 tan 75 deg = 2.09 from x <= -0.47, so x
+/// stays below 1.62 against the box's 2.013).
 fn rays() -> Vec<Ray> {
+    let f = plane(RootMode::CellWalk);
     let mut v = Vec::new();
     for i in 0..40 {
         let dist = 0.02 + 0.0137 * i as f32;
@@ -86,11 +137,19 @@ fn rays() -> Vec<Ray> {
             for deg in ANGLES {
                 let (sn, cs) = deg.to_radians().sin_cos();
                 for from_positive in [true, false] {
-                    let (z, dz) = if from_positive { (dist, -cs) } else { (-dist, cs) };
+                    let (z, dz) = if from_positive {
+                        (dist, -cs)
+                    } else {
+                        (-dist, cs)
+                    };
+                    let o = Vec3::new(x, 0.07 * k as f32, z);
+                    let d = Vec3::new(sn, 0.0, dz).normalize();
+                    let geo = f64::from(dist / cs);
+                    let t0 = field_zero(&f, o, d, (geo - 0.02).max(0.0), geo + 0.02);
                     v.push(Ray {
-                        o: Vec3::new(x, 0.07 * k as f32, z),
-                        d: Vec3::new(sn, 0.0, dz).normalize(),
-                        t0: dist / cs,
+                        o,
+                        d,
+                        t0,
                         from_positive,
                     });
                 }
@@ -131,13 +190,17 @@ fn cut_case(f: &SheetField, r: &Ray, tmax: f32, plus: bool) -> bool {
 }
 
 fn label(from_positive: bool, plus: bool) -> (&'static str, &'static str) {
-    (if from_positive { "g>0" } else { "g<0" }, if plus { "+delta" } else { "-delta" })
+    (
+        if from_positive { "g>0" } else { "g<0" },
+        if plus { "+delta" } else { "-delta" },
+    )
 }
 
 #[test]
 fn a_crossing_in_the_last_step_is_found_and_one_beyond_is_not_on_the_cpu() {
     let rs = rays();
     let mut bad = Vec::new();
+    let mut unexercised = Vec::new();
     let mut n = 0usize;
     for m in MARCHES {
         let f = field_for(m);
@@ -146,11 +209,17 @@ fn a_crossing_in_the_last_step_is_found_and_one_beyond_is_not_on_the_cpu() {
                 let mut cut = 0usize;
                 for r in rs.iter().filter(|r| r.from_positive == from_positive) {
                     for delta in DELTAS {
-                        let (tmax, want) = if plus { (r.t0 + delta, Some(r.t0)) } else { (r.t0 - delta, None) };
+                        let (tmax, want) = if plus {
+                            (r.t0 + delta, Some(r.t0))
+                        } else {
+                            (r.t0 - delta, None)
+                        };
                         let got = run(&f, m, r, tmax);
                         n += 1;
                         if !check(want, &got) {
-                            bad.push(format!("{m:?} {r:?} tmax {tmax}: want {want:?}, got {got:?}"));
+                            bad.push(format!(
+                                "{m:?} {r:?} tmax {tmax}: want {want:?}, got {got:?}"
+                            ));
                         }
                         if cut_case(&f, r, tmax, plus) {
                             cut += 1;
@@ -159,13 +228,25 @@ fn a_crossing_in_the_last_step_is_found_and_one_beyond_is_not_on_the_cpu() {
                 }
                 let (side, sign) = label(from_positive, plus);
                 eprintln!("window end (cpu): {m:?} {side} {sign}: {cut} cases decided by the cut last step");
-                assert!(cut > 0, "{m:?} {side} {sign}: no case decided by the cut last step (not exercised)");
+                if cut == 0 {
+                    unexercised.push(format!("{m:?} {side} {sign}"));
+                }
             }
         }
     }
     assert!(n > 0, "0 cases compared");
     eprintln!("window end (cpu): {n} cases, {} wrong", bad.len());
-    assert!(bad.is_empty(), "{} of {n} cases wrong:\n{}", bad.len(), bad.join("\n"));
+    // wrong cases first (a mutant's red count), then coverage
+    assert!(
+        bad.is_empty(),
+        "{} of {n} cases wrong:\n{}",
+        bad.len(),
+        bad.join("\n")
+    );
+    assert!(
+        unexercised.is_empty(),
+        "no case decided by the cut last step (not exercised): {unexercised:?}"
+    );
 }
 
 /// `tmax = t0` exactly: whether the convention makes it a hit, from the sign of the march's own `g` at its last sample.
@@ -186,10 +267,17 @@ fn a_window_ending_on_the_zero_follows_the_window_convention_on_the_cpu() {
         let f = field_for(m);
         for r in &rs {
             let g_end = f.eval(r.o + r.d * r.t0).1;
-            assert!(g_end.is_finite(), "{r:?}: the window's end is outside the field");
+            assert!(
+                g_end.is_finite(),
+                "{r:?}: the window's end is outside the field"
+            );
             let got = run(&f, m, r, r.t0);
             let hit = matches!(got, MarchResult::Hit(_));
-            assert_eq!(hit, exact_end_hits(r.from_positive, g_end), "{m:?} {r:?}: g at tmax {g_end:e}, got {got:?}");
+            assert_eq!(
+                hit,
+                exact_end_hits(r.from_positive, g_end),
+                "{m:?} {r:?}: g at tmax {g_end:e}, got {got:?}"
+            );
             hits += usize::from(hit);
             n += 1;
         }
@@ -227,17 +315,25 @@ mod gpu {
         let Some(g) = gpu(&f) else { return };
         let rs = rays();
         let mut bad = Vec::new();
+        let mut unexercised = Vec::new();
         let mut n = 0usize;
         for from_positive in [true, false] {
             for plus in [true, false] {
                 let mut cut = 0usize;
                 for r in rs.iter().filter(|r| r.from_positive == from_positive) {
                     for delta in DELTAS {
-                        let (tmax, want) = if plus { (r.t0 + delta, Some(r.t0)) } else { (r.t0 - delta, None) };
+                        let (tmax, want) = if plus {
+                            (r.t0 + delta, Some(r.t0))
+                        } else {
+                            (r.t0 - delta, None)
+                        };
                         let got = g.march_batch_decided(&[r.o], r.d, tmax).expect("march");
                         n += 1;
                         if !check(want, &got[0]) {
-                            bad.push(format!("{r:?} tmax {tmax}: want {want:?}, got {:?}", got[0]));
+                            bad.push(format!(
+                                "{r:?} tmax {tmax}: want {want:?}, got {:?}",
+                                got[0]
+                            ));
                         }
                         if cut_case(&f, r, tmax, plus) {
                             cut += 1;
@@ -245,13 +341,26 @@ mod gpu {
                     }
                 }
                 let (side, sign) = label(from_positive, plus);
-                eprintln!("window end (gpu): {side} {sign}: {cut} cases decided by the cut last step");
-                assert!(cut > 0, "{side} {sign}: no case decided by the cut last step (not exercised)");
+                eprintln!(
+                    "window end (gpu): {side} {sign}: {cut} cases decided by the cut last step"
+                );
+                if cut == 0 {
+                    unexercised.push(format!("{side} {sign}"));
+                }
             }
         }
         assert!(n > 0, "0 cases compared");
         eprintln!("window end (gpu): {n} cases, {} wrong", bad.len());
-        assert!(bad.is_empty(), "{} of {n} cases wrong:\n{}", bad.len(), bad.join("\n"));
+        assert!(
+            bad.is_empty(),
+            "{} of {n} cases wrong:\n{}",
+            bad.len(),
+            bad.join("\n")
+        );
+        assert!(
+            unexercised.is_empty(),
+            "no case decided by the cut last step (not exercised): {unexercised:?}"
+        );
     }
 
     /// `tmax = t0` on the shader: a miss is checked against the shader's own `g` read back at its last sample. A hit
@@ -270,7 +379,11 @@ mod gpu {
             let stats = g.last_march_stats();
             match got[0] {
                 MarchResult::Hit(h) => {
-                    assert!((h.t - r.t0).abs() <= TOL_T, "{r:?}: hit at {} away from the zero", h.t);
+                    assert!(
+                        (h.t - r.t0).abs() <= TOL_T,
+                        "{r:?}: hit at {} away from the zero",
+                        h.t
+                    );
                     hits += 1;
                 }
                 MarchResult::Miss => {
