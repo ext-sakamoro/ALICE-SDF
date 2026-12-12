@@ -14,7 +14,7 @@ fn quad(a: DVec3, b: DVec3, c: DVec3, d: DVec3) -> Vec<Face> {
 const LO: DVec3 = DVec3::new(0.0, 0.0, -0.125);
 const HI: DVec3 = DVec3::new(0.25, 0.25, 0.125);
 
-fn is_error(b: &Built) -> bool {
+const fn is_error(b: &Built) -> bool {
     matches!(b, Built::Error(_))
 }
 
@@ -64,7 +64,7 @@ fn a_rim_plane_off_the_outline_by_more_than_the_margin_is_not_certified() {
         n: DVec3::Z,
         inner: DVec3::new(-1.0, 0.0, 0.0),
     }];
-    assert!(0.004 > EPS_SEAM / 4.0 && 0.004 < 2.0 * GROUP_TOL);
+    const { assert!(0.004 > EPS_SEAM / 4.0 && 0.004 < 2.0 * GROUP_TOL) };
     assert!(is_error(&build_cell_to(&f, &rim, LO, HI, 0, 0)));
     // the rim at the facets' own edge certifies
     let rim = [RimSeg {
@@ -82,7 +82,7 @@ fn a_rim_plane_off_the_outline_by_more_than_the_margin_is_not_certified() {
 // Each case is a cancellation where the rounded sum is 0 but the exact value is +-2^-60 or +-1.
 #[test]
 fn side_tests_are_exact() {
-    let tiny = 2f64.powi(-60);
+    let tiny = f64::EPSILON / 256.0; // 2^-60 exactly
     let p = Plane {
         n: DVec3::new(0.5, tiny, 0.0),
         d: 0.5,
@@ -103,7 +103,7 @@ fn side_tests_are_exact() {
     );
     assert_eq!(side_exact(&q, DVec3::new(1e16, -1.0, 0.0)), Ordering::Less);
     // products that round: 3 * (1 + 2^-52) = 3 + 3 * 2^-52 is not an f64; the exact value is 3 * 2^-52 past d
-    let e = 2f64.powi(-52);
+    let e = f64::EPSILON; // 2^-52
     let r = Plane {
         n: DVec3::new(3.0, 0.0, 0.0),
         d: 3.0,
