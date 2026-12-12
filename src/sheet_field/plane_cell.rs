@@ -1226,6 +1226,37 @@ mod tests {
     }
 
     // oracle: a flat sheet is one plane, s = z exactly
+    // oracle (closed form): a facet at z = 0.01 is 0.01 off the plane z = 0, more than EPS_SEAM / 4 plus the position
+    // bound of a 0.25 box (2.5e-3 + 3.4e-4); its vertices lie in the plane's selection and its projection covers the
+    // accepted zero set exactly, so only the grouping test can refuse it. The same facet at z = 0.002 passes.
+    #[test]
+    fn a_facet_off_its_plane_by_more_than_the_margin_is_refused() {
+        let rec = PlaneRecord {
+            planes: vec![Plane {
+                n: DVec3::Z,
+                d: 0.0,
+            }],
+            combine: Combine::One,
+            rims: Vec::new(),
+            rim_combine: vec![RimSide::Inside],
+        };
+        let (lo, hi) = (DVec3::new(0.0, 0.0, -0.125), DVec3::new(0.25, 0.25, 0.125));
+        let sq = |z: f64| {
+            vec![vec![vec![
+                DVec3::new(0.0, 0.0, z),
+                DVec3::new(0.25, 0.0, z),
+                DVec3::new(0.25, 0.25, z),
+                DVec3::new(0.0, 0.25, z),
+            ]]]
+        };
+        let off = certify(&rec, &sq(0.01), lo, hi);
+        assert!(
+            off.as_ref().is_err_and(|e| e.contains("grouping")),
+            "{off:?}"
+        );
+        assert_eq!(certify(&rec, &sq(0.002), lo, hi), Ok(()));
+    }
+
     #[test]
     fn a_flat_sheet_is_one_plane_with_s_equal_to_z() {
         let f = quad(
