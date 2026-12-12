@@ -3760,6 +3760,58 @@ mod tests {
                 assert!(cut.is_empty(), "unknown cut {cut}");
                 src
             };
+            // case 2: ALICE_SDF_DIAG_MAX_LIVE=<n> resizes the march's local arrays (the program's max_live) to n
+            let mut out = out;
+            if let Ok(n) = std::env::var("ALICE_SDF_DIAG_MAX_LIVE") {
+                let key = "const MAX_LIVE: u32 = ";
+                let at = out.find(key).expect("MAX_LIVE const") + key.len();
+                let m: String = out[at..].chars().take_while(char::is_ascii_digit).collect();
+                let before = out.matches(&format!("<u32, {m}>")).count()
+                    + out.matches(&format!("<f32, {m}>")).count();
+                out = out
+                    .replace(&format!("{key}{m}u;"), &format!("{key}{n}u;"))
+                    .replace(&format!("<u32, {m}>"), &format!("<u32, {n}>"))
+                    .replace(&format!("<f32, {m}>"), &format!("<f32, {n}>"));
+                eprintln!("STEP max_live {m} -> {n}, {before} arrays resized");
+                assert!(before >= 11, "max_live arrays found {before}");
+            }
+            // case 3: ALICE_SDF_DIAG_STUB=<fn>[,<fn>] replaces whole function bodies (the call sites stay), so the
+            // compiled program loses that function's code; the stubs return a value of the right type
+            for name in std::env::var("ALICE_SDF_DIAG_STUB")
+                .unwrap_or_default()
+                .split(',')
+                .filter(|x| !x.is_empty())
+            {
+                let body = match name {
+                    "walk_first_root" => "return vec3<f32>(0.0, tb, 0.0);",
+                    "kink_exact" => "return vec4<f32>(0.0);",
+                    "sample_sheet" => "var r: Sample; return r;",
+                    "crossing_inside" => "return false;",
+                    _ => panic!("no stub for {name}"),
+                };
+                let sig = format!("\nfn {name}(");
+                assert_eq!(out.matches(&sig).count(), 1, "fn {name} not once");
+                let open =
+                    out.find(&sig).unwrap() + out[out.find(&sig).unwrap()..].find('{').unwrap();
+                let mut depth = 0usize;
+                let mut close = open;
+                for (i, ch) in out[open..].char_indices() {
+                    match ch {
+                        '{' => depth += 1,
+                        '}' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                close = open + i;
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                assert!(close > open, "fn {name}: body end not found");
+                eprintln!("STEP stub {name}: {} chars removed", close - open);
+                out = format!("{}{{ {body} }}{}", &out[..open], &out[close + 1..]);
+            }
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
             out.hash(&mut h);
