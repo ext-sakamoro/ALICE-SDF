@@ -96,12 +96,69 @@ pub mod eval;
 #[cfg(test)]
 extern crate self as alice_sdf;
 pub mod fidelity;
+/// the one producer of the `gpu-test:` lines (also compiled into the integration tests by path)
+#[cfg(all(test, feature = "gpu"))]
+mod gpu_test_marker;
 pub mod unordered;
 /// every tree walker's native-recursion and work-stack drivers compared bitwise
 #[cfg(test)]
 mod walker_drivers_tests;
 /// the inline-then-heap stack the non-recursive tree walkers use
 mod work_stack;
+#[cfg(all(test, feature = "gpu"))]
+mod gpu_test_marker_tests {
+    //! The marker's own contract (no GPU needed)
+    use crate::gpu_test_marker::{say, test_name, Said};
+
+    #[test]
+    fn the_name_is_the_test_path_and_a_second_ran_is_silent() {
+        let thread = std::thread::current();
+        assert_eq!(
+            test_name(),
+            format!("alice_sdf::{}", thread.name().unwrap())
+        );
+        assert!(test_name().ends_with(
+            "gpu_test_marker_tests::the_name_is_the_test_path_and_a_second_ran_is_silent"
+        ));
+        assert!(say(Said::Ran).is_some());
+        assert_eq!(say(Said::Ran), None);
+    }
+
+    #[test]
+    fn a_second_skip_is_silent() {
+        assert!(say(Said::Skipped).is_some());
+        assert_eq!(say(Said::Skipped), None);
+    }
+
+    #[test]
+    #[should_panic(expected = "a test either runs or skips")]
+    fn a_skip_after_a_run_panics() {
+        say(Said::Ran);
+        say(Said::Skipped);
+    }
+
+    #[test]
+    #[should_panic(expected = "a test either runs or skips")]
+    fn a_run_after_a_skip_panics() {
+        say(Said::Skipped);
+        say(Said::Ran);
+    }
+
+    #[test]
+    fn a_thread_without_a_name_or_named_main_panics() {
+        for b in [
+            std::thread::Builder::new(),
+            std::thread::Builder::new().name("main".into()),
+        ] {
+            let r = b.spawn(test_name).unwrap().join();
+            let msg = r
+                .expect_err("no test name here")
+                .downcast::<String>()
+                .unwrap();
+            assert!(msg.contains("outside a libtest test thread"), "{msg}");
+        }
+    }
+}
 #[cfg(all(test, feature = "gpu"))]
 mod gpu_test_support {
     //! Test support: whether a GPU test can run here, said in the test log
@@ -111,26 +168,22 @@ mod gpu_test_support {
     //! creation fails, e.g. "Parent device is lost" on a headless driver), so a test
     //! never reaches an `unwrap` on a device that cannot be made.
     //!
-    //! The result is printed as one line per test, `gpu-test: ran <name>` or
-    //! `gpu-test: skipped <name>: <reason>`, which scripts/gpu_test_count.py counts
-    //! (run with `--nocapture`): a skipped test reports `ok` to libtest, so `ok`
-    //! alone cannot tell a run from a skip. With `ALICE_SDF_REQUIRE_GPU=1` (CI's
-    //! lavapipe job) a skip is a failure instead.
+    //! The result is one `gpu-test: ran <test>` or `gpu-test: skipped <test>: <reason>`
+    //! line, printed by src/gpu_test_marker.rs (the test's name is the libtest thread's),
+    //! which scripts/gpu_test_count.py counts (run with `--nocapture`): a skipped test
+    //! reports `ok` to libtest, so `ok` alone cannot tell a run from a skip. With
+    //! `ALICE_SDF_REQUIRE_GPU=1` (CI's GPU lanes) a skip is a failure instead.
 
-    /// Whether a wgpu device can be created here; prints the `gpu-test:` line for
-    /// `test`, and panics instead of skipping when `ALICE_SDF_REQUIRE_GPU` is set
-    pub fn gpu_ready(test: &str) -> bool {
+    /// Whether a wgpu device can be created here; says `ran` or `skipped` for the current test
+    /// (src/gpu_test_marker.rs, which also turns a skip into a failure when `ALICE_SDF_REQUIRE_GPU` is set)
+    pub fn gpu_ready() -> bool {
         match probe() {
             Ok(()) => {
-                println!("gpu-test: ran {test}");
+                crate::gpu_test_marker::ran();
                 true
             }
             Err(reason) => {
-                assert!(
-                    std::env::var_os("ALICE_SDF_REQUIRE_GPU").is_none(),
-                    "ALICE_SDF_REQUIRE_GPU is set but {test} has no GPU: {reason}"
-                );
-                println!("gpu-test: skipped {test}: {reason}");
+                crate::gpu_test_marker::skipped(&reason);
                 false
             }
         }

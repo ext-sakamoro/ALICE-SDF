@@ -11,6 +11,10 @@
 //! Channel counts other than 2, 4 or 7 are refused when the level is built.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[cfg(feature = "gpu")]
+#[path = "../src/gpu_test_marker.rs"]
+mod gpu_test_marker;
+
 use alice_sdf::sheet_field::build::{level_from_fn, sheet};
 use alice_sdf::sheet_field::{MarchResult, SheetField, ValidRule};
 use glam::Vec3;
@@ -114,6 +118,7 @@ fn a_seven_channel_sheet_returns_the_author_normal_at_the_hit() {
     #[cfg(feature = "gpu")]
     match alice_sdf::sheet_field::gpu::GpuSheetField::new(&f) {
         Ok(g) => {
+            crate::gpu_test_marker::ran();
             let gpu = g.march_batch(&os, -Vec3::Z, 1.0, 4000).unwrap();
             checked += check("gpu", &gpu, &os, &mut wrong);
         }
@@ -122,7 +127,7 @@ fn a_seven_channel_sheet_returns_the_author_normal_at_the_hit() {
                 std::env::var("ALICE_SDF_REQUIRE_GPU").is_err(),
                 "ALICE_SDF_REQUIRE_GPU set but no GPU: {e}"
             );
-            eprintln!("gpu-test: skipped (no GPU: {e})");
+            crate::gpu_test_marker::skipped(&format!("no GPU: {e}"));
         }
     }
     assert!(checked >= 81, "checked {checked}");
@@ -145,16 +150,19 @@ fn two_or_four_channels_carry_no_author_normal() {
         }
         #[cfg(feature = "gpu")]
         match alice_sdf::sheet_field::gpu::GpuSheetField::new(&f) {
-            Ok(g) => match g.march_batch(&[o], -Vec3::Z, 1.0, 4000).unwrap()[0] {
-                MarchResult::Hit(h) => assert_eq!(h.attr_normal, None, "gpu, {nch} channels"),
-                r => panic!("gpu, {nch} channels: {r:?}"),
-            },
+            Ok(g) => {
+                crate::gpu_test_marker::ran();
+                match g.march_batch(&[o], -Vec3::Z, 1.0, 4000).unwrap()[0] {
+                    MarchResult::Hit(h) => assert_eq!(h.attr_normal, None, "gpu, {nch} channels"),
+                    r => panic!("gpu, {nch} channels: {r:?}"),
+                }
+            }
             Err(e) => {
                 assert!(
                     std::env::var("ALICE_SDF_REQUIRE_GPU").is_err(),
                     "ALICE_SDF_REQUIRE_GPU set but no GPU: {e}"
                 );
-                eprintln!("gpu-test: skipped (no GPU: {e})");
+                crate::gpu_test_marker::skipped(&format!("no GPU: {e}"));
             }
         }
     }

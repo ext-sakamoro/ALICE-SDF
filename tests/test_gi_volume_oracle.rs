@@ -40,6 +40,10 @@
 )]
 #![allow(clippy::float_cmp)]
 
+#[cfg(feature = "gpu")]
+#[path = "../src/gpu_test_marker.rs"]
+mod gpu_test_marker;
+
 #[cfg(any(feature = "gi", feature = "volume"))]
 use glam::Vec3;
 
@@ -1036,13 +1040,16 @@ mod volume_gpu_oracle {
         };
 
         let gpu = match gpu_bake_volume(&SdfNode::sphere(1.0), &config) {
-            Ok(v) => v,
+            Ok(v) => {
+                crate::gpu_test_marker::ran();
+                v
+            }
             Err(e) => {
                 assert!(
                     std::env::var_os("ALICE_SDF_REQUIRE_GPU").is_none(),
                     "ALICE_SDF_REQUIRE_GPU is set but the GPU volume bake failed: {e}"
                 );
-                eprintln!("skipping GPU volume bake oracle: {e}");
+                crate::gpu_test_marker::skipped(&format!("skipping GPU volume bake oracle: {e}"));
                 return;
             }
         };

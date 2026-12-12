@@ -11,6 +11,10 @@
 //!   undecided anywhere is undecided, miss needs a miss everywhere, sheets renumbered by the chunk start.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::cast_precision_loss)]
 
+#[cfg(feature = "gpu")]
+#[path = "../src/gpu_test_marker.rs"]
+mod gpu_test_marker;
+
 use alice_sdf::sheet_field::build::{level_from_fn, sheet};
 use alice_sdf::sheet_field::stream::{
     chunk_split, host_batches, march_streamed, sheet_payload_bytes, write_ashf,
@@ -420,9 +424,10 @@ fn the_gpu_march_streamed_equals_the_cpu_march_streamed_per_chunk_split() {
             std::env::var("ALICE_SDF_REQUIRE_GPU").is_err(),
             "ALICE_SDF_REQUIRE_GPU set but no GPU: {e}"
         );
-        eprintln!("gpu-test: skipped (no GPU: {e})");
+        crate::gpu_test_marker::skipped(&format!("no GPU: {e}"));
         return;
     }
+    crate::gpu_test_marker::ran();
     let b = field_bytes(stack().into_iter().map(|s| s.0).collect());
     let ix = AshfIndex::scan(&mut Cursor::new(&b)).unwrap();
     let cap = ix.spans.iter().map(|s| s.channel_bytes).max().unwrap() * 3;
@@ -630,13 +635,16 @@ fn a_sheet_over_128_mib_marches_on_the_gpu_like_the_cpu() {
     assert!(q > 128 << 20, "q {q} B is not over 128 MiB");
     let field = SheetField::new(vec![sheet(vec![lv]).unwrap()], ValidRule::CellV1);
     let limit = match storage_binding_limit() {
-        Ok(l) => l,
+        Ok(l) => {
+            crate::gpu_test_marker::ran();
+            l
+        }
         Err(e) => {
             assert!(
                 std::env::var("ALICE_SDF_REQUIRE_GPU").is_err(),
                 "ALICE_SDF_REQUIRE_GPU set but no GPU: {e}"
             );
-            eprintln!("gpu-test: skipped (no GPU: {e})");
+            crate::gpu_test_marker::skipped(&format!("no GPU: {e}"));
             return;
         }
     };
@@ -646,7 +654,7 @@ fn a_sheet_over_128_mib_marches_on_the_gpu_like_the_cpu() {
             GpuSheetField::new(&field),
             Err(alice_sdf::compiled::GpuError::InvalidFormat(_))
         ));
-        eprintln!("gpu-test: adapter storage limit {limit} B under {q} B: refusal checked");
+        eprintln!("adapter storage limit {limit} B under {q} B: refusal checked");
         return;
     }
     let g = GpuSheetField::new(&field).expect("upload over 128 MiB with the adapter's limits");

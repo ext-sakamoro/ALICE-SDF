@@ -2919,13 +2919,16 @@ mod tests {
         .unwrap();
         let f = SheetField::new(vec![sheet(vec![lv]).unwrap()], ValidRule::CellV1);
         let g = match GpuSheetField::new(&f) {
-            Ok(g) => g,
+            Ok(g) => {
+                crate::gpu_test_marker::ran();
+                g
+            }
             Err(e) => {
                 assert!(
                     std::env::var("ALICE_SDF_REQUIRE_GPU").is_err(),
                     "ALICE_SDF_REQUIRE_GPU set but no GPU: {e}"
                 );
-                eprintln!("gpu-test: skipped (no GPU: {e})");
+                crate::gpu_test_marker::skipped(&format!("no GPU: {e}"));
                 return;
             }
         };
@@ -2995,13 +2998,16 @@ mod tests {
 
     fn gpu_or_skip(f: &SheetField) -> Option<GpuSheetField> {
         match GpuSheetField::new(f) {
-            Ok(g) => Some(g),
+            Ok(g) => {
+                crate::gpu_test_marker::ran();
+                Some(g)
+            }
             Err(e) => {
                 assert!(
                     std::env::var("ALICE_SDF_REQUIRE_GPU").is_err(),
                     "ALICE_SDF_REQUIRE_GPU set but no GPU: {e}"
                 );
-                eprintln!("gpu-test: skipped (no GPU: {e})");
+                crate::gpu_test_marker::skipped(&format!("no GPU: {e}"));
                 None
             }
         }
@@ -3141,13 +3147,16 @@ mod tests {
         .unwrap();
         let f = SheetField::new(vec![sheet(vec![lv]).unwrap()], ValidRule::CellV1);
         let g = match GpuSheetField::new(&f) {
-            Ok(g) => g,
+            Ok(g) => {
+                crate::gpu_test_marker::ran();
+                g
+            }
             Err(e) => {
                 assert!(
                     std::env::var("ALICE_SDF_REQUIRE_GPU").is_err(),
                     "ALICE_SDF_REQUIRE_GPU set but no GPU: {e}"
                 );
-                eprintln!("gpu-test: skipped (no GPU: {e})");
+                crate::gpu_test_marker::skipped(&format!("no GPU: {e}"));
                 return;
             }
         };

@@ -18,6 +18,10 @@
     reason = "the wall clock only limits how long the threads may stay blocked"
 )]
 
+#[cfg(feature = "gpu")]
+#[path = "../src/gpu_test_marker.rs"]
+mod gpu_test_marker;
+
 use std::path::{Path, PathBuf};
 
 /// The only file of the crate that creates a `wgpu::Instance` or a device
@@ -426,9 +430,10 @@ mod overlap {
                 std::env::var_os("ALICE_SDF_REQUIRE_GPU").is_none(),
                 "ALICE_SDF_REQUIRE_GPU is set but the GPU evaluator failed: {e}"
             );
-            println!("skipped: no GPU evaluator: {e}");
+            crate::gpu_test_marker::skipped(&format!("no GPU evaluator: {e}"));
             return;
         }
+        crate::gpu_test_marker::ran();
 
         let barrier = Arc::new(Barrier::new(THREADS));
         let (done, finished) = channel::<Result<usize, String>>();

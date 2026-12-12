@@ -36,6 +36,10 @@
 
 #![cfg(all(feature = "glsl", feature = "gpu"))]
 
+#[cfg(feature = "gpu")]
+#[path = "../src/gpu_test_marker.rs"]
+mod gpu_test_marker;
+
 use alice_sdf::compiled::glsl::{GlslShader, GlslTranspileMode, RenderConfig};
 use alice_sdf::compiled::GpuEvaluator;
 use alice_sdf::prelude::*;
@@ -199,13 +203,16 @@ fn validate(stage: naga::ShaderStage, what: &str, src: &str) {
 
 fn gpu_or_skip(what: &str, src: &str) -> Option<GpuEvaluator> {
     match GpuEvaluator::from_glsl_compute(src).map(|c| c.into_parts().0) {
-        Ok(g) => Some(g),
+        Ok(g) => {
+            crate::gpu_test_marker::ran();
+            Some(g)
+        }
         Err(e) => {
             assert!(
                 std::env::var_os("ALICE_SDF_REQUIRE_GPU").is_none(),
                 "{what}: ALICE_SDF_REQUIRE_GPU is set but the GPU evaluator failed: {e}"
             );
-            eprintln!("{what}: skipped ({e})");
+            crate::gpu_test_marker::skipped(&format!("{what}: skipped ({e})"));
             None
         }
     }

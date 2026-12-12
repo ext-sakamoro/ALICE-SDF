@@ -902,7 +902,7 @@ mod tests {
     #[test]
     fn test_gpu_create_and_destroy_wait_for_the_lock() {
         let name = "test_gpu_create_and_destroy_wait_for_the_lock";
-        if !crate::gpu_test_support::gpu_ready(name) {
+        if !crate::gpu_test_support::gpu_ready() {
             return;
         }
         let context = GpuContext::request(name).unwrap();

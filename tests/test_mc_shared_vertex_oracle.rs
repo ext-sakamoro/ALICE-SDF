@@ -26,6 +26,10 @@
 //!
 //! Author: Moroya Sakamoto
 
+#[cfg(feature = "gpu")]
+#[path = "../src/gpu_test_marker.rs"]
+mod gpu_test_marker;
+
 use alice_sdf::compiled::CompiledSdf;
 use alice_sdf::eval::eval;
 use alice_sdf::mesh::{
@@ -595,13 +599,16 @@ mod gpu {
             ..Default::default()
         };
         match gpu_marching_cubes(&s.node, s.lo, s.hi, &c) {
-            Ok(m) => Some(m),
+            Ok(m) => {
+                crate::gpu_test_marker::ran();
+                Some(m)
+            }
             Err(e) => {
                 assert!(
                     std::env::var_os("ALICE_SDF_REQUIRE_GPU").is_none(),
                     "ALICE_SDF_REQUIRE_GPU is set but GPU marching cubes failed: {e}"
                 );
-                eprintln!("no GPU adapter: skipped ({e})");
+                crate::gpu_test_marker::skipped(&format!("no GPU adapter: skipped ({e})"));
                 None
             }
         }

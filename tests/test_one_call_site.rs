@@ -19,6 +19,9 @@
     reason = "the pipeline time is the measured quantity: the wall clock is read on purpose"
 )]
 
+#[path = "../src/gpu_test_marker.rs"]
+mod gpu_test_marker;
+
 use alice_sdf::compiled::{GpuEvaluator, TranspileMode, WgslShader};
 use alice_sdf::prelude::*;
 use glam::Vec2;
@@ -243,13 +246,16 @@ fn build_and_first_dispatch(node: &SdfNode) -> Option<f64> {
     let s = shader(node);
     let t = Instant::now();
     let gpu = match GpuEvaluator::from_shader(&s) {
-        Ok(g) => g,
+        Ok(g) => {
+            crate::gpu_test_marker::ran();
+            g
+        }
         Err(e) => {
             assert!(
                 std::env::var_os("ALICE_SDF_REQUIRE_GPU").is_none(),
                 "ALICE_SDF_REQUIRE_GPU is set but the GPU evaluator failed: {e}"
             );
-            eprintln!("skipping: {e}");
+            crate::gpu_test_marker::skipped(&format!("skipping: {e}"));
             return None;
         }
     };

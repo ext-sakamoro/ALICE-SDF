@@ -23,6 +23,10 @@
 )]
 #![cfg(feature = "physics")]
 
+#[cfg(feature = "gpu")]
+#[path = "../src/gpu_test_marker.rs"]
+mod gpu_test_marker;
+
 use std::sync::Arc;
 
 use alice_physics::erosion::ErosionConfig;
@@ -286,13 +290,16 @@ fn gpu_mesh_with_physics_is_gpu_mc_plus_attach_physics() {
     let (lo, hi) = (Vec3::splat(-2.0), Vec3::splat(2.0));
     let config = GpuMarchingCubesConfig::default();
     let bundle = match gpu_mesh_with_physics(&node, lo, hi, &config) {
-        Ok(b) => b,
+        Ok(b) => {
+            crate::gpu_test_marker::ran();
+            b
+        }
         Err(e) => {
             assert!(
                 std::env::var_os("ALICE_SDF_REQUIRE_GPU").is_none(),
                 "ALICE_SDF_REQUIRE_GPU is set but GPU MC failed: {e}"
             );
-            eprintln!("skip: no GPU adapter ({e})");
+            crate::gpu_test_marker::skipped(&format!("skip: no GPU adapter ({e})"));
             return;
         }
     };

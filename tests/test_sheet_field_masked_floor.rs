@@ -10,6 +10,10 @@
 //! scene tests the claim: the sample nearest the face is under `sqrt(3)/2 * h` from the sphere.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::cast_precision_loss)]
 
+#[cfg(feature = "gpu")]
+#[path = "../src/gpu_test_marker.rs"]
+mod gpu_test_marker;
+
 use alice_sdf::sheet_field::build::{level_from_fn, sheet};
 use alice_sdf::sheet_field::{masked_floor, Sheet, ValidRule, MASKED_FLOOR};
 use glam::Vec3;
@@ -95,13 +99,16 @@ fn a_masked_cell_next_to_a_surface_point_past_a_face_centre_answers_at_most_its_
         use alice_sdf::sheet_field::SheetField;
         let f = SheetField::new(vec![sh], ValidRule::CellV1);
         let g = match GpuSheetField::new(&f) {
-            Ok(g) => g,
+            Ok(g) => {
+                crate::gpu_test_marker::ran();
+                g
+            }
             Err(e) => {
                 assert!(
                     std::env::var("ALICE_SDF_REQUIRE_GPU").is_err(),
                     "ALICE_SDF_REQUIRE_GPU set but no GPU: {e}"
                 );
-                eprintln!("gpu-test: skipped (no GPU: {e})");
+                crate::gpu_test_marker::skipped(&format!("no GPU: {e}"));
                 return;
             }
         };

@@ -5843,7 +5843,7 @@ mod array_chunk_tests {
     #[cfg(feature = "gpu")]
     #[test]
     fn a_chunked_array_reads_every_element_on_the_gpu() {
-        if !crate::gpu_test_support::gpu_ready("a_chunked_array_reads_every_element_on_the_gpu") {
+        if !crate::gpu_test_support::gpu_ready() {
             return;
         }
         let n = 10;

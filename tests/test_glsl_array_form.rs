@@ -18,6 +18,10 @@
 //! Author: Moroya Sakamoto
 #![cfg(all(feature = "gpu", feature = "glsl"))]
 
+#[cfg(feature = "gpu")]
+#[path = "../src/gpu_test_marker.rs"]
+mod gpu_test_marker;
+
 use alice_sdf::compiled::glsl::{GlslShader, GlslTranspileMode};
 use alice_sdf::compiled::GpuEvaluator;
 use alice_sdf::prelude::*;
@@ -88,13 +92,16 @@ fn only_the_vulkan_compute_form_has_variable_arrays() {
 
 fn evaluator(text: &str) -> Option<GpuEvaluator> {
     match GpuEvaluator::from_glsl_compute(text) {
-        Ok(checked) => Some(checked.into_parts().0),
+        Ok(checked) => {
+            crate::gpu_test_marker::ran();
+            Some(checked.into_parts().0)
+        }
         Err(e) => {
             assert!(
                 std::env::var_os("ALICE_SDF_REQUIRE_GPU").is_none(),
                 "no GPU: {e:?}"
             );
-            eprintln!("skipping: {e:?}");
+            crate::gpu_test_marker::skipped(&format!("skipping: {e:?}"));
             None
         }
     }

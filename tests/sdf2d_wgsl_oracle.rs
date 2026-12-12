@@ -14,6 +14,8 @@ mod common;
 
 #[path = "common/gpu_batches.rs"]
 mod gpu_batches;
+#[path = "../src/gpu_test_marker.rs"]
+mod gpu_test_marker;
 
 use alice_sdf::compiled::{GpuEvaluator, WgslShader};
 use alice_sdf::prelude::*;
@@ -347,13 +349,16 @@ fn on_a_gpu_every_case_agrees_with_eval_2d() {
     for (name, node) in &cases {
         let shader = WgslShader::transpile_2d(node);
         let gpu = match GpuEvaluator::from_shader(&shader) {
-            Ok(g) => g,
+            Ok(g) => {
+                crate::gpu_test_marker::ran();
+                g
+            }
             Err(e) => {
                 assert!(
                     std::env::var_os("ALICE_SDF_REQUIRE_GPU").is_none(),
                     "ALICE_SDF_REQUIRE_GPU is set but {name} has no GPU: {e}"
                 );
-                println!("gpu-test: skipped on_a_gpu_every_case_agrees_with_eval_2d: {e}");
+                crate::gpu_test_marker::skipped(&e.to_string());
                 return;
             }
         };
@@ -377,7 +382,6 @@ fn on_a_gpu_every_case_agrees_with_eval_2d() {
         }
         println!("sdf2d wgsl parity: {name}: worst {case_worst:e}");
     }
-    println!("gpu-test: ran on_a_gpu_every_case_agrees_with_eval_2d");
     println!(
         "sdf2d wgsl parity: {compared} points over {} cases, worst {:e} ({} at {}: gpu {} cpu {})",
         cases.len(),

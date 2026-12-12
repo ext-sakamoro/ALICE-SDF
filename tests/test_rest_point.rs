@@ -17,6 +17,10 @@
 //!   `ALICE_SDF_REQUIRE_GPU=1` makes a missing adapter a failure)
 
 #[cfg(feature = "gpu")]
+#[path = "../src/gpu_test_marker.rs"]
+mod gpu_test_marker;
+
+#[cfg(feature = "gpu")]
 #[path = "common/gpu_batches.rs"]
 mod gpu_batches;
 
@@ -344,12 +348,16 @@ fn gpu_rest(node: &SdfNode, pts: &[Vec3]) -> Option<Vec<Vec3>> {
             "\nfn sdf_eval(p: vec3<f32>) -> f32 {{ return sdf_eval_rest(p)[{axis}]; }}\n"
         ));
         let g = match GpuEvaluator::from_shader(&s) {
-            Ok(g) => g,
+            Ok(g) => {
+                crate::gpu_test_marker::ran();
+                g
+            }
             Err(e) => {
                 assert!(
                     std::env::var("ALICE_SDF_REQUIRE_GPU").is_err(),
                     "no GPU: {e}"
                 );
+                crate::gpu_test_marker::skipped(&format!("no GPU: {e}"));
                 return None;
             }
         };
@@ -410,13 +418,16 @@ fn the_shader_rest_point_is_the_cpu_rest_point() {
             "\nfn sdf_eval(p: vec3<f32>) -> f32 {{ return sdf_eval_rest(p)[{axis}]; }}\n"
         ));
         let g = match GpuEvaluator::from_shader(&s) {
-            Ok(g) => g,
+            Ok(g) => {
+                crate::gpu_test_marker::ran();
+                g
+            }
             Err(e) => {
                 assert!(
                     std::env::var("ALICE_SDF_REQUIRE_GPU").is_err(),
                     "no GPU: {e}"
                 );
-                eprintln!("skipped: no GPU ({e})");
+                crate::gpu_test_marker::skipped(&format!("no GPU ({e})"));
                 return;
             }
         };

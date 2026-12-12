@@ -2485,9 +2485,7 @@ mod tests {
     /// `new_async` builds the same shader as `new`: the tree's data is in the node data buffer
     #[test]
     fn the_async_constructor_puts_the_data_in_the_node_data_buffer() {
-        if !crate::gpu_test_support::gpu_ready(
-            "the_async_constructor_puts_the_data_in_the_node_data_buffer",
-        ) {
+        if !crate::gpu_test_support::gpu_ready() {
             return;
         }
         let big = large_field();
@@ -2507,7 +2505,7 @@ mod tests {
     /// Hardcoded shader passed to `from_shader` keeps its data in the text (the explicit choice)
     #[test]
     fn a_large_tree_goes_to_the_node_data_buffer() {
-        if !crate::gpu_test_support::gpu_ready("a_large_tree_goes_to_the_node_data_buffer") {
+        if !crate::gpu_test_support::gpu_ready() {
             return;
         }
         let big = large_field();
@@ -2541,7 +2539,7 @@ mod tests {
 
     #[test]
     fn an_engine_whose_dispatch_did_not_finish_refuses_further_work() {
-        if !crate::gpu_test_support::gpu_ready("an_engine_whose_dispatch_did_not_finish") {
+        if !crate::gpu_test_support::gpu_ready() {
             return;
         }
         let gpu = GpuEvaluator::new(&SdfNode::Sphere { radius: 1.0 }).unwrap();
@@ -2639,7 +2637,7 @@ mod tests {
 
     #[test]
     fn test_gpu_eval_sphere() {
-        if !crate::gpu_test_support::gpu_ready("test_gpu_eval_sphere") {
+        if !crate::gpu_test_support::gpu_ready() {
             return;
         }
 
@@ -2668,7 +2666,7 @@ mod tests {
 
     #[test]
     fn test_gpu_eval_complex() {
-        if !crate::gpu_test_support::gpu_ready("test_gpu_eval_complex") {
+        if !crate::gpu_test_support::gpu_ready() {
             return;
         }
 
@@ -2701,7 +2699,7 @@ mod tests {
 
     #[test]
     fn test_gpu_eval_large_batch() {
-        if !crate::gpu_test_support::gpu_ready("test_gpu_eval_large_batch") {
+        if !crate::gpu_test_support::gpu_ready() {
             return;
         }
 

@@ -12,6 +12,9 @@
 #![cfg(feature = "gpu")]
 #![allow(clippy::unwrap_used)]
 
+#[path = "../src/gpu_test_marker.rs"]
+mod gpu_test_marker;
+
 use alice_sdf::sheet_field::build::{level_from_fn, sheet};
 use alice_sdf::sheet_field::gpu::GpuSheetField;
 use alice_sdf::sheet_field::{SheetField, ValidRule};
@@ -24,7 +27,7 @@ const N: usize = 32_768;
 #[test]
 fn every_sheet_field_value_read_back_is_this_batch() {
     if std::env::var_os("ALICE_SDF_VOLUME_READBACK").is_none() {
-        eprintln!("skipping: set ALICE_SDF_VOLUME_READBACK=1 to run the volume readback test");
+        crate::gpu_test_marker::skipped_not_opted_in("ALICE_SDF_VOLUME_READBACK is not set");
         return;
     }
     let lv = level_from_fn(
@@ -38,6 +41,7 @@ fn every_sheet_field_value_read_back_is_this_batch() {
     let field = SheetField::new(vec![sheet(vec![lv]).unwrap()], ValidRule::CellV1);
     let gpu = GpuSheetField::new(&field)
         .expect("ALICE_SDF_VOLUME_READBACK is set but no GPU device was found");
+    crate::gpu_test_marker::ran();
     let hi = field.sheets[0].hi;
     let lo = field.sheets[0].lo;
     assert!(

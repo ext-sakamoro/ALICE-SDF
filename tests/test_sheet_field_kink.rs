@@ -9,6 +9,10 @@
 //! - With it: 0 misses, CPU march (cell walk) and the fixed-step reference agree on every ray, the GPU (when a device
 //!   is present; `ALICE_SDF_REQUIRE_GPU` makes its absence a failure) equals the CPU.
 
+#[cfg(feature = "gpu")]
+#[path = "../src/gpu_test_marker.rs"]
+mod gpu_test_marker;
+
 use alice_sdf::sheet_field::build::{band, level_from_fn, sheet};
 use alice_sdf::sheet_field::kink::{KinkError, KinkFile, KinkSheet, ASKC_VERSION};
 use alice_sdf::sheet_field::kink_build::{
@@ -173,13 +177,16 @@ fn rays_onto_a_thin_tip_hit_with_the_kink_cells_and_miss_without() {
 fn gpu_equals_cpu(fk: &SheetField, ps: &[Vec3], dir: Vec3) {
     use alice_sdf::sheet_field::gpu::GpuSheetField;
     let g = match GpuSheetField::new_with_mode(fk, RootMode::CellWalk) {
-        Ok(g) => g,
+        Ok(g) => {
+            crate::gpu_test_marker::ran();
+            g
+        }
         Err(e) => {
             assert!(
                 std::env::var("ALICE_SDF_REQUIRE_GPU").is_err(),
                 "ALICE_SDF_REQUIRE_GPU set but no GPU: {e}"
             );
-            eprintln!("gpu-test: skipped (no GPU: {e})");
+            crate::gpu_test_marker::skipped(&format!("no GPU: {e}"));
             return;
         }
     };
@@ -192,7 +199,7 @@ fn gpu_equals_cpu(fk: &SheetField, ps: &[Vec3], dir: Vec3) {
             (a, b) => assert_eq!(a.is_some(), b.is_some(), "{o}: cpu {a:?} gpu {b:?}"),
         }
     }
-    eprintln!("gpu-test: {} rays, GPU = CPU", ps.len());
+    eprintln!("{} rays, GPU = CPU", ps.len());
 }
 
 #[cfg(not(feature = "gpu"))]
@@ -399,13 +406,16 @@ fn the_gpu_cell_walk_decides_rays_on_face_planes_and_far_from_the_origin() {
     ];
     for (name, f, o, d) in cases {
         let g = match GpuSheetField::new_with_mode(&f, RootMode::CellWalk) {
-            Ok(g) => g,
+            Ok(g) => {
+                crate::gpu_test_marker::ran();
+                g
+            }
             Err(e) => {
                 assert!(
                     std::env::var("ALICE_SDF_REQUIRE_GPU").is_err(),
                     "ALICE_SDF_REQUIRE_GPU set but no GPU: {e}"
                 );
-                eprintln!("gpu-test: skipped (no GPU: {e})");
+                crate::gpu_test_marker::skipped(&format!("no GPU: {e}"));
                 return;
             }
         };
@@ -787,6 +797,7 @@ fn a_kink_hit_outside_the_band_reads_the_kink_face_uv_on_both_sides() {
         #[cfg(feature = "gpu")]
         match alice_sdf::sheet_field::gpu::GpuSheetField::new(&fld) {
             Ok(g) => {
+                crate::gpu_test_marker::ran();
                 let r = g
                     .march_batch_decided(&os, dir, 1.0)
                     .expect("no band miss fails the batch");
@@ -813,7 +824,7 @@ fn a_kink_hit_outside_the_band_reads_the_kink_face_uv_on_both_sides() {
                     std::env::var("ALICE_SDF_REQUIRE_GPU").is_err(),
                     "ALICE_SDF_REQUIRE_GPU set but no GPU: {e}"
                 );
-                eprintln!("gpu-test: skipped (no GPU: {e})");
+                crate::gpu_test_marker::skipped(&format!("no GPU: {e}"));
             }
         }
     }

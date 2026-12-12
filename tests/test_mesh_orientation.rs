@@ -5,6 +5,10 @@
 //!
 //! Author: Moroya Sakamoto
 
+#[cfg(feature = "gpu")]
+#[path = "../src/gpu_test_marker.rs"]
+mod gpu_test_marker;
+
 #[path = "common/temp.rs"]
 mod temp;
 
@@ -231,13 +235,16 @@ fn gpu_marching_cubes_faces_outward() {
         ..Default::default()
     };
     let m = match gpu_marching_cubes(&node, Vec3::splat(-1.6), Vec3::splat(1.6), &cfg) {
-        Ok(m) => m,
+        Ok(m) => {
+            crate::gpu_test_marker::ran();
+            m
+        }
         Err(e) => {
             assert!(
                 std::env::var_os("ALICE_SDF_REQUIRE_GPU").is_none(),
                 "ALICE_SDF_REQUIRE_GPU is set but GPU marching cubes failed: {e}"
             );
-            eprintln!("no GPU adapter: skipped ({e})");
+            crate::gpu_test_marker::skipped(&format!("no GPU adapter: skipped ({e})"));
             return;
         }
     };

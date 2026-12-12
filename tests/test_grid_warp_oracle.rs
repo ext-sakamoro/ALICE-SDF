@@ -11,6 +11,10 @@
 //!   missing adapter a failure)
 
 #[cfg(feature = "gpu")]
+#[path = "../src/gpu_test_marker.rs"]
+mod gpu_test_marker;
+
+#[cfg(feature = "gpu")]
 #[path = "common/gpu_batches.rs"]
 mod gpu_batches;
 
@@ -201,13 +205,16 @@ fn the_gpu_gives_the_cpu_value() {
     .grid_warp(w)
     .union(SdfNode::sphere(0.02).translate(0.2, 0.0, 0.0));
     let gpu = match GpuEvaluator::new(&node) {
-        Ok(g) => g,
+        Ok(g) => {
+            crate::gpu_test_marker::ran();
+            g
+        }
         Err(e) => {
             assert!(
                 std::env::var_os("ALICE_SDF_REQUIRE_GPU").is_none(),
                 "ALICE_SDF_REQUIRE_GPU is set but the GPU evaluator failed: {e}"
             );
-            eprintln!("skipped: {e}");
+            crate::gpu_test_marker::skipped(&format!("skipped: {e}"));
             return;
         }
     };
@@ -394,13 +401,16 @@ fn the_gpu_gives_the_cpu_value_on_the_steep_slab() {
     use alice_sdf::compiled::GpuEvaluator;
     let (node, _) = steep_slab(0.01);
     let gpu = match GpuEvaluator::new(&node) {
-        Ok(g) => g,
+        Ok(g) => {
+            crate::gpu_test_marker::ran();
+            g
+        }
         Err(e) => {
             assert!(
                 std::env::var_os("ALICE_SDF_REQUIRE_GPU").is_none(),
                 "ALICE_SDF_REQUIRE_GPU is set but the GPU evaluator failed: {e}"
             );
-            eprintln!("skipped: {e}");
+            crate::gpu_test_marker::skipped(&format!("skipped: {e}"));
             return;
         }
     };
@@ -526,13 +536,16 @@ fn the_gpu_gives_the_cpu_value_with_a_floor() {
     use alice_sdf::compiled::GpuEvaluator;
     let node = fold_scene(true);
     let gpu = match GpuEvaluator::new(&node) {
-        Ok(g) => g,
+        Ok(g) => {
+            crate::gpu_test_marker::ran();
+            g
+        }
         Err(e) => {
             assert!(
                 std::env::var_os("ALICE_SDF_REQUIRE_GPU").is_none(),
                 "ALICE_SDF_REQUIRE_GPU is set but the GPU evaluator failed: {e}"
             );
-            eprintln!("skipped: {e}");
+            crate::gpu_test_marker::skipped(&format!("skipped: {e}"));
             return;
         }
     };

@@ -14,6 +14,9 @@
 )]
 #![cfg(feature = "gpu")]
 
+#[path = "../src/gpu_test_marker.rs"]
+mod gpu_test_marker;
+
 use alice_sdf::compiled::GpuEvaluator;
 use alice_sdf::prelude::*;
 
@@ -31,7 +34,10 @@ fn points(n: usize) -> Vec<Vec3> {
 
 fn gpu_or_skip(node: &SdfNode) -> Option<GpuEvaluator> {
     match GpuEvaluator::new(node) {
-        Ok(g) => Some(g),
+        Ok(g) => {
+            crate::gpu_test_marker::ran();
+            Some(g)
+        }
         Err(e) => {
             // CI's gpu-parity job (software Vulkan / lavapipe) sets
             // ALICE_SDF_REQUIRE_GPU=1 so that "no adapter" is a failure, not a
@@ -40,7 +46,7 @@ fn gpu_or_skip(node: &SdfNode) -> Option<GpuEvaluator> {
                 std::env::var_os("ALICE_SDF_REQUIRE_GPU").is_none(),
                 "ALICE_SDF_REQUIRE_GPU is set but no GPU adapter was found: {e}"
             );
-            eprintln!("skipping GPU noise parity: {e}");
+            crate::gpu_test_marker::skipped(&format!("skipping GPU noise parity: {e}"));
             None
         }
     }

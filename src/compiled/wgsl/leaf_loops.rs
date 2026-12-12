@@ -498,9 +498,7 @@ mod tests {
     /// adapter that runs the test; the per-node form before the loops is compared and reported
     #[test]
     fn test_gpu_leaf_loop_gives_the_bits_of_one_call_site_per_operand() {
-        if !crate::gpu_test_support::gpu_ready(
-            "test_gpu_leaf_loop_gives_the_bits_of_one_call_site_per_operand",
-        ) {
+        if !crate::gpu_test_support::gpu_ready() {
             return;
         }
         let pts = points(2048);

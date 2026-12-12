@@ -12,6 +12,9 @@
 )]
 #![cfg(feature = "gpu")]
 
+#[path = "../src/gpu_test_marker.rs"]
+mod gpu_test_marker;
+
 mod common;
 
 use alice_sdf::animation::AnimationParams;
@@ -76,13 +79,16 @@ struct Gpu(Held<GpuResources>);
 
 fn gpu_or_skip() -> Option<Gpu> {
     let context = match GpuContext::request("instanced parity") {
-        Ok(context) => context,
+        Ok(context) => {
+            crate::gpu_test_marker::ran();
+            context
+        }
         Err(GpuError::NoAdapter) => {
             assert!(
                 std::env::var_os("ALICE_SDF_REQUIRE_GPU").is_none(),
                 "ALICE_SDF_REQUIRE_GPU is set but no GPU adapter was found"
             );
-            eprintln!("skipping instanced WGSL GPU parity: no adapter");
+            crate::gpu_test_marker::skipped("skipping instanced WGSL GPU parity: no adapter");
             return None;
         }
         Err(e) => panic!("request device: {e}"),

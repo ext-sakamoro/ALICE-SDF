@@ -14,6 +14,10 @@
 //! Author: Moroya Sakamoto
 #![cfg(all(feature = "gpu", feature = "glsl", feature = "hlsl"))]
 
+#[cfg(feature = "gpu")]
+#[path = "../src/gpu_test_marker.rs"]
+mod gpu_test_marker;
+
 mod common;
 
 use alice_sdf::compiled::{GlslShader, GlslTranspileMode, HlslShader, HlslTranspileMode};
@@ -277,13 +281,16 @@ fn the_gpu_evaluates_the_buffer_trees_as_the_cpu() {
     };
     for (what, node) in trees() {
         let gpu = match GpuEvaluator::new(&node) {
-            Ok(g) => g,
+            Ok(g) => {
+                crate::gpu_test_marker::ran();
+                g
+            }
             Err(e) => {
                 assert!(
                     std::env::var_os("ALICE_SDF_REQUIRE_GPU").is_none(),
                     "{what}: no GPU: {e}"
                 );
-                eprintln!("skipping {what}: no GPU ({e})");
+                crate::gpu_test_marker::skipped(&format!("skipping {what}: no GPU ({e})"));
                 return;
             }
         };
@@ -326,13 +333,16 @@ fn no_checked_read_leaves_its_proven_range_on_the_gpu() {
     };
     for (what, node) in trees() {
         let gpu = match GpuEvaluator::new_checked(&node) {
-            Ok(g) => g,
+            Ok(g) => {
+                crate::gpu_test_marker::ran();
+                g
+            }
             Err(e) => {
                 assert!(
                     std::env::var_os("ALICE_SDF_REQUIRE_GPU").is_none(),
                     "{what}: no GPU: {e}"
                 );
-                eprintln!("skipping {what}: no GPU ({e})");
+                crate::gpu_test_marker::skipped(&format!("skipping {what}: no GPU ({e})"));
                 return;
             }
         };

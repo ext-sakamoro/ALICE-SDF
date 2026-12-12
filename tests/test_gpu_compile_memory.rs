@@ -20,6 +20,9 @@
 //! Author: Moroya Sakamoto
 #![cfg(feature = "gpu")]
 
+#[path = "../src/gpu_test_marker.rs"]
+mod gpu_test_marker;
+
 use alice_sdf::compiled::{GpuEvaluator, TranspileMode, WgslShader};
 use alice_sdf::prelude::*;
 use glam::Vec2;
@@ -202,7 +205,7 @@ fn measurable() -> bool {
             std::env::var_os("ALICE_SDF_REQUIRE_GPU").is_none(),
             "ALICE_SDF_REQUIRE_GPU is set but the GPU evaluator failed: {e}"
         );
-        eprintln!("skipping: {e}");
+        crate::gpu_test_marker::skipped(&format!("{e}"));
         return false;
     }
     if !std::path::Path::new("/proc/self/status").exists() {
@@ -210,9 +213,10 @@ fn measurable() -> bool {
             std::env::var_os("ALICE_SDF_REQUIRE_COMPILE_MEMORY").is_none(),
             "ALICE_SDF_REQUIRE_COMPILE_MEMORY is set but there is no /proc to measure with"
         );
-        eprintln!("skipping: no /proc here, the driver may compile in another process");
+        crate::gpu_test_marker::skipped("no /proc here, the driver may compile in another process");
         return false;
     }
+    crate::gpu_test_marker::ran();
     true
 }
 

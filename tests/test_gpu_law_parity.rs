@@ -16,6 +16,9 @@
 )]
 #![cfg(feature = "gpu")]
 
+#[path = "../src/gpu_test_marker.rs"]
+mod gpu_test_marker;
+
 mod common;
 
 #[path = "common/gpu_batches.rs"]
@@ -51,7 +54,10 @@ fn gpu_or_skip(node: &SdfNode) -> Option<GpuEvaluator> {
         common::spirv::assert_wgsl_encodes(&shader.to_compute_shader());
     }
     match GpuEvaluator::new(node) {
-        Ok(g) => Some(g),
+        Ok(g) => {
+            crate::gpu_test_marker::ran();
+            Some(g)
+        }
         Err(e) => {
             // CI's gpu-parity job (software Vulkan / lavapipe) sets
             // ALICE_SDF_REQUIRE_GPU=1 so that "no adapter" is a failure, not a
@@ -60,7 +66,7 @@ fn gpu_or_skip(node: &SdfNode) -> Option<GpuEvaluator> {
                 std::env::var_os("ALICE_SDF_REQUIRE_GPU").is_none(),
                 "ALICE_SDF_REQUIRE_GPU is set but no GPU adapter was found: {e}"
             );
-            eprintln!("skipping GPU law parity: {e}");
+            crate::gpu_test_marker::skipped(&format!("skipping GPU law parity: {e}"));
             None
         }
     }
@@ -417,13 +423,18 @@ mod glsl_execution {
             ))
             .map(|c| c.into_parts().0)
             {
-                Ok(g) => g,
+                Ok(g) => {
+                    crate::gpu_test_marker::ran();
+                    g
+                }
                 Err(e) => {
                     assert!(
                         std::env::var_os("ALICE_SDF_REQUIRE_GPU").is_none(),
                         "{name}: ALICE_SDF_REQUIRE_GPU is set but the GLSL module failed: {e}"
                     );
-                    eprintln!("skipping GLSL execution parity ({name}): {e}");
+                    crate::gpu_test_marker::skipped(&format!(
+                        "skipping GLSL execution parity ({name}): {e}"
+                    ));
                     return;
                 }
             };
@@ -492,13 +503,16 @@ mod glsl_execution {
         ))
         .map(|c| c.into_parts().0)
         {
-            Ok(g) => g,
+            Ok(g) => {
+                crate::gpu_test_marker::ran();
+                g
+            }
             Err(e) => {
                 assert!(
                     std::env::var_os("ALICE_SDF_REQUIRE_GPU").is_none(),
                     "ALICE_SDF_REQUIRE_GPU is set but the GLSL module failed: {e}"
                 );
-                eprintln!("skipping GLSL projective parity: {e}");
+                crate::gpu_test_marker::skipped(&format!("skipping GLSL projective parity: {e}"));
                 return;
             }
         };
@@ -594,13 +608,16 @@ mod glsl_axis_ties {
             ))
             .map(|c| c.into_parts().0)
             {
-                Ok(g) => g,
+                Ok(g) => {
+                    crate::gpu_test_marker::ran();
+                    g
+                }
                 Err(e) => {
                     assert!(
                         std::env::var_os("ALICE_SDF_REQUIRE_GPU").is_none(),
                         "ALICE_SDF_REQUIRE_GPU is set but the GLSL module failed: {e}"
                     );
-                    eprintln!("skipping GLSL axis ties: {e}");
+                    crate::gpu_test_marker::skipped(&format!("skipping GLSL axis ties: {e}"));
                     return;
                 }
             };

@@ -18,6 +18,10 @@
 //! union `f < 0.01`, hits the rays 0.005-0.02 mm outside (the rim dilated by that tolerance).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[cfg(feature = "gpu")]
+#[path = "../src/gpu_test_marker.rs"]
+mod gpu_test_marker;
+
 use alice_sdf::sheet_field::build::{level_from_fn, sheet};
 use alice_sdf::sheet_field::{MarchResult, SheetField, ValidRule};
 use glam::Vec3;
@@ -113,13 +117,16 @@ fn the_gpu_marcher_ends_the_sheet_at_its_rim_too() {
     use alice_sdf::sheet_field::gpu::GpuSheetField;
     let f = patch();
     let g = match GpuSheetField::new(&f) {
-        Ok(g) => g,
+        Ok(g) => {
+            crate::gpu_test_marker::ran();
+            g
+        }
         Err(e) => {
             assert!(
                 std::env::var("ALICE_SDF_REQUIRE_GPU").is_err(),
                 "ALICE_SDF_REQUIRE_GPU set but no GPU: {e}"
             );
-            eprintln!("gpu-test: skipped (no GPU: {e})");
+            crate::gpu_test_marker::skipped(&format!("no GPU: {e}"));
             return;
         }
     };
@@ -196,6 +203,7 @@ fn a_sign_jump_between_levels_is_not_a_crossing() {
         use alice_sdf::sheet_field::gpu::GpuSheetField;
         match GpuSheetField::new(&f) {
             Ok(g) => {
+                crate::gpu_test_marker::ran();
                 let par = g
                     .march_batch(&[Vec3::new(-0.8, 0.2, -0.05)], Vec3::X, 1.2, 4000)
                     .unwrap();
@@ -218,7 +226,7 @@ fn a_sign_jump_between_levels_is_not_a_crossing() {
                     std::env::var("ALICE_SDF_REQUIRE_GPU").is_err(),
                     "ALICE_SDF_REQUIRE_GPU set but no GPU: {e}"
                 );
-                eprintln!("gpu-test: skipped (no GPU: {e})");
+                crate::gpu_test_marker::skipped(&format!("no GPU: {e}"));
             }
         }
     }
@@ -234,13 +242,16 @@ fn the_normal_near_the_rim_is_the_plane_normal() {
     let f = patch();
     #[cfg(feature = "gpu")]
     let g = match alice_sdf::sheet_field::gpu::GpuSheetField::new(&f) {
-        Ok(g) => Some(g),
+        Ok(g) => {
+            crate::gpu_test_marker::ran();
+            Some(g)
+        }
         Err(e) => {
             assert!(
                 std::env::var("ALICE_SDF_REQUIRE_GPU").is_err(),
                 "ALICE_SDF_REQUIRE_GPU set but no GPU: {e}"
             );
-            eprintln!("gpu-test: skipped (no GPU: {e})");
+            crate::gpu_test_marker::skipped(&format!("no GPU: {e}"));
             None
         }
     };

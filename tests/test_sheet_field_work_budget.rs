@@ -12,6 +12,9 @@
 #![cfg(feature = "gpu")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::cast_precision_loss)]
 
+#[path = "../src/gpu_test_marker.rs"]
+mod gpu_test_marker;
+
 use alice_sdf::compiled::GpuError;
 use alice_sdf::sheet_field::build::{level_from_fn, sheet};
 use alice_sdf::sheet_field::gpu::{check_device_speed, DISPATCH_WAIT, MARCH_WORK_BUDGET};
@@ -103,13 +106,16 @@ fn the_budget_and_the_results_do_not_follow_the_device_speed() {
     // a fast device and a slow one still within the edge
     for ns in [1.0, edge_ns() * 0.95] {
         let g = match GpuSheetField::new_with_ns_per_tick(&f, ns) {
-            Ok(g) => g,
+            Ok(g) => {
+                crate::gpu_test_marker::ran();
+                g
+            }
             Err(e) => {
                 assert!(
                     std::env::var("ALICE_SDF_REQUIRE_GPU").is_err(),
                     "ALICE_SDF_REQUIRE_GPU set but no GPU: {e}"
                 );
-                eprintln!("gpu-test: skipped (no GPU: {e})");
+                crate::gpu_test_marker::skipped(&format!("no GPU: {e}"));
                 return;
             }
         };
@@ -285,13 +291,16 @@ fn the_speed_lookup_is_exact_and_an_unknown_adapter_is_refused() {
 fn this_adapter_is_measured_and_has_a_row() {
     use alice_sdf::sheet_field::gpu::{adapter_speed_row, adapter_speeds, measure_adapter_speed};
     let row = match measure_adapter_speed("0000-00-00") {
-        Ok(r) => r,
+        Ok(r) => {
+            crate::gpu_test_marker::ran();
+            r
+        }
         Err(e) => {
             assert!(
                 std::env::var("ALICE_SDF_REQUIRE_GPU").is_err(),
                 "ALICE_SDF_REQUIRE_GPU set but no GPU: {e}"
             );
-            eprintln!("gpu-test: skipped (no GPU: {e})");
+            crate::gpu_test_marker::skipped(&format!("no GPU: {e}"));
             return;
         }
     };

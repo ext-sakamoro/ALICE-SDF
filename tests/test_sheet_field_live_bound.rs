@@ -13,6 +13,9 @@
 #![cfg(feature = "gpu")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::cast_precision_loss)]
 
+#[path = "../src/gpu_test_marker.rs"]
+mod gpu_test_marker;
+
 use alice_sdf::sheet_field::build::{level_from_fn, sheet};
 use alice_sdf::sheet_field::gpu::{
     live_bound, max_live_for, GpuSheetField, MAX_LIVE_CAP, MAX_LIVE_SHEETS,
@@ -139,13 +142,16 @@ fn a_field_with_bound_at_most_64_compiles_the_program_of_the_fixed_list() {
     // the march program is a function of the live-list length alone, so the same length is the same program
     assert_eq!(max_live_for(b).unwrap(), MAX_LIVE_SHEETS);
     match GpuSheetField::new(&f) {
-        Ok(g) => assert_eq!(g.max_live(), MAX_LIVE_SHEETS),
+        Ok(g) => {
+            crate::gpu_test_marker::ran();
+            assert_eq!(g.max_live(), MAX_LIVE_SHEETS);
+        }
         Err(e) => {
             assert!(
                 std::env::var("ALICE_SDF_REQUIRE_GPU").is_err(),
                 "ALICE_SDF_REQUIRE_GPU set but no GPU: {e}"
             );
-            eprintln!("gpu-test: skipped (no GPU: {e})");
+            crate::gpu_test_marker::skipped(&format!("no GPU: {e}"));
         }
     }
 }
@@ -155,13 +161,16 @@ fn a_stack_of_100_boxes_marches_on_the_gpu_like_the_cpu() {
     let f = deep();
     assert!(live_bound(&f) >= 100);
     let g = match GpuSheetField::new(&f) {
-        Ok(g) => g,
+        Ok(g) => {
+            crate::gpu_test_marker::ran();
+            g
+        }
         Err(e) => {
             assert!(
                 std::env::var("ALICE_SDF_REQUIRE_GPU").is_err(),
                 "ALICE_SDF_REQUIRE_GPU set but no GPU: {e}"
             );
-            eprintln!("gpu-test: skipped (no GPU: {e})");
+            crate::gpu_test_marker::skipped(&format!("no GPU: {e}"));
             return;
         }
     };

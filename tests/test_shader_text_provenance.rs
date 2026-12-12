@@ -21,6 +21,10 @@
 //!
 //! Author: Moroya Sakamoto
 
+#[cfg(feature = "gpu")]
+#[path = "../src/gpu_test_marker.rs"]
+mod gpu_test_marker;
+
 mod common;
 #[path = "common/shader_text.rs"]
 mod shader_text;
@@ -647,13 +651,16 @@ fn gpu_readers_mark_what_they_accept() {
     use alice_sdf::compiled::{GpuError, GpuEvaluator, TranspileMode, WgslShader};
     fn require<T>(what: &str, r: Result<T, GpuError>) -> Option<T> {
         match r {
-            Ok(v) => Some(v),
+            Ok(v) => {
+                crate::gpu_test_marker::ran();
+                Some(v)
+            }
             Err(e @ (GpuError::NoAdapter | GpuError::DeviceCreation(_))) => {
                 assert!(
                     std::env::var_os("ALICE_SDF_REQUIRE_GPU").is_none(),
                     "{what}: ALICE_SDF_REQUIRE_GPU is set but the GPU evaluator failed: {e}"
                 );
-                eprintln!("{what}: skipped ({e})");
+                crate::gpu_test_marker::skipped(&format!("{what}: skipped ({e})"));
                 None
             }
             Err(e) => panic!("{what}: {e}"),

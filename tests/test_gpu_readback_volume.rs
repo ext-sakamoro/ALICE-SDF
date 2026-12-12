@@ -14,6 +14,9 @@
 //! Author: Moroya Sakamoto
 #![cfg(feature = "gpu")]
 
+#[path = "../src/gpu_test_marker.rs"]
+mod gpu_test_marker;
+
 use alice_sdf::compiled::{GpuError, GpuEvaluator};
 use glam::Vec3;
 
@@ -36,11 +39,14 @@ const RUNS: u32 = 30;
 #[test]
 fn every_value_read_back_is_this_batch() {
     if std::env::var_os("ALICE_SDF_VOLUME_READBACK").is_none() {
-        eprintln!("skipping: set ALICE_SDF_VOLUME_READBACK=1 to run the volume readback test");
+        crate::gpu_test_marker::skipped_not_opted_in("ALICE_SDF_VOLUME_READBACK is not set");
         return;
     }
     let gpu = match GpuEvaluator::from_wgsl(KERNEL) {
-        Ok(c) => c.into_parts().0,
+        Ok(c) => {
+            crate::gpu_test_marker::ran();
+            c.into_parts().0
+        }
         Err(GpuError::NoAdapter | GpuError::DeviceCreation(_)) => {
             panic!("ALICE_SDF_VOLUME_READBACK is set but no GPU device was found")
         }

@@ -9,6 +9,9 @@
 )]
 #![cfg(feature = "gpu")]
 
+#[path = "../src/gpu_test_marker.rs"]
+mod gpu_test_marker;
+
 #[cfg(feature = "gpu")]
 #[path = "common/gpu_batches.rs"]
 mod gpu_batches;
@@ -147,7 +150,7 @@ mod gpu {
             std::env::var_os("ALICE_SDF_REQUIRE_GPU").is_none(),
             "ALICE_SDF_REQUIRE_GPU is set but the GPU path failed: {e}"
         );
-        eprintln!("skipping the stack's GPU parity: {e}");
+        crate::gpu_test_marker::skipped(&format!("the stack's GPU parity: {e}"));
     }
 
     /// The tolerance: the closest-point search runs the same statements, so the GPU and the CPU differ
@@ -157,7 +160,10 @@ mod gpu {
         let pts = points(4096);
         for (name, node) in trees() {
             let gpu = match GpuEvaluator::new(&node) {
-                Ok(g) => g,
+                Ok(g) => {
+                    crate::gpu_test_marker::ran();
+                    g
+                }
                 Err(e) => return no_gpu(&e),
             };
             let got = gpu_batches::eval_in_batches(&gpu, &pts).expect("gpu eval");
@@ -192,7 +198,10 @@ void main() {{
 "
             );
             let gpu = match GpuEvaluator::from_glsl_compute(&src).map(|c| c.into_parts().0) {
-                Ok(g) => g,
+                Ok(g) => {
+                    crate::gpu_test_marker::ran();
+                    g
+                }
                 Err(e) => return no_gpu(&e),
             };
             let got = gpu_batches::eval_in_batches(&gpu, &pts).expect("gpu eval");

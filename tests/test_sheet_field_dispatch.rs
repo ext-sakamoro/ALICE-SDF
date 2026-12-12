@@ -14,6 +14,9 @@
 #![cfg(feature = "gpu")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::cast_precision_loss)]
 
+#[path = "../src/gpu_test_marker.rs"]
+mod gpu_test_marker;
+
 use alice_sdf::compiled::GpuError;
 use alice_sdf::sheet_field::build::{level_from_fn, sheet};
 use alice_sdf::sheet_field::gpu::{
@@ -65,13 +68,16 @@ fn origins(n: usize) -> Vec<Vec3> {
 
 fn gpu(f: &SheetField) -> Option<GpuSheetField> {
     match GpuSheetField::new(f) {
-        Ok(g) => Some(g),
+        Ok(g) => {
+            crate::gpu_test_marker::ran();
+            Some(g)
+        }
         Err(e) => {
             assert!(
                 std::env::var("ALICE_SDF_REQUIRE_GPU").is_err(),
                 "ALICE_SDF_REQUIRE_GPU set but no GPU: {e}"
             );
-            eprintln!("gpu-test: skipped (no GPU: {e})");
+            crate::gpu_test_marker::skipped(&format!("no GPU: {e}"));
             None
         }
     }

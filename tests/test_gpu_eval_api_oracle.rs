@@ -28,6 +28,9 @@
 
 #![cfg(feature = "gpu")]
 
+#[path = "../src/gpu_test_marker.rs"]
+mod gpu_test_marker;
+
 #[path = "common/gpu_batches.rs"]
 mod gpu_batches;
 
@@ -102,13 +105,16 @@ fn points(n: usize) -> Vec<Vec3> {
 /// `None` (skip) without an adapter, unless `ALICE_SDF_REQUIRE_GPU` is set.
 fn require<T>(what: &str, r: Result<T, GpuError>) -> Option<T> {
     match r {
-        Ok(v) => Some(v),
+        Ok(v) => {
+            crate::gpu_test_marker::ran();
+            Some(v)
+        }
         Err(e) => {
             assert!(
                 std::env::var_os("ALICE_SDF_REQUIRE_GPU").is_none(),
                 "{what}: ALICE_SDF_REQUIRE_GPU is set but the GPU evaluator failed: {e}"
             );
-            eprintln!("{what}: skipped ({e})");
+            crate::gpu_test_marker::skipped(&format!("{what}: skipped ({e})"));
             None
         }
     }

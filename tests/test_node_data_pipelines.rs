@@ -9,6 +9,9 @@
 
 #![cfg(feature = "gpu")]
 
+#[path = "../src/gpu_test_marker.rs"]
+mod gpu_test_marker;
+
 use alice_sdf::compiled::{TranspileMode, WgslShader};
 
 #[path = "common/gpu_batches.rs"]
@@ -84,13 +87,16 @@ fn the_outline_from_the_buffer_agrees_with_the_cpu() {
     use alice_sdf::compiled::GpuEvaluator;
     let node = SdfNode::polygon_2d(outline(40), 0.25);
     let gpu = match GpuEvaluator::new(&node) {
-        Ok(g) => g,
+        Ok(g) => {
+            crate::gpu_test_marker::ran();
+            g
+        }
         Err(e) => {
             assert!(
                 std::env::var_os("ALICE_SDF_REQUIRE_GPU").is_none(),
                 "ALICE_SDF_REQUIRE_GPU is set but the GPU evaluator failed: {e}"
             );
-            eprintln!("skipped ({e})");
+            crate::gpu_test_marker::skipped(&format!("skipped ({e})"));
             return;
         }
     };
@@ -177,13 +183,16 @@ fn identical_outlines_share_one_array_in_the_exported_text() {
     assert_eq!(other_arrays, 2, "different outlines share an array");
 
     let gpu = match alice_sdf::compiled::GpuEvaluator::from_shader(&text) {
-        Ok(g) => g,
+        Ok(g) => {
+            crate::gpu_test_marker::ran();
+            g
+        }
         Err(e) => {
             assert!(
                 std::env::var_os("ALICE_SDF_REQUIRE_GPU").is_none(),
                 "ALICE_SDF_REQUIRE_GPU is set but the GPU evaluator failed: {e}"
             );
-            eprintln!("skipped ({e})");
+            crate::gpu_test_marker::skipped(&format!("skipped ({e})"));
             return;
         }
     };
@@ -224,13 +233,16 @@ fn data_tree() -> SdfNode {
 #[cfg(feature = "volume")]
 fn gpu_or_skip<T>(what: &str, r: Result<T, alice_sdf::compiled::GpuError>) -> Option<T> {
     match r {
-        Ok(v) => Some(v),
+        Ok(v) => {
+            crate::gpu_test_marker::ran();
+            Some(v)
+        }
         Err(e) => {
             assert!(
                 std::env::var_os("ALICE_SDF_REQUIRE_GPU").is_none(),
                 "{what}: ALICE_SDF_REQUIRE_GPU is set but the GPU path failed: {e}"
             );
-            eprintln!("skipping {what}: {e}");
+            crate::gpu_test_marker::skipped(&format!("skipping {what}: {e}"));
             None
         }
     }
@@ -430,13 +442,16 @@ fn gpu_marching_cubes_reads_the_node_data_and_matches_the_cpu() {
             ..Default::default()
         },
     ) {
-        Ok(m) => m,
+        Ok(m) => {
+            crate::gpu_test_marker::ran();
+            m
+        }
         Err(e) => {
             assert!(
                 std::env::var_os("ALICE_SDF_REQUIRE_GPU").is_none(),
                 "ALICE_SDF_REQUIRE_GPU is set but GPU marching cubes failed: {e}"
             );
-            eprintln!("skipped ({e})");
+            crate::gpu_test_marker::skipped(&format!("skipped ({e})"));
             return;
         }
     };

@@ -11,6 +11,10 @@
 //! still hit at the analytic `t` (the budget changes nothing for rays that end early).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[cfg(feature = "gpu")]
+#[path = "../src/gpu_test_marker.rs"]
+mod gpu_test_marker;
+
 use alice_sdf::sheet_field::build::{level_from_fn, sheet};
 use alice_sdf::sheet_field::{decided_steps, MarchResult, SheetField, ValidRule, MIN_STEP};
 use glam::Vec3;
@@ -92,6 +96,7 @@ fn a_ray_grazing_a_sheet_for_its_full_length_ends_in_a_miss() {
     #[cfg(feature = "gpu")]
     match alice_sdf::sheet_field::gpu::GpuSheetField::new(&f) {
         Ok(g) => {
+            crate::gpu_test_marker::ran();
             let gpu = g.march_batch_decided(&os, d, tmax).unwrap();
             check_miss("gpu", &gpu, &mut wrong);
             assert_eq!(gpu, cpu, "gpu vs cpu");
@@ -101,7 +106,7 @@ fn a_ray_grazing_a_sheet_for_its_full_length_ends_in_a_miss() {
                 std::env::var("ALICE_SDF_REQUIRE_GPU").is_err(),
                 "ALICE_SDF_REQUIRE_GPU set but no GPU: {e}"
             );
-            eprintln!("gpu-test: skipped (no GPU: {e})");
+            crate::gpu_test_marker::skipped(&format!("no GPU: {e}"));
         }
     }
     assert!(steps > 4000, "budget {steps}");
@@ -154,6 +159,7 @@ fn a_tmax_no_budget_decides_is_refused_not_panicked() {
     #[cfg(feature = "gpu")]
     match alice_sdf::sheet_field::gpu::GpuSheetField::new(&flat()) {
         Ok(g) => {
+            crate::gpu_test_marker::ran();
             let e = g
                 .march_batch_decided(&[Vec3::ZERO], -Vec3::Z, 1e5)
                 .expect_err("a tmax no budget decides was marched on the GPU");
@@ -164,7 +170,7 @@ fn a_tmax_no_budget_decides_is_refused_not_panicked() {
                 std::env::var("ALICE_SDF_REQUIRE_GPU").is_err(),
                 "ALICE_SDF_REQUIRE_GPU set but no GPU: {e}"
             );
-            eprintln!("gpu-test: skipped (no GPU: {e})");
+            crate::gpu_test_marker::skipped(&format!("no GPU: {e}"));
         }
     }
 }

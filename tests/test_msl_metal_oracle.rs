@@ -30,6 +30,8 @@
 #![cfg(all(feature = "msl", target_os = "macos"))]
 
 mod common;
+#[path = "../src/gpu_test_marker.rs"]
+mod gpu_test_marker;
 
 use alice_sdf::compiled::msl::MslShader;
 use alice_sdf::compiled::TranspileMode;
@@ -58,7 +60,10 @@ fn points(n: usize) -> Vec<Vec3> {
 /// demanded Metal).
 fn device_or_skip() -> Option<Device> {
     match alice_sdf::gpu_context::metal_system_device() {
-        Ok(d) => Some(d),
+        Ok(d) => {
+            crate::gpu_test_marker::ran();
+            Some(d)
+        }
         Err(e) if !matches!(e, alice_sdf::compiled::GpuError::NoAdapter) => {
             panic!("Metal device: {e}")
         }
@@ -67,7 +72,7 @@ fn device_or_skip() -> Option<Device> {
                 std::env::var_os("ALICE_SDF_REQUIRE_METAL").is_none(),
                 "ALICE_SDF_REQUIRE_METAL is set but no Metal device was found"
             );
-            eprintln!("skipping MSL Metal oracle: no Metal device");
+            crate::gpu_test_marker::skipped("no Metal device");
             None
         }
     }

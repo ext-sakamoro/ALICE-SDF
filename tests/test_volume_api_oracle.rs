@@ -19,6 +19,10 @@
 )]
 #![cfg(feature = "volume")]
 
+#[cfg(feature = "gpu")]
+#[path = "../src/gpu_test_marker.rs"]
+mod gpu_test_marker;
+
 #[path = "common/temp.rs"]
 mod temp;
 
@@ -507,13 +511,16 @@ fn gpu_normal_bake_uses_the_requested_epsilon() {
     let cfg = config(8, false); // nodes at ±0.286 … ±2: |p| ≥ 0.49 > ε
     for eps in [0.001f32, 0.2] {
         let vol = match gpu_bake_volume_with_normals(&node, &cfg, eps) {
-            Ok(v) => v,
+            Ok(v) => {
+                crate::gpu_test_marker::ran();
+                v
+            }
             Err(e) => {
                 assert!(
                     std::env::var_os("ALICE_SDF_REQUIRE_GPU").is_none(),
                     "ALICE_SDF_REQUIRE_GPU is set but the GPU normal bake failed: {e}"
                 );
-                eprintln!("skipping GPU normal bake oracle: {e}");
+                crate::gpu_test_marker::skipped(&format!("skipping GPU normal bake oracle: {e}"));
                 return;
             }
         };

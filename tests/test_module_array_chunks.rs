@@ -14,6 +14,10 @@
 //! Author: Moroya Sakamoto
 #![cfg(all(feature = "glsl", feature = "gpu"))]
 
+#[cfg(feature = "gpu")]
+#[path = "../src/gpu_test_marker.rs"]
+mod gpu_test_marker;
+
 use alice_sdf::compiled::{GlslShader, GlslTranspileMode, GpuEvaluator, TranspileMode, WgslShader};
 use alice_sdf::prelude::*;
 
@@ -243,9 +247,10 @@ fn a_chunked_array_on_the_gpu_matches_the_cpu() {
             std::env::var_os("ALICE_SDF_REQUIRE_GPU").is_none(),
             "ALICE_SDF_REQUIRE_GPU is set but there is no GPU"
         );
-        eprintln!("skipping: no GPU");
+        crate::gpu_test_marker::skipped("no GPU");
         return;
     };
+    crate::gpu_test_marker::ran();
     let got = gpu_batches::eval_in_batches(&gpu, &pts).expect("gpu");
     eprintln!(
         "wgsl: {} points over {} chunks of {chunk}",

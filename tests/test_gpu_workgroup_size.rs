@@ -6,6 +6,9 @@
 //! Author: Moroya Sakamoto
 #![cfg(feature = "gpu")]
 
+#[path = "../src/gpu_test_marker.rs"]
+mod gpu_test_marker;
+
 use alice_sdf::compiled::{GpuError, GpuEvaluator};
 use glam::Vec3;
 
@@ -37,13 +40,16 @@ fn points() -> [Vec3; 1000] {
 
 fn built<T>(what: &str, r: Result<T, GpuError>) -> Option<T> {
     match r {
-        Ok(v) => Some(v),
+        Ok(v) => {
+            crate::gpu_test_marker::ran();
+            Some(v)
+        }
         Err(GpuError::NoAdapter | GpuError::DeviceCreation(_)) => {
             assert!(
                 std::env::var_os("ALICE_SDF_REQUIRE_GPU").is_none(),
                 "ALICE_SDF_REQUIRE_GPU is set but no GPU device was found"
             );
-            eprintln!("skipping {what}: no GPU device");
+            crate::gpu_test_marker::skipped(&format!("skipping {what}: no GPU device"));
             None
         }
         Err(e) => panic!("{what}: {e}"),

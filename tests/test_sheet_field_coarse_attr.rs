@@ -12,6 +12,10 @@
 //! - refusals: `s` or `d_b` on a coarse grid, and a coarse-version file naming a node count that is not a grid.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::cast_precision_loss)]
 
+#[cfg(feature = "gpu")]
+#[path = "../src/gpu_test_marker.rs"]
+mod gpu_test_marker;
+
 use alice_sdf::sheet_field::build::{coarsen, level_from_fn, sheet};
 use alice_sdf::sheet_field::stream::{write_ashf, AshfIndex, ASHF_VERSION, ASHF_VERSION_COARSE};
 use alice_sdf::sheet_field::{SheetField, ValidRule, BRICK, COARSE_NODES, NODES};
@@ -176,13 +180,16 @@ fn the_gpu_marches_a_coarse_field_like_the_cpu() {
     let f = coarse(&patch(), 5);
     let origins: Vec<Vec3> = points().iter().map(|p| Vec3::new(p.x, p.y, 0.4)).collect();
     let g = match GpuSheetField::new(&f) {
-        Ok(g) => g,
+        Ok(g) => {
+            crate::gpu_test_marker::ran();
+            g
+        }
         Err(e) => {
             assert!(
                 std::env::var("ALICE_SDF_REQUIRE_GPU").is_err(),
                 "ALICE_SDF_REQUIRE_GPU set but no GPU: {e}"
             );
-            eprintln!("gpu-test: skipped (no GPU: {e})");
+            crate::gpu_test_marker::skipped(&format!("no GPU: {e}"));
             return;
         }
     };

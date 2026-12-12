@@ -23,6 +23,9 @@
 //! Author: Moroya Sakamoto
 #![cfg(feature = "gpu")]
 
+#[path = "../src/gpu_test_marker.rs"]
+mod gpu_test_marker;
+
 mod common;
 #[path = "common/gpu_batches.rs"]
 mod gpu_batches;
@@ -188,13 +191,16 @@ fn points() -> Vec<Vec3> {
 /// CPU's, or `None` without a GPU
 fn deviation(shader: &WgslShader, cpu: &[f32], pts: &[Vec3]) -> Option<(f32, usize)> {
     let g = match GpuEvaluator::from_shader(shader) {
-        Ok(g) => g,
+        Ok(g) => {
+            crate::gpu_test_marker::ran();
+            g
+        }
         Err(e) => {
             assert!(
                 std::env::var_os("ALICE_SDF_REQUIRE_GPU").is_none(),
                 "ALICE_SDF_REQUIRE_GPU is set but the GPU evaluator failed: {e}"
             );
-            eprintln!("skipping: {e}");
+            crate::gpu_test_marker::skipped(&format!("skipping: {e}"));
             return None;
         }
     };

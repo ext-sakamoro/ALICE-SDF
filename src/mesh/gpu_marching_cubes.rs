@@ -832,7 +832,7 @@ mod tests {
 
     #[test]
     fn test_gpu_mc_sphere() {
-        if !crate::gpu_test_support::gpu_ready("test_gpu_mc_sphere") {
+        if !crate::gpu_test_support::gpu_ready() {
             return;
         }
         let sphere = SdfNode::sphere(1.0);
@@ -884,7 +884,7 @@ mod tests {
 
     #[test]
     fn test_gpu_mc_empty() {
-        if !crate::gpu_test_support::gpu_ready("test_gpu_mc_empty") {
+        if !crate::gpu_test_support::gpu_ready() {
             return;
         }
         // A huge sphere evaluated in a tiny region far away should produce no mesh
@@ -908,7 +908,7 @@ mod tests {
 
     #[test]
     fn test_gpu_mc_complex_shape() {
-        if !crate::gpu_test_support::gpu_ready("test_gpu_mc_complex_shape") {
+        if !crate::gpu_test_support::gpu_ready() {
             return;
         }
         let shape = SdfNode::sphere(1.0).smooth_union(SdfNode::box3d(0.5, 0.5, 0.5), 0.2);

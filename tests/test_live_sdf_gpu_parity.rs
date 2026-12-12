@@ -11,6 +11,10 @@
 //! missing adapter is a failure instead of a skip.
 #![cfg(all(feature = "physics", feature = "gpu"))]
 
+#[cfg(feature = "gpu")]
+#[path = "../src/gpu_test_marker.rs"]
+mod gpu_test_marker;
+
 use alice_physics::erosion::{ErosionConfig, ErosionModifier};
 use alice_sdf::live_sdf::{LiveMesh, LiveMeshConfig, LiveSdf, LiveSdfError};
 use alice_sdf::mesh::{GpuMarchingCubesConfig, Mesh};
@@ -79,13 +83,16 @@ fn gpu_mesh_of_the_node_form_matches_the_cpu_chunks() {
         ..GpuMarchingCubesConfig::default()
     };
     let gpu = match live.gpu_mesh(lo, hi, &config) {
-        Ok(m) => m,
+        Ok(m) => {
+            crate::gpu_test_marker::ran();
+            m
+        }
         Err(e) => {
             assert!(
                 std::env::var_os("ALICE_SDF_REQUIRE_GPU").is_none(),
                 "ALICE_SDF_REQUIRE_GPU is set but the GPU mesher failed: {e}"
             );
-            eprintln!("no GPU adapter: skipped ({e})");
+            crate::gpu_test_marker::skipped(&format!("no GPU adapter: skipped ({e})"));
             return;
         }
     };

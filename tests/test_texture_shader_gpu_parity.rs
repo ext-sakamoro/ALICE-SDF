@@ -11,6 +11,10 @@
 
 #![cfg(all(feature = "gpu", feature = "texture-fit"))]
 
+#[cfg(feature = "gpu")]
+#[path = "../src/gpu_test_marker.rs"]
+mod gpu_test_marker;
+
 #[path = "common/gpu_batches.rs"]
 mod gpu_batches;
 
@@ -106,13 +110,16 @@ fn emitted_wgsl_matches_reconstruct() {
     let r = fit_result();
     let wgsl = generate_shader(&r, ShaderLanguage::Wgsl, "oracle");
     let gpu = match GpuEvaluator::from_wgsl(&compute_shader(&wgsl)).map(|c| c.into_parts().0) {
-        Ok(g) => g,
+        Ok(g) => {
+            crate::gpu_test_marker::ran();
+            g
+        }
         Err(e) => {
             assert!(
                 std::env::var_os("ALICE_SDF_REQUIRE_GPU").is_none(),
                 "ALICE_SDF_REQUIRE_GPU is set but no GPU adapter was found: {e}"
             );
-            eprintln!("skipping texture shader GPU parity: {e}");
+            crate::gpu_test_marker::skipped(&format!("skipping texture shader GPU parity: {e}"));
             return;
         }
     };

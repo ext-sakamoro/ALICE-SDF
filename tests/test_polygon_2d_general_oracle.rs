@@ -18,6 +18,10 @@
 )]
 
 #[cfg(feature = "gpu")]
+#[path = "../src/gpu_test_marker.rs"]
+mod gpu_test_marker;
+
+#[cfg(feature = "gpu")]
 #[path = "common/gpu_batches.rs"]
 mod gpu_batches;
 
@@ -429,13 +433,16 @@ fn hundreds_of_large_polygons_run_on_the_gpu_and_match_the_cpu() {
     }
     let node = level.pop().unwrap();
     let gpu = match GpuEvaluator::new(&node) {
-        Ok(g) => g,
+        Ok(g) => {
+            crate::gpu_test_marker::ran();
+            g
+        }
         Err(e) => {
             assert!(
                 std::env::var_os("ALICE_SDF_REQUIRE_GPU").is_none(),
                 "ALICE_SDF_REQUIRE_GPU is set but the GPU evaluator failed: {e}"
             );
-            eprintln!("skipped ({e})");
+            crate::gpu_test_marker::skipped(&format!("skipped ({e})"));
             return;
         }
     };

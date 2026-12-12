@@ -29,6 +29,9 @@
 )]
 #![cfg(feature = "gpu")]
 
+#[path = "../src/gpu_test_marker.rs"]
+mod gpu_test_marker;
+
 use alice_sdf::compiled::GpuError;
 use alice_sdf::gpu_context::{GpuContext, Held};
 use alice_sdf::npr::compiled_color::{CompiledColorPipeline, MAX_NPR_PROGRAM_WORDS};
@@ -230,13 +233,16 @@ use common::npr_shader::{shader_source, WORKGROUP};
 
 fn gpu_or_skip() -> Option<Gpu> {
     let context = match GpuContext::request("npr bytecode parity") {
-        Ok(context) => context,
+        Ok(context) => {
+            crate::gpu_test_marker::ran();
+            context
+        }
         Err(GpuError::NoAdapter) => {
             assert!(
                 std::env::var_os("ALICE_SDF_REQUIRE_GPU").is_none(),
                 "ALICE_SDF_REQUIRE_GPU is set but no GPU adapter was found"
             );
-            eprintln!("skipping NPR bytecode GPU parity: no adapter");
+            crate::gpu_test_marker::skipped("skipping NPR bytecode GPU parity: no adapter");
             return None;
         }
         Err(e) => panic!("request device: {e}"),

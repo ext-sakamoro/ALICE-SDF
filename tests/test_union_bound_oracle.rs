@@ -14,6 +14,10 @@
 //! - the shader with bounds gives the CPU value (GPU, `ALICE_SDF_REQUIRE_GPU=1` makes a missing
 //!   adapter a failure)
 
+#[cfg(feature = "gpu")]
+#[path = "../src/gpu_test_marker.rs"]
+mod gpu_test_marker;
+
 use alice_sdf::bound::{bound, bounding_sphere, BoundTarget};
 use alice_sdf::eval::{eval, eval_union_bounded, eval_union_bounded_stats};
 use alice_sdf::prelude::*;
@@ -218,12 +222,16 @@ fn the_bounded_shader_gives_the_cpu_value() {
         }
     }
     let g = match GpuEvaluator::from_shader(&sh) {
-        Ok(g) => g,
+        Ok(g) => {
+            crate::gpu_test_marker::ran();
+            g
+        }
         Err(e) => {
             assert!(
                 std::env::var("ALICE_SDF_REQUIRE_GPU").is_err(),
                 "no GPU: {e}"
             );
+            crate::gpu_test_marker::skipped(&format!("no GPU: {e}"));
             return;
         }
     };
@@ -281,12 +289,16 @@ fn the_viewer_shader_skips_on_the_gpu_and_keeps_the_plain_bits() {
 
     let count = WgslShader::transpile_union_skip_count(&node, TranspileMode::Hardcoded);
     let gpu = |sh: &WgslShader| match GpuEvaluator::from_shader(sh) {
-        Ok(g) => Some(gpu_batches::eval_in_batches(&g, &pts).expect("gpu eval")),
+        Ok(g) => {
+            crate::gpu_test_marker::ran();
+            Some(gpu_batches::eval_in_batches(&g, &pts).expect("gpu eval"))
+        }
         Err(e) => {
             assert!(
                 std::env::var("ALICE_SDF_REQUIRE_GPU").is_err(),
                 "no GPU: {e}"
             );
+            crate::gpu_test_marker::skipped(&format!("no GPU: {e}"));
             None
         }
     };
@@ -593,12 +605,16 @@ fn a_large_twist_keeps_the_plain_bits_on_the_gpu() {
         }
         pts.extend(hit_points(&tw, c, 2048, &mut rng));
         let run = |sh: &WgslShader| match GpuEvaluator::from_shader(sh) {
-            Ok(g) => Some(gpu_batches::eval_in_batches(&g, &pts).expect("gpu eval")),
+            Ok(g) => {
+                crate::gpu_test_marker::ran();
+                Some(gpu_batches::eval_in_batches(&g, &pts).expect("gpu eval"))
+            }
             Err(e) => {
                 assert!(
                     std::env::var("ALICE_SDF_REQUIRE_GPU").is_err(),
                     "no GPU: {e}"
                 );
+                crate::gpu_test_marker::skipped(&format!("no GPU: {e}"));
                 None
             }
         };
@@ -835,12 +851,16 @@ fn deep_gpu() {
         .map(|_| Vec3::new(2.0, 0.0, 0.0) + rng.v(-0.2, 0.2))
         .collect();
     let run = |sh: &WgslShader, pts: &[Vec3]| match GpuEvaluator::from_shader(sh) {
-        Ok(g) => Some(gpu_batches::eval_in_batches(&g, pts).expect("gpu eval")),
+        Ok(g) => {
+            crate::gpu_test_marker::ran();
+            Some(gpu_batches::eval_in_batches(&g, pts).expect("gpu eval"))
+        }
         Err(e) => {
             assert!(
                 std::env::var("ALICE_SDF_REQUIRE_GPU").is_err(),
                 "no GPU: {e}"
             );
+            crate::gpu_test_marker::skipped(&format!("no GPU: {e}"));
             None
         }
     };

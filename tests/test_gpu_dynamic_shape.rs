@@ -8,6 +8,8 @@
 
 #[path = "common/gpu_batches.rs"]
 mod gpu_batches;
+#[path = "../src/gpu_test_marker.rs"]
+mod gpu_test_marker;
 
 use alice_sdf::compiled::GpuEvaluator;
 use alice_sdf::prelude::*;
@@ -95,13 +97,16 @@ fn smooth(r: f32) -> SdfNode {
 
 fn evaluator(n: &SdfNode) -> Option<GpuEvaluator> {
     match GpuEvaluator::new_dynamic(n) {
-        Ok(g) => Some(g),
+        Ok(g) => {
+            crate::gpu_test_marker::ran();
+            Some(g)
+        }
         Err(e) => {
             assert!(
                 std::env::var_os("ALICE_SDF_REQUIRE_GPU").is_none(),
                 "no GPU: {e:?}"
             );
-            eprintln!("skipping: {e:?}");
+            crate::gpu_test_marker::skipped(&format!("{e:?}"));
             None
         }
     }

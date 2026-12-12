@@ -27,6 +27,10 @@
     reason = "test code: the platform libm builds the loop vertices"
 )]
 
+#[cfg(feature = "gpu")]
+#[path = "../src/gpu_test_marker.rs"]
+mod gpu_test_marker;
+
 #[path = "common/gpu_batches.rs"]
 mod gpu_batches;
 
@@ -136,13 +140,16 @@ fn worst(node: &SdfNode, pts: &[Vec3], got: &[f32]) -> (f32, Vec3) {
 
 fn require_gpu<T, E: std::fmt::Display>(what: &str, r: Result<T, E>) -> Option<T> {
     match r {
-        Ok(v) => Some(v),
+        Ok(v) => {
+            crate::gpu_test_marker::ran();
+            Some(v)
+        }
         Err(e) => {
             assert!(
                 std::env::var_os("ALICE_SDF_REQUIRE_GPU").is_none(),
                 "{what}: ALICE_SDF_REQUIRE_GPU is set but the GPU evaluator failed: {e}"
             );
-            eprintln!("{what}: skipped ({e})");
+            crate::gpu_test_marker::skipped(&format!("{what}: skipped ({e})"));
             None
         }
     }

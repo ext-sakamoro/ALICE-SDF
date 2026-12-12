@@ -9,6 +9,10 @@
 //! Author: Moroya Sakamoto
 #![cfg(all(feature = "gpu", feature = "glsl", feature = "hlsl"))]
 
+#[cfg(feature = "gpu")]
+#[path = "../src/gpu_test_marker.rs"]
+mod gpu_test_marker;
+
 #[path = "common/gpu_batches.rs"]
 mod gpu_batches;
 
@@ -209,13 +213,16 @@ fn the_smallest_trees_evaluate_as_the_cpu_on_the_gpu() {
     for (family, size, node) in trees() {
         let at = format!("{family} {size}");
         let gpu = match GpuEvaluator::new_checked(&node) {
-            Ok(g) => g,
+            Ok(g) => {
+                crate::gpu_test_marker::ran();
+                g
+            }
             Err(e) => {
                 assert!(
                     std::env::var_os("ALICE_SDF_REQUIRE_GPU").is_none(),
                     "{at}: no GPU: {e}"
                 );
-                eprintln!("skipping: no GPU ({e})");
+                crate::gpu_test_marker::skipped(&format!("skipping: no GPU ({e})"));
                 return;
             }
         };

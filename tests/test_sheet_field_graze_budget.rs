@@ -21,6 +21,9 @@
 #![cfg(feature = "gpu")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::cast_precision_loss)]
 
+#[path = "../src/gpu_test_marker.rs"]
+mod gpu_test_marker;
+
 use alice_sdf::sheet_field::build::{level_from_fn, sheet};
 use alice_sdf::sheet_field::gpu::{
     GpuSheetField, MARCH_WORK_BUDGET, MARCH_WORK_BUDGET_CAP, MAX_MARCH_SLICES,
@@ -203,7 +206,7 @@ fn gpu(f: &SheetField) -> Option<GpuSheetField> {
                 std::env::var("ALICE_SDF_REQUIRE_GPU").is_err(),
                 "ALICE_SDF_REQUIRE_GPU set but no GPU: {e}"
             );
-            eprintln!("gpu-test: skipped (no GPU: {e})");
+            crate::gpu_test_marker::skipped(&format!("no GPU: {e}"));
             None
         }
     }
@@ -251,9 +254,10 @@ fn grazing_rays_decide_at_the_cap_with_the_recorded_work_and_the_cpu_decision() 
             std::env::var("ALICE_SDF_REQUIRE_GPU").is_err(),
             "ALICE_SDF_REQUIRE_GPU set but the device ({ns} ns per tick) cannot run even the cheapest grazing ray within 600 s"
         );
-        eprintln!("gpu-test: not run (device too slow: {ns} ns per tick)");
+        crate::gpu_test_marker::skipped(&format!("device too slow: {ns} ns per tick"));
         return;
     }
+    crate::gpu_test_marker::ran();
     g.set_dispatch_wait(Duration::from_secs_f64(wait_s));
     if let Err(e) = g.set_work_budget_up_to_cap(budget) {
         panic!(
@@ -313,6 +317,7 @@ fn grazing_rays_decide_at_the_default_budget_as_on_the_cpu() {
     // continued from its last completed step; its work summed over the slices is the one-shot work of the table
     let f = deep();
     let Some(g) = gpu(&f) else { return };
+    crate::gpu_test_marker::ran();
     let steps = decided_steps(30.0).unwrap();
     let mut compared = 0;
     for (i, (o, d)) in RAYS.iter().enumerate() {

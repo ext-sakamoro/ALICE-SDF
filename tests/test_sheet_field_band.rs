@@ -16,6 +16,10 @@
 //!   does not match, and the band kind in a coarse-version file.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::cast_precision_loss)]
 
+#[cfg(feature = "gpu")]
+#[path = "../src/gpu_test_marker.rs"]
+mod gpu_test_marker;
+
 use alice_sdf::sheet_field::build::{band, coarsen, level_from_fn, sheet};
 use alice_sdf::sheet_field::stream::{
     write_ashf, AshfIndex, ASHF_VERSION, ASHF_VERSION_BAND, ASHF_VERSION_COARSE,
@@ -135,13 +139,16 @@ fn at_every_hit_the_band_gives_the_full_fields_attributes_bit_for_bit() {
     {
         use alice_sdf::sheet_field::gpu::GpuSheetField;
         let (gf, gb) = match (GpuSheetField::new(&full), GpuSheetField::new(&b)) {
-            (Ok(a), Ok(c)) => (a, c),
+            (Ok(a), Ok(c)) => {
+                crate::gpu_test_marker::ran();
+                (a, c)
+            }
             (Err(e), _) | (_, Err(e)) => {
                 assert!(
                     std::env::var("ALICE_SDF_REQUIRE_GPU").is_err(),
                     "ALICE_SDF_REQUIRE_GPU set but no GPU: {e}"
                 );
-                eprintln!("gpu-test: skipped (no GPU: {e})");
+                crate::gpu_test_marker::skipped(&format!("no GPU: {e}"));
                 return;
             }
         };
@@ -173,13 +180,16 @@ fn an_empty_band_gives_no_uv_on_both_sides_and_is_counted_on_the_gpu() {
     {
         use alice_sdf::sheet_field::gpu::GpuSheetField;
         let g = match GpuSheetField::new(&empty) {
-            Ok(g) => g,
+            Ok(g) => {
+                crate::gpu_test_marker::ran();
+                g
+            }
             Err(e) => {
                 assert!(
                     std::env::var("ALICE_SDF_REQUIRE_GPU").is_err(),
                     "ALICE_SDF_REQUIRE_GPU set but no GPU: {e}"
                 );
-                eprintln!("gpu-test: skipped (no GPU: {e})");
+                crate::gpu_test_marker::skipped(&format!("no GPU: {e}"));
                 return;
             }
         };

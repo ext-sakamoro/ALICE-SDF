@@ -22,6 +22,9 @@
 )]
 #![cfg(feature = "gpu")]
 
+#[path = "../src/gpu_test_marker.rs"]
+mod gpu_test_marker;
+
 use alice_sdf::compiled::GpuEvaluator;
 use glam::Vec3;
 
@@ -73,7 +76,10 @@ fn gpu_evaluator_does_not_fuse_a_multiply_add() {
     for (body, want) in FORMS {
         let evaluator = match GpuEvaluator::from_wgsl(&kernel_wgsl(body)).map(|c| c.into_parts().0)
         {
-            Ok(e) => e,
+            Ok(e) => {
+                crate::gpu_test_marker::ran();
+                e
+            }
             Err(e) => {
                 for var in ["ALICE_SDF_REQUIRE_GPU", "ALICE_SDF_REQUIRE_METAL"] {
                     assert!(
@@ -81,7 +87,9 @@ fn gpu_evaluator_does_not_fuse_a_multiply_add() {
                         "{var} is set but no GPU device was found: {e}"
                     );
                 }
-                eprintln!("skipping GPU fma contraction: no GPU device ({e})");
+                crate::gpu_test_marker::skipped(&format!(
+                    "skipping GPU fma contraction: no GPU device ({e})"
+                ));
                 return;
             }
         };
