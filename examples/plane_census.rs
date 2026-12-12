@@ -252,7 +252,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     println!(
         "[plane_census] record cell h: {}",
-        cell_h.iter().map(|(b, n)| format!("{} x {n}", f64::from_bits(*b))).collect::<Vec<_>>().join(", ")
+        cell_h
+            .iter()
+            .map(|(b, n)| format!("{} x {n}", f64::from_bits(*b)))
+            .collect::<Vec<_>>()
+            .join(", ")
     );
     println!(
         "[plane_census] D_MAX {d_max}: deepest split per cell 0..{d_max}: {:?}",

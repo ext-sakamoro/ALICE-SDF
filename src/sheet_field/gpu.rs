@@ -829,9 +829,11 @@ pub struct MarchStats {
     /// Hits that needed an attribute node outside its band: that attribute is `None` in the hit (as on the CPU).
     /// A field whose kink cells carry the banded attributes ([`super::kink::KinkSheet::covers_band`]) reads 0.
     pub band_misses: u64,
-    /// Per ray, for a miss: the signed `g` of the first live sheet (by index) at the march's last sample, which is
-    /// at `tmax` for a decided miss; NaN for a hit, an undecided ray, or a last sample in no sheet's box. It is the
-    /// shader's own value at the shader's own point, the reference for a window that ends on a zero.
+    /// Diagnostics only: the window-end reference for the oracle of a window that ends exactly on a zero, meaningful
+    /// on a field with a single sheet. Per ray, for a decided miss: the signed `g` of the first live sheet (by index)
+    /// at the march's last sample, which is at `tmax`, the shader's own value at the shader's own point. NaN for a
+    /// hit, an undecided ray, or a last sample in no sheet's box; a reader that expects a value counts NaN as a
+    /// failure. Not a distance and not a decision: nothing in the march reads it.
     pub ray_end_g: Vec<f32>,
 }
 
