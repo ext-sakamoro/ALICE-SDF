@@ -1032,3 +1032,28 @@ fn flagged_cells_count_the_s_cells_and_their_references() {
         "eps 0.01 adds deviation cells: {n_loose} vs {n_s}"
     );
 }
+
+/// `accepts_within` on the strip (z = 0, face normal +z: winding a c b gives (c - a) x (b - a) along +z), at the
+/// point x = 1, y = 0 (half width 0.08 there, so the rim is 0.08 away and d_b accepts), eps = 0.01. The surface is
+/// the plane z = 0, so for q = (1, 0, z0) the zero along n = +z is at signed offset -z0 from q, and the window is
+/// [-eps, +eps] around q. Expected values from that geometry:
+/// - z0 = 0: the zero is at q -> accepted;
+/// - z0 = +0.005: the zero is 0.005 behind q (inside the window's near half) -> accepted;
+/// - z0 = -0.008: the zero is 0.008 ahead of q (inside the far half, beyond eps / 2) -> accepted;
+/// - z0 = +0.02 and -0.02: the zero is 0.02 away, outside the window -> not accepted;
+/// - eps = 0, NaN or negative, n of length 2 or NaN -> refused.
+/// Teeth: the window starting at q (not q - eps n) misses the +0.005 case; a window of length eps misses -0.008.
+#[test]
+fn accepts_within_on_the_strip() {
+    let f = field(true);
+    let n = Vec3::Z;
+    let at = |z0: f32| f.accepts_within(Vec3::new(1.0, 0.0, z0), n, 0.01).expect("decided");
+    for (z0, want) in [(0.0, true), (0.005, true), (-0.008, true), (0.02, false), (-0.02, false)] {
+        assert_eq!(at(z0), want, "q z {z0}: expected {want}");
+    }
+    assert!(f.accepts_within(Vec3::new(1.0, 0.0, 0.0), n, 0.0).is_err());
+    assert!(f.accepts_within(Vec3::new(1.0, 0.0, 0.0), n, f32::NAN).is_err());
+    assert!(f.accepts_within(Vec3::new(1.0, 0.0, 0.0), n, -0.01).is_err());
+    assert!(f.accepts_within(Vec3::new(1.0, 0.0, 0.0), n * 2.0, 0.01).is_err());
+    assert!(f.accepts_within(Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, f32::NAN), 0.01).is_err());
+}

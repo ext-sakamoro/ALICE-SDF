@@ -899,6 +899,31 @@ impl SheetField {
     ) -> Result<MarchResult, SheetFieldError> {
         Ok(self.march(origin, dir, tmax, decided_steps(tmax)?))
     }
+
+    /// Whether the field accepts a crossing within `eps` of `q` along the unit normal `n`: the march's first accepted
+    /// crossing on the segment `q - eps n .. q + eps n` (its own acceptance rule, [`Self::march_decided`]) exists.
+    ///
+    /// The truth side of G1 uses it with `q` a truth hit and `n` the truth normal there, so the distance it bounds is
+    /// the normal (point-to-plane) distance, not a distance along the camera ray. `eps` is the caller's: G1 passes
+    /// `EPS_SEAM` ([`plane_cell::EPS_SEAM`]), which holds the field's zero set to the truth on plane cells by the
+    /// grouping bound `EPS_SEAM / 4` plus the quantisation bound ([`plane_cell::position_bound`], at most
+    /// `EPS_SEAM / 4` for `h <= 1.83` mm), i.e. `EPS_SEAM / 2`, with the rest left to the march's acceptance. A second
+    /// surface within `eps` of `q` also counts (layers closer than `2 eps` are not told apart).
+    ///
+    /// # Errors
+    /// As [`Self::march_decided`]: a window no step budget decides is refused, not read as "not accepted". Also
+    /// [`SheetFieldError::Range`] for `eps` not finite or `<= 0`, and for `n` not finite or not unit length.
+    pub fn accepts_within(&self, q: Vec3, n: Vec3, eps: f32) -> Result<bool, SheetFieldError> {
+        if !eps.is_finite() || eps <= 0.0 {
+            return Err(SheetFieldError::Range(format!("accepts_within: eps {eps}")));
+        }
+        // n must be unit length: the window is measured along it (|n| = 1 within 1e-4, a few f32 ulps of a normalised vector)
+        if !n.is_finite() || (n.length() - 1.0).abs() > 1e-4 {
+            return Err(SheetFieldError::Range(format!("accepts_within: |n| {}", n.length())));
+        }
+        let hit = self.march_decided(q - n * eps, n, 2.0 * eps)?;
+        Ok(matches!(hit, MarchResult::Hit(h) if h.t <= 2.0 * eps))
+    }
 }
 
 impl SheetField {
