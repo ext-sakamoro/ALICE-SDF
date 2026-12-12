@@ -3937,6 +3937,52 @@ mod tests {
                 eprintln!("STEP stub {name}: {} chars removed", close - open);
                 out = format!("{}{{ {body} }}{}", &out[..open], &out[close + 1..]);
             }
+            // run 11 (x): ALICE_SDF_DIAG_PAD=<n> puts n dependent fma statements into the kink_exact stub; they run
+            // on every call, and their value is selected only when pw.x > 3e38 (never for a finite point), so the
+            // output is the stub's. Only the program's size changes (kink_exact is inlined about 30 times)
+            if let Some(n) = std::env::var("ALICE_SDF_DIAG_PAD")
+                .ok()
+                .and_then(|v| v.parse::<usize>().ok())
+            {
+                let stub = "fn kink_exact(hdr: u32, rc: vec4<u32>, pw: vec3<f32>) -> vec4<f32> { return vec4<f32>(0.0); }";
+                assert_eq!(out.matches(stub).count(), 1, "pad: the kink_exact stub not once");
+                let mut body = String::from("fn kink_exact(hdr: u32, rc: vec4<u32>, pw: vec3<f32>) -> vec4<f32> {\n    var pad_acc = pw.x;\n");
+                for j in 0..n {
+                    let c = if j % 2 == 0 { "pw.y" } else { "pw.z" };
+                    body.push_str(&format!("    pad_acc = fma(pad_acc, 1.0001, {c});\n"));
+                }
+                body.push_str("    return vec4<f32>(select(0.0, pad_acc, pw.x > 3.0e38));\n}");
+                out = out.replace(stub, &body);
+                eprintln!("STEP pad {n} statements in the kink_exact stub");
+            }
+            // run 11 (y): ALICE_SDF_DIAG_NRM_LOOP=1 takes march_main's six normal samples through one sample_sheet
+            // call in a loop of six (the same points, the same subtraction order), so FXC inlines sample_sheet (and
+            // the kink_exact inside it) five times fewer; kink_exact itself is untouched
+            if std::env::var_os("ALICE_SDF_DIAG_NRM_LOOP").is_some() {
+                let from = concat!(
+                    "        let n = vec3<f32>(\n",
+                    "            sample_sheet(own, p + vec3<f32>(e, 0.0, 0.0), 2u).s - sample_sheet(own, p - vec3<f32>(e, 0.0, 0.0), 2u).s,\n",
+                    "            sample_sheet(own, p + vec3<f32>(0.0, e, 0.0), 2u).s - sample_sheet(own, p - vec3<f32>(0.0, e, 0.0), 2u).s,\n",
+                    "            sample_sheet(own, p + vec3<f32>(0.0, 0.0, e), 2u).s - sample_sheet(own, p - vec3<f32>(0.0, 0.0, e), 2u).s);\n",
+                );
+                let to = concat!(
+                    "        var nrm_sp: array<f32, 6>;\n",
+                    "        for (var nq = 0u; nq < 6u; nq = nq + 1u) {\n",
+                    "            var noff = vec3<f32>(0.0);\n",
+                    "            noff[nq / 2u] = e;\n",
+                    "            let np = select(p - noff, p + noff, (nq & 1u) == 0u);\n",
+                    "            nrm_sp[nq] = sample_sheet(own, np, 2u).s;\n",
+                    "        }\n",
+                    "        let n = vec3<f32>(nrm_sp[0] - nrm_sp[1], nrm_sp[2] - nrm_sp[3], nrm_sp[4] - nrm_sp[5]);\n",
+                );
+                assert_eq!(out.matches(from).count(), 1, "nrm_loop: the normal block not once");
+                let before = out.matches("sample_sheet(").count();
+                out = out.replace(from, to);
+                eprintln!(
+                    "STEP nrm_loop sample_sheet calls {before} -> {}",
+                    out.matches("sample_sheet(").count()
+                );
+            }
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
             out.hash(&mut h);
@@ -3963,6 +4009,12 @@ mod tests {
                         .expect("dump: hlsl");
                     std::fs::write(format!("{dir}/march.hlsl"), &hlsl).expect("dump hlsl");
                     eprintln!("STEP dump hlsl {} chars", hlsl.len());
+                }
+                // run 11: ALICE_SDF_DIAG_DUMP_ONLY=1 stops after the dump, before any shader reaches the device, so
+                // FXC's slot count can be printed before the case runs
+                if std::env::var_os("ALICE_SDF_DIAG_DUMP_ONLY").is_some() {
+                    eprintln!("STEP dump only, exit before the device");
+                    std::process::exit(0);
                 }
             }
             eprintln!(
@@ -4002,6 +4054,8 @@ mod tests {
                 g.context().adapter_info().name,
             ));
         }
+        // run 11: ALICE_SDF_DIAG_RESULT_FILE gets one line when the case reached its result; a crash leaves no file
+        let mut result = String::new();
         match case.as_str() {
             "eval" => {
                 let pts: Vec<Vec3> = os.iter().take(64).map(|o| *o - Vec3::Z).collect();
@@ -4072,7 +4126,55 @@ mod tests {
                             }
                         }
                         step(&format!("CPU_CMP compared={compared} hits={hits} mismatched={bad}"));
+                        result = format!("ran CPU_CMP compared={compared} hits={hits} mismatched={bad}");
                     }
+                }
+            }
+            "bytes" => {
+                // run 11: the first ALICE_SDF_DIAG_CPU_RAYS rays (default 64) through one march dispatch, every output
+                // word written to ALICE_SDF_DIAG_OUT_FILE, so two programs' outputs can be compared byte for byte
+                let k = std::env::var("ALICE_SDF_DIAG_CPU_RAYS")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(64usize)
+                    .min(os.len());
+                if let Some(ms) = std::env::var("ALICE_SDF_DIAG_WAIT_MS")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                {
+                    g.set_dispatch_wait(std::time::Duration::from_millis(ms));
+                    step(&format!("wait set {ms} ms"));
+                }
+                let mut input = Vec::with_capacity(2 * k);
+                for o in &os[..k] {
+                    input.push([o.x, o.y, o.z, 0.0]);
+                    input.push([0.0f32; 4]);
+                }
+                step(&format!("bytes march {k} rays"));
+                let u = g.uniforms(k as u32, 4096, -Vec3::Z, 10.0);
+                match g.run(&g.march_pipeline, &input, 4, u) {
+                    Ok(v) => {
+                        let bytes: Vec<u8> = v
+                            .iter()
+                            .flatten()
+                            .flat_map(|x| x.to_bits().to_le_bytes())
+                            .collect();
+                        let mut kinds = std::collections::BTreeMap::new();
+                        for r in 0..k {
+                            *kinds.entry(v[4 * r][1].to_bits()).or_insert(0usize) += 1;
+                        }
+                        let kinds: Vec<String> = kinds
+                            .iter()
+                            .map(|(b, c)| format!("{}:{c}", f32::from_bits(*b)))
+                            .collect();
+                        if let Ok(p) = std::env::var("ALICE_SDF_DIAG_OUT_FILE") {
+                            std::fs::write(&p, &bytes).expect("out file");
+                        }
+                        let line = format!("BYTES_OUT rays={k} bytes={} kinds={}", bytes.len(), kinds.join(","));
+                        step(&line);
+                        result = format!("ran {line}");
+                    }
+                    Err(e) => step(&format!("bytes error {e}")),
                 }
             }
             "one_ray" => {
@@ -4092,6 +4194,11 @@ mod tests {
             }
         }
         step("end");
+        if let Ok(p) = std::env::var("ALICE_SDF_DIAG_RESULT_FILE") {
+            if !result.is_empty() {
+                std::fs::write(&p, format!("{result}\n")).expect("result file");
+            }
+        }
     }
 
     /// wip branch only, run 10 (a): a minimal shader with the march's pattern and nothing else. A storage array of
