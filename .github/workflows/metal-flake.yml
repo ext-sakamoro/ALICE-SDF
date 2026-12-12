@@ -1,0 +1,73 @@
+# Evidence (not for main): how often the march program fails to compile on the hosted macOS runner, as the lib
+# tests of CI run it, with the march as it is (control) and with kink_exact's body stubbed (shrink). 60 runs per arm.
+# Only "Compilation failed" lines are counted: the shrink arm's wrong values fail tests, which is expected here.
+# The shrink is a wip-only switch (ALICE_SDF_DIAG_SHRINK) and does not land.
+name: Metal compile flake count
+on:
+  push:
+    branches: [wip/20261212-metal-flake-n60]
+jobs:
+  count:
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [control, shrink]
+    runs-on: macos-latest
+    timeout-minutes: 170
+    env:
+      ALICE_GPU_SLOT: ci-hosted
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal --no-self-update && rustup default stable
+      - name: Build the lib tests (as CI)
+        run: cargo test --lib --features "glsl,hlsl,gpu,texture-fit" --no-run
+      - name: Run the lib tests 60 times, count compile failures
+        env:
+          ARM: ${{ matrix.arm }}
+        run: |
+          set +e
+          mkdir -p logs
+          if [ "$ARM" = shrink ]; then export ALICE_SDF_DIAG_SHRINK=kink_stub; fi
+          export ALICE_SDF_DIAG_SHRINK_MARK="$PWD/shrink-mark.txt"
+          hits=0; ran=0
+          for i in $(seq 1 60); do
+            start=$(date +%s)
+            timeout 600 cargo test --lib --features "glsl,hlsl,gpu,texture-fit" > "logs/run_$i.log" 2>&1; rc=$?
+            n=$(grep -ac 'Compilation failed' "logs/run_$i.log")
+            res=$(grep -aoE 'test result: [a-zA-Z]+\. [0-9]+ passed; [0-9]+ failed' "logs/run_$i.log" | tail -1)
+            [ -n "$res" ] && ran=$((ran+1))
+            [ "$n" -gt 0 ] && hits=$((hits+1))
+            echo "run $i rc=$rc $(( $(date +%s) - start )) s compile_failed=$n $res"
+            [ "$n" -gt 0 ] || rm -f "logs/run_$i.log"
+          done
+          echo "ARM $ARM hits=$hits ran=$ran of 60"
+          printf '%s %s %s\n' "$ARM" "$hits" "$ran" > result.txt
+      - name: Gate (every run ran; the shrink was in force only in the shrink arm)
+        env:
+          ARM: ${{ matrix.arm }}
+        run: |
+          read -r arm hits ran < result.txt
+          echo "arm=$arm hits=$hits ran=$ran"
+          bad=0
+          [ "$ran" -eq 60 ] || { echo "only $ran of 60 runs reached a test result"; bad=1; }
+          if [ "$ARM" = shrink ]; then
+            if [ -s shrink-mark.txt ]; then cat shrink-mark.txt; else echo "shrink arm: stub never applied"; bad=1; fi
+          else
+            [ ! -e shrink-mark.txt ] || { echo "control arm: stub applied"; bad=1; }
+          fi
+          exit $bad
+      - name: Logs
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: metal-flake-${{ matrix.arm }}
+          path: |
+            result.txt
+            shrink-mark.txt
+            logs/
+          if-no-files-found: ignore
+          retention-days: 30

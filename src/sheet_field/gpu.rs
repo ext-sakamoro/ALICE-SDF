@@ -125,13 +125,50 @@ pub fn max_live_for(bound: u32) -> Result<u32, GpuError> {
     Ok(bound.max(MAX_LIVE_SHEETS).next_power_of_two())
 }
 
+/// Diagnostics only, never for main: ALICE_SDF_DIAG_SHRINK=kink_stub replaces kink_exact's body with a stub (its
+/// code leaves the compiled program; results that use it are wrong), and ALICE_SDF_DIAG_SHRINK_MARK names a file
+/// written once the stub is applied, so a run can show the shrink was in force.
+fn diag_shrink(src: &str) -> String {
+    if std::env::var("ALICE_SDF_DIAG_SHRINK").as_deref() != Ok("kink_stub") {
+        return src.to_string();
+    }
+    let sig = "\nfn kink_exact(";
+    assert_eq!(src.matches(sig).count(), 1, "fn kink_exact not once");
+    let at = src.find(sig).expect("kink_exact");
+    let open = at + src[at..].find('{').expect("kink_exact body");
+    let mut depth = 0usize;
+    let mut close = open;
+    for (i, ch) in src[open..].char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    close = open + i;
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    assert!(close > open, "kink_exact body end not found");
+    if let Ok(mark) = std::env::var("ALICE_SDF_DIAG_SHRINK_MARK") {
+        let _ = std::fs::write(mark, format!("kink_stub {} chars\n", close - open));
+    }
+    format!(
+        "{}{{ return vec4<f32>(0.0); }}{}",
+        &src[..open],
+        &src[close + 1..]
+    )
+}
+
 /// The march program's text for a list of `max_live` live sheets, with a step margin.
 ///
 /// Every step is taken from the union value less `margin` ([`super::kink::KINK_STEP_MARGIN`] for a field with kink
 /// cells, 0 otherwise; the CPU `SheetField::step_margin`).
 #[must_use]
 pub(crate) fn march_shader_margin(max_live: u32, margin: f32) -> String {
-    SHADER
+    diag_shrink(SHADER)
         .replace("__STEP_MARGIN__", &format!("{margin:?}"))
         .replace("__MAX_LIVE__", &max_live.to_string())
         .replace("__MIN_STEP__", &format!("{:?}", super::MIN_STEP))
