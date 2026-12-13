@@ -4489,6 +4489,175 @@ mod tests {
         step(&format!("MIN_CMP n={n} compared={} mismatched={bad} out0={:08x} cpu0={:08x}", got.len(), got[0], cpu[0]));
     }
 
+    /// wip branch only, run 13: how many separately indexed local arrays WARP's shader JIT translates correctly.
+    /// ALICE_SDF_DIAG_IX_N function-local array<u32, 2>, each written and read at a dynamic index in one dependent
+    /// chain, so a /Od FXC build declares one indexable temp per array. 64 threads; every output is compared with the
+    /// same chain on the CPU (the outcome is the comparison, not whether the dispatch returned).
+    /// ALICE_SDF_DIAG_IX_MUT=1 adds 1 to every output (the comparison must then count 64 mismatches). Not for main.
+    #[test]
+    #[allow(clippy::disallowed_methods, reason = "wip diagnostic: a module outside the sheet field's checks")]
+    fn diag_warp_indexable_sweep() {
+        let Some(n) = std::env::var("ALICE_SDF_DIAG_IX_N")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+        else {
+            return;
+        };
+        use wgpu::util::DeviceExt as _;
+        let mutant = std::env::var_os("ALICE_SDF_DIAG_IX_MUT").is_some();
+        let step = |s: &str| {
+            use std::io::Write;
+            eprintln!("STEP {s}");
+            let _ = std::io::stderr().flush();
+        };
+        step(&format!("ix start n={n} mutant={mutant}"));
+        let cpu: Vec<u32> = (0..64u32)
+            .map(|x| {
+                let mut acc = x;
+                for i in 0..n {
+                    let mut a = [0u32; 2];
+                    a[(acc & 1) as usize] = acc.wrapping_add(i);
+                    acc = acc.wrapping_mul(3).wrapping_add(a[((acc >> 1) & 1) as usize]);
+                }
+                acc
+            })
+            .collect();
+        let mut src = String::from(
+            "@group(0) @binding(0) var<storage, read_write> OUT: array<u32>;\n\
+             @compute @workgroup_size(64)\n\
+             fn main(@builtin(global_invocation_id) gid: vec3<u32>) {\n\
+             \x20   var acc = gid.x;\n",
+        );
+        for i in 0..n {
+            src.push_str(&format!(
+                "    var a{i} = array<u32, 2>(0u, 0u);\n    a{i}[acc & 1u] = acc + {i}u;\n    acc = acc * 3u + a{i}[(acc >> 1u) & 1u];\n"
+            ));
+        }
+        src.push_str(if mutant { "    OUT[gid.x] = acc + 1u;\n}\n" } else { "    OUT[gid.x] = acc;\n}\n" });
+        struct ErrLog;
+        impl log::Log for ErrLog {
+            fn enabled(&self, m: &log::Metadata) -> bool {
+                m.level() <= log::Level::Info
+                    || (m.level() <= log::Level::Debug && m.target().starts_with("wgpu_hal::dx12"))
+            }
+            fn log(&self, r: &log::Record) {
+                if self.enabled(r.metadata()) {
+                    eprintln!("LOG {} {}: {}", r.level(), r.target(), r.args());
+                }
+            }
+            fn flush(&self) {}
+        }
+        static LOGGER: ErrLog = ErrLog;
+        if log::set_logger(&LOGGER).is_ok() {
+            log::set_max_level(log::LevelFilter::Debug);
+        }
+        if let Ok(dir) = std::env::var("ALICE_SDF_DIAG_DUMP_DIR") {
+            std::fs::create_dir_all(&dir).expect("dump dir");
+            std::fs::write(format!("{dir}/ix_{n}.wgsl"), &src).expect("dump wgsl");
+            #[cfg(windows)]
+            {
+                use wgpu::naga;
+                let module = naga::front::wgsl::parse_str(&src).expect("dump: parse");
+                let info = naga::valid::Validator::new(
+                    naga::valid::ValidationFlags::all(),
+                    naga::valid::Capabilities::all(),
+                )
+                .validate(&module)
+                .expect("dump: validate");
+                let opts = naga::back::hlsl::Options {
+                    shader_model: naga::back::hlsl::ShaderModel::V5_1,
+                    ..Default::default()
+                };
+                let mut hlsl = String::new();
+                naga::back::hlsl::Writer::new(&mut hlsl, &opts)
+                    .write(&module, &info, None)
+                    .expect("dump: hlsl");
+                std::fs::write(format!("{dir}/ix_{n}.hlsl"), &hlsl).expect("dump hlsl");
+                eprintln!("STEP dump hlsl {} chars", hlsl.len());
+            }
+            if std::env::var_os("ALICE_SDF_DIAG_DUMP_ONLY").is_some() {
+                step("dump only: no device");
+                return;
+            }
+        }
+        let ctx = match crate::gpu_context::GpuContext::request("diag indexable sweep") {
+            Ok(c) => c,
+            Err(e) => {
+                step(&format!("ix no device {e}"));
+                return;
+            }
+        };
+        eprintln!("gpu-test: ran diag_warp_indexable_sweep");
+        let device = ctx.device();
+        let queue = ctx.queue();
+        step(&format!("ix adapter {:?} src {} chars", ctx.adapter_info().name, src.len()));
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("diag ix"),
+            source: wgpu::ShaderSource::Wgsl(src.into()),
+        });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("diag ix"),
+            layout: None,
+            module: &module,
+            entry_point: Some("main"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        step("ix pipeline");
+        // filled with a value no chain returns for every thread, so an unwritten output counts as a mismatch
+        let b_out = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("diag ix out"),
+            contents: bytemuck::cast_slice(&[0xdead_beef_u32; 64]),
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        });
+        let staging = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("diag ix staging"),
+            size: 256,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("diag ix"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: b_out.as_entire_binding() }],
+        });
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("diag ix") });
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("diag ix"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &bg, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        enc.copy_buffer_to_buffer(&b_out, 0, &staging, 0, 256);
+        ctx.before_host_read(&mut enc);
+        queue.submit(std::iter::once(enc.finish()));
+        step("ix submitted");
+        let slice = staging.slice(..);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = sender.send(r);
+        });
+        if let Err(e) = ctx.wait_for_mapping_within(&receiver, std::time::Duration::from_secs(300)) {
+            step(&format!("ix wait error {e}"));
+            return;
+        }
+        let got: Vec<u32> = bytemuck::cast_slice(&slice.get_mapped_range()).to_vec();
+        let bad = got.iter().zip(&cpu).filter(|(a, b)| a != b).count();
+        let distinct = got.iter().collect::<std::collections::BTreeSet<_>>().len();
+        step(&format!(
+            "IX_CMP n={n} compared={} mismatched={bad} distinct={distinct} out0={:08x} cpu0={:08x}",
+            got.len(),
+            got[0],
+            cpu[0]
+        ));
+        if let Ok(path) = std::env::var("ALICE_SDF_DIAG_RESULT_FILE") {
+            let _ = std::fs::write(path, format!("IX_CMP n={n} compared={} mismatched={bad}", got.len()));
+        }
+    }
+
     #[test]
     fn a_different_program_text_gets_its_own_program() {
         let (f, os) = stack_and_rays(2_000);

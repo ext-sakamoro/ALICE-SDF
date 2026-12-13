@@ -30,16 +30,22 @@
 # Run 12c: the control (the kink_exact stub, unpadded) four times in one job, each output kept, with the runner image,
 # the OS build and the WARP module version printed: run 11 returned kinds 0:64 for it and run 12 7:64 on the same
 # shader hash, image and rays.
+# Run 13: the faulting frame is WARP's shader JIT parsing declarations (run 12b), and its outputs for one shader vary
+# run to run (12c). (sweep) a minimal shader with N separately indexed local arrays, N = 200 / 255 / 256 / 257 / 320,
+# each listed by FXC /Od for its indexable-temp count, then run three times on WARP and judged by every output word
+# against the same chain on the CPU; N = 200 is the control that must be right 3/3, and a mutant must miss 64/64.
+# (control) the unpadded stub three times with the uniform words printed.
 # A dump-only case exits before any shader reaches the device.
 name: Shared device mutants
 on:
   push:
     branches: [wip/20261212-warp-step-loop-bisect]
 jobs:
-  control:
+  sweep:
     runs-on: windows-latest
-    # build 4 min; a control case took 211 s in run 12; four capped at 15 min each = 60, plus 10
-    timeout-minutes: 75
+    # build 4 min; per N a dump + FXC listing (~1 min) and three WARP cases (~1 min each); the stub control took
+    # 211-382 s per case in run 12/12c, three capped at 15 min; total capped 10 + 5 x 8 + 45 = 95
+    timeout-minutes: 110
     env:
       ALICE_GPU_SLOT: ci-hosted
       CARGO_TERM_COLOR: never
@@ -52,42 +58,78 @@ jobs:
         run: |
           echo "image: ${ImageOS:-?} ${ImageVersion:-?}"
           cmd //c ver
-          for m in d3d10warp.dll d3d12.dll d3d12core.dll dxgi.dll D3D12SDKLayers.dll; do
+          for m in d3d10warp.dll d3d12.dll d3d12core.dll dxgi.dll D3D12SDKLayers.dll d3dcompiler_47.dll; do
             powershell -NoProfile -Command "\$f='C:\\Windows\\System32\\$m'; if (Test-Path \$f) { 'VERSION $m ' + (Get-Item \$f).VersionInfo.FileVersion } else { 'VERSION $m absent' }"
           done
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Rust toolchain (rust-toolchain.toml)
+        run: |
+          ch=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml 2>/dev/null)
+          [ -n "$ch" ] || { echo "rust-toolchain.toml has no channel" >&2; exit 1; }
+          rustup toolchain install "$ch" --profile minimal --no-self-update
+          rustup default "$ch"
       - uses: Swatinem/rust-cache@v2
       - name: Build the lib tests
         run: cargo test --lib --features "glsl,hlsl,gpu,texture-fit" --no-run
-      - name: The control four times, each output kept
+      - name: Each N listed by FXC /Od, then three WARP cases judged against the CPU
+        run: |
+          set +e
+          F="glsl,hlsl,gpu,texture-fit"; t=sheet_field::gpu::tests::diag_warp_indexable_sweep
+          FXC=$(printf '%s\n' "/c/Program Files (x86)/Windows Kits/10/bin/"10.*/x64/fxc.exe | sort -V | tail -1)
+          echo "fxc: $FXC"
+          for n in 200 255 256 257 320; do
+            env ALICE_SDF_DIAG_IX_N=$n ALICE_SDF_DIAG_DUMP_ONLY=1 ALICE_SDF_DIAG_DUMP_DIR="$PWD/dump" timeout 300 cargo test --lib --features "$F" "$t" -- --exact --nocapture > "dump_$n.log" 2>&1
+            [ -s "dump/ix_$n.hlsl" ] && timeout 600 "$FXC" -nologo -T cs_5_1 -E main -Zi -Od -Ges -Fc "dump/ix_${n}_od.asm" "dump/ix_$n.hlsl" > "dump/ix_${n}_fxc.txt" 2>&1
+            x=$(grep -ac 'dcl_indexableTemp' "dump/ix_${n}_od.asm" 2>/dev/null || true)
+            echo "${x:-0}" > "idx_$n"
+            echo "LISTED n=$n indexable_temps=${x:-none} $(grep -aoE 'Approximately [0-9]+ instruction slots used' "dump/ix_${n}_od.asm" 2>/dev/null || echo 'no listing')"
+            for r in 1 2 3; do
+              c="n${n}_$r"; rm -f "res_$c.txt"
+              env ALICE_SDF_DIAG_IX_N=$n ALICE_SDF_DIAG_RESULT_FILE="$PWD/res_$c.txt" timeout 600 cargo test --lib --features "$F" "$t" -- --exact --nocapture > "d_$c.log" 2>&1
+              rc=$?
+              echo "SWEEP $c exit=$rc $(grep -aoE 'IX_CMP [^\r]*' "d_$c.log" | head -1 || true) $(grep -aoE 'STATUS_[A-Z_]+' "d_$c.log" | head -1 || true)"
+            done
+          done
+          rm -f res_mut.txt
+          env ALICE_SDF_DIAG_IX_N=200 ALICE_SDF_DIAG_IX_MUT=1 ALICE_SDF_DIAG_RESULT_FILE="$PWD/res_mut.txt" timeout 600 cargo test --lib --features "$F" "$t" -- --exact --nocapture > d_mut.log 2>&1
+          echo "SWEEP mut exit=$? $(grep -aoE 'IX_CMP [^\r]*' d_mut.log | head -1 || true)"
+      - name: The stub control three times with the uniform words
         run: |
           set +e
           F="glsl,hlsl,gpu,texture-fit"; t=sheet_field::gpu::tests::diag_warp_first_march
-          for i in 1 2 3 4; do
-            c="p0_$i"; rm -f "res_$c.txt" "out_$c.bin"; s0=$(date +%s)
+          for i in 1 2 3; do
+            c="p0_$i"; rm -f "res_$c.txt" "out_$c.bin"
             env ALICE_SDF_DIAG_CASE=bytes ALICE_SDF_DIAG_STUB=kink_exact ALICE_SDF_DIAG_WAIT_MS=120000 ALICE_SDF_DIAG_RESULT_FILE="$PWD/res_$c.txt" ALICE_SDF_DIAG_OUT_FILE="$PWD/out_$c.bin" timeout 900 cargo test --lib --features "$F" "$t" -- --exact --nocapture > "d_$c.log" 2>&1
             rc=$?
-            h=$(sha256sum "out_$c.bin" 2>/dev/null | cut -c1-16 || true)
-            echo "CONTROL $c exit=$rc secs=$(( $(date +%s) - s0 )) hash=$(grep -aoE 'shader hash [0-9a-f]+' "d_$c.log" | head -1 || true) out_sha=${h:-none} result=$(cat "res_$c.txt" 2>/dev/null || echo none)"
+            echo "CONTROL $c exit=$rc $(grep -aoE 'bytes uniform [^\r]*' "d_$c.log" | head -1 || echo 'no uniform line') result=$(cat "res_$c.txt" 2>/dev/null || echo none)"
           done
-      - name: Gate (every repeat ran the recorded shader and returned the recorded kinds 0:64)
+      - name: Gate (every N listed and run 3 times, the control N right 3/3, the mutant wrong 64/64, uniforms printed)
         run: |
-          bad=0; n=0
-          for i in 1 2 3 4; do
-            c="p0_$i"; n=$((n + 1))
-            grep -aq "shader hash c1aa1955a4c9684b" "d_$c.log" || { echo "$c: not the recorded shader (c1aa1955a4c9684b)"; bad=1; }
-            grep -aq "kinds=0:64" "res_$c.txt" 2>/dev/null || { echo "$c: kinds differ from the recorded 0:64: $(cat "res_$c.txt" 2>/dev/null || echo 'no result')"; bad=1; }
+          bad=0; runs=0
+          for n in 200 255 256 257 320; do
+            x=$(cat "idx_$n" 2>/dev/null || echo 0); [ "$x" -gt 0 ] || { echo "n=$n: no indexable-temp count from FXC"; bad=1; }
+            for r in 1 2 3; do
+              runs=$((runs + 1))
+              grep -aq "gpu-test: ran diag_warp_indexable_sweep" "d_n${n}_$r.log" || { echo "n${n}_$r: not run on the device"; bad=1; }
+            done
           done
-          echo "repeats compared: $n"; [ "$n" -eq 4 ] || bad=1
-          echo "distinct outputs: $(sha256sum out_p0_*.bin 2>/dev/null | cut -d' ' -f1 | sort -u | wc -l)"
+          for r in 1 2 3; do
+            grep -aq "IX_CMP n=200 compared=64 mismatched=0" "res_n200_$r.txt" 2>/dev/null || { echo "control n=200 run $r not right: $(cat "res_n200_$r.txt" 2>/dev/null || echo 'no result')"; bad=1; }
+          done
+          grep -aq "compared=64 mismatched=64" res_mut.txt 2>/dev/null || { echo "mutant not caught: $(cat res_mut.txt 2>/dev/null || echo 'no result')"; bad=1; }
+          u=$(grep -alE 'bytes uniform [0-9]+ bytes' d_p0_*.log 2>/dev/null | wc -l)
+          echo "sweep runs: $runs, control logs with uniform words: $u"
+          [ "$runs" -eq 15 ] || bad=1
+          [ "$u" -eq 3 ] || { echo "uniform words missing from a control log"; bad=1; }
           exit $bad
       - name: Logs
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: control-logs
+          name: sweep-logs
           path: |
-            d_p0_*.log
+            dump_*.log
+            d_*.log
+            res_*.txt
             out_p0_*.bin
-            res_p0_*.txt
+            dump/
           retention-days: 30
