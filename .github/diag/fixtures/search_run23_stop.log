@@ -1,0 +1,22 @@
+DXC dir C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64
+DXC_VERSION dxcompiler.dll: 1.9(5184-21d28f72)(1.9.2602.17) - 1.9.2602.17 (21d28f727)
+DUMP control_mutant sha=f2ce7d67f49a7e31 dxc_validate_rc=1 naga=False valid=False resource_lines=0 allocas=0 shapes=[] 
+RUN control_mutant 1 outcome=zero-compared phase=module_start out_sha=none s=8 result=[ran CTRL_CMP compared=0 mismatched=0 reason=check-not-reached prev=[]]
+CASE control_mutant sha=f2ce7d67f49a7e31 outcome=zero-compared
+DUMP control sha=f64ecbb587021381 dxc_validate_rc=0 naga=True valid=True resource_lines=12 allocas=163 shapes=[2x[128xfloat],5x[128xi32],3x[3xfloat],1x[4xfloat],27x[8xfloat],125x[8xi32]] STEP loop check ok worst=18446744073709551615
+RUN control 1 outcome=crash fault=d3d10warp+0x22e9f6 code=c0000005 top=[d3d10warp!IsSubroutineCall+0x6|d3d10warp!ShaderJIT::ParseDclsDXIL+0x1119|d3d10warp!ShaderJIT::TranslateShader+0x25a|d3d10warp!ComputePipelineShaderJIT::TranslateComputePipelineShader+0x61|d3d10warp!JITRenderContext::CompileShaderInternal+0x40d] phase=submit_d=0_start out_sha=none s=94 result=[]
+RUN control 2 outcome=crash fault=d3d10warp+0x22e9f6 code=c0000005 top=[d3d10warp!IsSubroutineCall+0x6|d3d10warp!ShaderJIT::ParseDclsDXIL+0x1119|d3d10warp!ShaderJIT::TranslateShader+0x25a|d3d10warp!ComputePipelineShaderJIT::TranslateComputePipelineShader+0x61|d3d10warp!JITRenderContext::CompileShaderInternal+0x40d] phase=submit_d=0_start out_sha=none s=86 result=[]
+RUN control 3 outcome=crash fault=d3d10warp+0x22e9f6 code=c0000005 top=[d3d10warp!IsSubroutineCall+0x6|d3d10warp!ShaderJIT::ParseDclsDXIL+0x1119|d3d10warp!ShaderJIT::TranslateShader+0x25a|d3d10warp!ComputePipelineShaderJIT::TranslateComputePipelineShader+0x61|d3d10warp!JITRenderContext::CompileShaderInternal+0x40d] phase=submit_d=0_start out_sha=none s=83 result=[]
+CASE control sha=f64ecbb587021381 outcome=crash fault=d3d10warp+0x22e9f6
+CODES control=[c0000005]
+BASE signature=[crash fault=d3d10warp+0x22e9f6]
+DUMP control_layer sha=f64ecbb587021381 dxc_validate_rc=0 naga=True valid=True resource_lines=12 allocas=163 shapes=[2x[128xfloat],5x[128xi32],3x[3xfloat],1x[4xfloat],27x[8xfloat],125x[8xi32]] STEP loop check ok worst=18446744073709551615
+RUN control_layer 1 outcome=inconclusive s=300
+CASE control_layer sha=f64ecbb587021381 outcome=inconclusive
+LAYER sdklayers_loaded=True errors=0 corruption=0 gbv=1 warnings=1
+DUMP ctl-list+lv_exact+lv_sample+lv_scell+arr_vals+arr_cc sha=13c8d65840b03e64 dxc_validate_rc=0 naga=True valid=True resource_lines=13 allocas=5 shapes=[3x[3xfloat],1x[4xfloat],1x[8xfloat]] STEP loop check ok worst=18446744073709551615
+RUN ctl-list+lv_exact+lv_sample+lv_scell+arr_vals+arr_cc 1 outcome=crash fault=d3d10warp+0x22e9f6 code=c0000005 top=[d3d10warp!IsSubroutineCall+0x6|d3d10warp!ShaderJIT::ParseDclsDXIL+0x1119|d3d10warp!ShaderJIT::TranslateShader+0x25a|d3d10warp!ComputePipelineShaderJIT::TranslateComputePipelineShader+0x61|d3d10warp!JITRenderContext::CompileShaderInternal+0x40d] phase=submit_d=0_start out_sha=none s=78 result=[]
+RUN ctl-list+lv_exact+lv_sample+lv_scell+arr_vals+arr_cc 2 outcome=crash fault=d3d10warp+0x22e9f6 code=c0000005 top=[d3d10warp!IsSubroutineCall+0x6|d3d10warp!ShaderJIT::ParseDclsDXIL+0x1119|d3d10warp!ShaderJIT::TranslateShader+0x25a|d3d10warp!ComputePipelineShaderJIT::TranslateComputePipelineShader+0x61|d3d10warp!JITRenderContext::CompileShaderInternal+0x40d] phase=submit_d=0_start out_sha=none s=84 result=[]
+RUN ctl-list+lv_exact+lv_sample+lv_scell+arr_vals+arr_cc 3 outcome=crash fault=ntdll+0x34648 code=80000003 top=[ntdll!RtlReportCriticalFailure+0x68|ntdll!RtlpHeapHandleError+0x12|ntdll!RtlpHpHeapHandleError+0x7a|ntdll!RtlpLogHeapFailure+0x4b|ntdll!RtlpAllocateHeap+0xc7c] phase=submit_d=0_start out_sha=none s=76 result=[]
+CASE ctl-list+lv_exact+lv_sample+lv_scell+arr_vals+arr_cc sha=13c8d65840b03e64 outcome=flaky
+STOP flaky at ctl-list+lv_exact+lv_sample+lv_scell+arr_vals+arr_cc

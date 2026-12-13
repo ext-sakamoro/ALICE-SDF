@@ -149,32 +149,12 @@ jobs:
         run: |
           & ./.github/diag/warp_search.ps1 -Exe $env:TEST_EXE -Cap 300 *>&1 | Tee-Object -FilePath search.log
           exit $LASTEXITCODE
-      - name: Judge (the search ran on valid variants, compared signatures and said where it ended)
+      - name: Search judge against recorded logs and a mutant that accepts STOP
         if: always()
-        run: |
-          set -u
-          bad=0
-          need() { c=$(grep -cE "$1" "${3:-search.log}" || true); echo "CHECK $c x $1"; [ "$c" -ge "$2" ] || bad=1; }
-          none() { c=$(grep -cE "$1" search.log || true); echo "CHECK $c (want 0) x $1"; [ "$c" = 0 ] || bad=1; }
-          need '^FAULTCHECK compared=7 bad=0$' 1 faultcheck.log
-          need '^DXC_VERSION ' 1
-          # the control's mutant is refused at parse and its check comes out red
-          need '^CASE control_mutant sha=[0-9a-f]{16} outcome=zero-compared$' 1
-          # the base is the control, it crashed with a module + offset signature, three runs
-          need '^BASE signature=\[crash fault=[^ +]+\+0x[0-9a-f]+\]$' 1
-          need '^RUN control [123] outcome=crash ' 3
-          need '^LAYER sdklayers_loaded=(True|False) errors=[0-9]+ corruption=[0-9]+ gbv=[0-9]+ ' 1
-          need '^(STOP|END) ' 1
-          # every dispatched variant passed naga, the loop check and dxc (only the control's mutant is exempt)
-          none '^CASE .* outcome=invalid$'
-          c=$(grep -E '^DUMP ' search.log | grep -v '^DUMP control_mutant ' | grep -cv ' naga=True valid=True ' || true)
-          echo "CHECK $c (want 0) dumps not valid"; [ "$c" = 0 ] || bad=1
-          # every crash names a module + offset, its exception code, its top frames (not empty) and its phase
-          c=$(grep -E '^RUN .* outcome=crash' search.log | grep -cvE 'fault=[^ +]+\+0x[0-9a-f]+ code=[0-9a-f]{8} top=\[[^]]+\] .*phase=[^ ]+' || true)
-          echo "CHECK $c (want 0) crash lines without module+offset, code, frames or phase"; [ "$c" = 0 ] || bad=1
-          none '^RUN .* outcome=crash fault=unknown'
-          grep -E '^(CASE|STOP|END|BASE|LAYER|PAIR|DECLS_DIFF|DECLS_LINE|WGSL_DIFF|MINIMAL|CODES|PAGEHEAP|SEARCH)' search.log
-          exit $bad
+        run: bash .github/diag/judge_search_check.sh
+      - name: Judge (a named end set with its partners, on valid variants; a STOP is red)
+        if: always()
+        run: bash .github/diag/judge_search.sh search.log faultcheck.log
       - uses: actions/upload-artifact@v6
         if: always()
         with:

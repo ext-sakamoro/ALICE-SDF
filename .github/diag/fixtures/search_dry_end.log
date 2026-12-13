@@ -1,0 +1,127 @@
+DXC dir C:\sdk\bin
+DXC_VERSION dxcompiler.dll: 1.8 fake
+DUMP control_mutant sha=d9f0a85e66d3cdce dxc_validate_rc=0 naga=False valid=False resource_lines=6 allocas=2 shapes=[1x[128xi32],1x[8xi32]] STEP loop check refused redefinition
+RUN control_mutant 1 outcome=zero-compared phase=module_start out_sha=none s=0 result=[ran CTRL_CMP compared=0 mismatched=0 reason=check-not-reached prev=[]]
+CASE control_mutant sha=d9f0a85e66d3cdce outcome=zero-compared
+DUMP control sha=15fe1a24a7c0fb58 dxc_validate_rc=0 naga=True valid=True resource_lines=6 allocas=2 shapes=[1x[128xi32],1x[8xi32]] STEP loop check ok worst=1
+RUN control 1 outcome=crash fault=d3d10warp+0x22e9f6 code=c0000005 top=[d3d10warp!IsSubroutineCall+0x6|d3d10warp!ShaderJIT::ParseDclsDXIL+0x1119|d3d10warp!ShaderJIT::TranslateShader+0x25a|d3d10warp!ComputePipelineShaderJIT::TranslateComputePipelineShader+0x61|d3d10warp!JITRenderContext::CompileShaderInternal+0x40d] phase=submit_d=0_start out_sha=none s=0 result=[]
+RUN control 2 outcome=crash fault=d3d10warp+0x22e9f6 code=c0000005 top=[d3d10warp!IsSubroutineCall+0x6|d3d10warp!ShaderJIT::ParseDclsDXIL+0x1119|d3d10warp!ShaderJIT::TranslateShader+0x25a|d3d10warp!ComputePipelineShaderJIT::TranslateComputePipelineShader+0x61|d3d10warp!JITRenderContext::CompileShaderInternal+0x40d] phase=submit_d=0_start out_sha=none s=0 result=[]
+RUN control 3 outcome=crash fault=d3d10warp+0x22e9f6 code=c0000005 top=[d3d10warp!IsSubroutineCall+0x6|d3d10warp!ShaderJIT::ParseDclsDXIL+0x1119|d3d10warp!ShaderJIT::TranslateShader+0x25a|d3d10warp!ComputePipelineShaderJIT::TranslateComputePipelineShader+0x61|d3d10warp!JITRenderContext::CompileShaderInternal+0x40d] phase=submit_d=0_start out_sha=none s=0 result=[]
+CASE control sha=15fe1a24a7c0fb58 outcome=crash fault=d3d10warp+0x22e9f6
+CODES control=[c0000005]
+BASE signature=[crash fault=d3d10warp+0x22e9f6]
+DUMP control_layer sha=15fe1a24a7c0fb58 dxc_validate_rc=0 naga=True valid=True resource_lines=6 allocas=2 shapes=[1x[128xi32],1x[8xi32]] STEP loop check ok worst=1
+RUN control_layer 1 outcome=crash fault=d3d10warp+0x22e9f6 code=c0000005 top=[d3d10warp!IsSubroutineCall+0x6|d3d10warp!ShaderJIT::ParseDclsDXIL+0x1119|d3d10warp!ShaderJIT::TranslateShader+0x25a|d3d10warp!ComputePipelineShaderJIT::TranslateComputePipelineShader+0x61|d3d10warp!JITRenderContext::CompileShaderInternal+0x40d] phase=submit_d=0_start out_sha=none s=0 result=[]
+CASE control_layer sha=15fe1a24a7c0fb58 outcome=crash fault=d3d10warp+0x22e9f6
+LAYER sdklayers_loaded=True errors=0 corruption=0 gbv=0 warnings=0
+DUMP ctl-list+lv_exact+lv_sample+lv_scell+arr_vals+arr_cc sha=1d93559137e94438 dxc_validate_rc=0 naga=True valid=True resource_lines=6 allocas=1 shapes=[1x[128xi32]] STEP loop check ok worst=1
+RUN ctl-list+lv_exact+lv_sample+lv_scell+arr_vals+arr_cc 1 outcome=correct phase=module_start out_sha=none s=0 result=[ran CTRL_CMP compared=1024 mismatched=0]
+RUN ctl-list+lv_exact+lv_sample+lv_scell+arr_vals+arr_cc 2 outcome=correct phase=module_start out_sha=none s=0 result=[ran CTRL_CMP compared=1024 mismatched=0]
+RUN ctl-list+lv_exact+lv_sample+lv_scell+arr_vals+arr_cc 3 outcome=correct phase=module_start out_sha=none s=0 result=[ran CTRL_CMP compared=1024 mismatched=0]
+CASE ctl-list+lv_exact+lv_sample+lv_scell+arr_vals+arr_cc sha=1d93559137e94438 outcome=correct
+STEP coarse class arrays out: needed (outcome correct)
+DUMP ctl-fn_kink+fn_walk+fn_cross+fn_kclose+fn_sample sha=0f64045cffabb8d9 dxc_validate_rc=0 naga=True valid=True resource_lines=6 allocas=1 shapes=[1x[128xi32]] STEP loop check ok worst=1
+RUN ctl-fn_kink+fn_walk+fn_cross+fn_kclose+fn_sample 1 outcome=correct phase=module_start out_sha=none s=0 result=[ran CTRL_CMP compared=1024 mismatched=0]
+RUN ctl-fn_kink+fn_walk+fn_cross+fn_kclose+fn_sample 2 outcome=correct phase=module_start out_sha=none s=0 result=[ran CTRL_CMP compared=1024 mismatched=0]
+RUN ctl-fn_kink+fn_walk+fn_cross+fn_kclose+fn_sample 3 outcome=correct phase=module_start out_sha=none s=0 result=[ran CTRL_CMP compared=1024 mismatched=0]
+CASE ctl-fn_kink+fn_walk+fn_cross+fn_kclose+fn_sample sha=0f64045cffabb8d9 outcome=correct
+STEP coarse class functions out: needed (outcome correct)
+DUMP ctl-tail sha=b6d56e358fd89c9e dxc_validate_rc=0 naga=True valid=True resource_lines=6 allocas=1 shapes=[1x[128xi32]] STEP loop check ok worst=1
+RUN ctl-tail 1 outcome=correct phase=module_start out_sha=none s=0 result=[ran CTRL_CMP compared=1024 mismatched=0]
+RUN ctl-tail 2 outcome=correct phase=module_start out_sha=none s=0 result=[ran CTRL_CMP compared=1024 mismatched=0]
+RUN ctl-tail 3 outcome=correct phase=module_start out_sha=none s=0 result=[ran CTRL_CMP compared=1024 mismatched=0]
+CASE ctl-tail sha=b6d56e358fd89c9e outcome=correct
+STEP coarse class tail out: needed (outcome correct)
+STEP halving n=2 out [list,lv_exact,lv_sample,lv_scell,arr_vals,arr_cc]: needed (outcome correct)
+DUMP ctl-fn_kink+fn_walk+fn_cross+fn_kclose+fn_sample+tail sha=5138e5322aefd6c8 dxc_validate_rc=0 naga=True valid=True resource_lines=6 allocas=1 shapes=[1x[128xi32]] STEP loop check ok worst=1
+RUN ctl-fn_kink+fn_walk+fn_cross+fn_kclose+fn_sample+tail 1 outcome=correct phase=module_start out_sha=none s=0 result=[ran CTRL_CMP compared=1024 mismatched=0]
+RUN ctl-fn_kink+fn_walk+fn_cross+fn_kclose+fn_sample+tail 2 outcome=correct phase=module_start out_sha=none s=0 result=[ran CTRL_CMP compared=1024 mismatched=0]
+RUN ctl-fn_kink+fn_walk+fn_cross+fn_kclose+fn_sample+tail 3 outcome=correct phase=module_start out_sha=none s=0 result=[ran CTRL_CMP compared=1024 mismatched=0]
+CASE ctl-fn_kink+fn_walk+fn_cross+fn_kclose+fn_sample+tail sha=5138e5322aefd6c8 outcome=correct
+STEP halving n=2 out [fn_kink,fn_walk,fn_cross,fn_kclose,fn_sample,tail]: needed (outcome correct)
+DUMP ctl-list+lv_exact+lv_sample sha=8234579834721227 dxc_validate_rc=0 naga=True valid=True resource_lines=6 allocas=1 shapes=[1x[128xi32]] STEP loop check ok worst=1
+RUN ctl-list+lv_exact+lv_sample 1 outcome=correct phase=module_start out_sha=none s=0 result=[ran CTRL_CMP compared=1024 mismatched=0]
+RUN ctl-list+lv_exact+lv_sample 2 outcome=correct phase=module_start out_sha=none s=0 result=[ran CTRL_CMP compared=1024 mismatched=0]
+RUN ctl-list+lv_exact+lv_sample 3 outcome=correct phase=module_start out_sha=none s=0 result=[ran CTRL_CMP compared=1024 mismatched=0]
+CASE ctl-list+lv_exact+lv_sample sha=8234579834721227 outcome=correct
+STEP halving n=4 out [list,lv_exact,lv_sample]: needed (outcome correct)
+DUMP ctl-lv_scell+arr_vals+arr_cc sha=766e0f0f39d7865c dxc_validate_rc=0 naga=True valid=True resource_lines=6 allocas=2 shapes=[1x[128xi32],1x[8xi32]] STEP loop check ok worst=1
+RUN ctl-lv_scell+arr_vals+arr_cc 1 outcome=crash fault=d3d10warp+0x22e9f6 code=c0000005 top=[d3d10warp!IsSubroutineCall+0x6|d3d10warp!ShaderJIT::ParseDclsDXIL+0x1119|d3d10warp!ShaderJIT::TranslateShader+0x25a|d3d10warp!ComputePipelineShaderJIT::TranslateComputePipelineShader+0x61|d3d10warp!JITRenderContext::CompileShaderInternal+0x40d] phase=submit_d=0_start out_sha=none s=0 result=[]
+RUN ctl-lv_scell+arr_vals+arr_cc 2 outcome=crash fault=d3d10warp+0x22e9f6 code=c0000005 top=[d3d10warp!IsSubroutineCall+0x6|d3d10warp!ShaderJIT::ParseDclsDXIL+0x1119|d3d10warp!ShaderJIT::TranslateShader+0x25a|d3d10warp!ComputePipelineShaderJIT::TranslateComputePipelineShader+0x61|d3d10warp!JITRenderContext::CompileShaderInternal+0x40d] phase=submit_d=0_start out_sha=none s=0 result=[]
+RUN ctl-lv_scell+arr_vals+arr_cc 3 outcome=crash fault=d3d10warp+0x22e9f6 code=c0000005 top=[d3d10warp!IsSubroutineCall+0x6|d3d10warp!ShaderJIT::ParseDclsDXIL+0x1119|d3d10warp!ShaderJIT::TranslateShader+0x25a|d3d10warp!ComputePipelineShaderJIT::TranslateComputePipelineShader+0x61|d3d10warp!JITRenderContext::CompileShaderInternal+0x40d] phase=submit_d=0_start out_sha=none s=0 result=[]
+CASE ctl-lv_scell+arr_vals+arr_cc sha=766e0f0f39d7865c outcome=crash fault=d3d10warp+0x22e9f6
+STEP halving n=4 out [lv_scell,arr_vals,arr_cc]: kept
+STEP halving n=3 out [list,lv_exact,lv_sample]: needed (outcome correct)
+DUMP ctl-lv_scell+arr_vals+arr_cc+fn_kink+fn_walk+fn_cross sha=efa1c297fd84e5be dxc_validate_rc=0 naga=True valid=True resource_lines=6 allocas=2 shapes=[1x[128xi32],1x[8xi32]] STEP loop check ok worst=1
+RUN ctl-lv_scell+arr_vals+arr_cc+fn_kink+fn_walk+fn_cross 1 outcome=crash fault=d3d10warp+0x22e9f6 code=c0000005 top=[d3d10warp!IsSubroutineCall+0x6|d3d10warp!ShaderJIT::ParseDclsDXIL+0x1119|d3d10warp!ShaderJIT::TranslateShader+0x25a|d3d10warp!ComputePipelineShaderJIT::TranslateComputePipelineShader+0x61|d3d10warp!JITRenderContext::CompileShaderInternal+0x40d] phase=submit_d=0_start out_sha=none s=0 result=[]
+RUN ctl-lv_scell+arr_vals+arr_cc+fn_kink+fn_walk+fn_cross 2 outcome=crash fault=d3d10warp+0x22e9f6 code=c0000005 top=[d3d10warp!IsSubroutineCall+0x6|d3d10warp!ShaderJIT::ParseDclsDXIL+0x1119|d3d10warp!ShaderJIT::TranslateShader+0x25a|d3d10warp!ComputePipelineShaderJIT::TranslateComputePipelineShader+0x61|d3d10warp!JITRenderContext::CompileShaderInternal+0x40d] phase=submit_d=0_start out_sha=none s=0 result=[]
+RUN ctl-lv_scell+arr_vals+arr_cc+fn_kink+fn_walk+fn_cross 3 outcome=crash fault=d3d10warp+0x22e9f6 code=c0000005 top=[d3d10warp!IsSubroutineCall+0x6|d3d10warp!ShaderJIT::ParseDclsDXIL+0x1119|d3d10warp!ShaderJIT::TranslateShader+0x25a|d3d10warp!ComputePipelineShaderJIT::TranslateComputePipelineShader+0x61|d3d10warp!JITRenderContext::CompileShaderInternal+0x40d] phase=submit_d=0_start out_sha=none s=0 result=[]
+CASE ctl-lv_scell+arr_vals+arr_cc+fn_kink+fn_walk+fn_cross sha=efa1c297fd84e5be outcome=crash fault=d3d10warp+0x22e9f6
+STEP halving n=3 out [fn_kink,fn_walk,fn_cross]: kept
+DUMP ctl-list+lv_exact+lv_sample+lv_scell+arr_vals+arr_cc+fn_kink+fn_walk+fn_cross sha=3ed82f463465c852 dxc_validate_rc=0 naga=True valid=True resource_lines=6 allocas=1 shapes=[1x[128xi32]] STEP loop check ok worst=1
+RUN ctl-list+lv_exact+lv_sample+lv_scell+arr_vals+arr_cc+fn_kink+fn_walk+fn_cross 1 outcome=correct phase=module_start out_sha=none s=0 result=[ran CTRL_CMP compared=1024 mismatched=0]
+RUN ctl-list+lv_exact+lv_sample+lv_scell+arr_vals+arr_cc+fn_kink+fn_walk+fn_cross 2 outcome=correct phase=module_start out_sha=none s=0 result=[ran CTRL_CMP compared=1024 mismatched=0]
+RUN ctl-list+lv_exact+lv_sample+lv_scell+arr_vals+arr_cc+fn_kink+fn_walk+fn_cross 3 outcome=correct phase=module_start out_sha=none s=0 result=[ran CTRL_CMP compared=1024 mismatched=0]
+CASE ctl-list+lv_exact+lv_sample+lv_scell+arr_vals+arr_cc+fn_kink+fn_walk+fn_cross sha=3ed82f463465c852 outcome=correct
+STEP halving n=2 out [list,lv_exact,lv_sample]: needed (outcome correct)
+DUMP ctl-lv_scell+arr_vals+arr_cc+fn_kink+fn_walk+fn_cross+fn_kclose+fn_sample+tail sha=27c45e722e18bbc5 dxc_validate_rc=0 naga=True valid=True resource_lines=6 allocas=1 shapes=[1x[128xi32]] STEP loop check ok worst=1
+RUN ctl-lv_scell+arr_vals+arr_cc+fn_kink+fn_walk+fn_cross+fn_kclose+fn_sample+tail 1 outcome=correct phase=module_start out_sha=none s=0 result=[ran CTRL_CMP compared=1024 mismatched=0]
+RUN ctl-lv_scell+arr_vals+arr_cc+fn_kink+fn_walk+fn_cross+fn_kclose+fn_sample+tail 2 outcome=correct phase=module_start out_sha=none s=0 result=[ran CTRL_CMP compared=1024 mismatched=0]
+RUN ctl-lv_scell+arr_vals+arr_cc+fn_kink+fn_walk+fn_cross+fn_kclose+fn_sample+tail 3 outcome=correct phase=module_start out_sha=none s=0 result=[ran CTRL_CMP compared=1024 mismatched=0]
+CASE ctl-lv_scell+arr_vals+arr_cc+fn_kink+fn_walk+fn_cross+fn_kclose+fn_sample+tail sha=27c45e722e18bbc5 outcome=correct
+STEP halving n=2 out [fn_kclose,fn_sample,tail]: needed (outcome correct)
+DUMP ctl-list+lv_exact+lv_scell+arr_vals+arr_cc+fn_kink+fn_walk+fn_cross sha=ecdd551b68c758a3 dxc_validate_rc=0 naga=True valid=True resource_lines=6 allocas=2 shapes=[1x[128xi32],1x[8xi32]] STEP loop check ok worst=1
+RUN ctl-list+lv_exact+lv_scell+arr_vals+arr_cc+fn_kink+fn_walk+fn_cross 1 outcome=crash fault=d3d10warp+0x22e9f6 code=c0000005 top=[d3d10warp!IsSubroutineCall+0x6|d3d10warp!ShaderJIT::ParseDclsDXIL+0x1119|d3d10warp!ShaderJIT::TranslateShader+0x25a|d3d10warp!ComputePipelineShaderJIT::TranslateComputePipelineShader+0x61|d3d10warp!JITRenderContext::CompileShaderInternal+0x40d] phase=submit_d=0_start out_sha=none s=0 result=[]
+RUN ctl-list+lv_exact+lv_scell+arr_vals+arr_cc+fn_kink+fn_walk+fn_cross 2 outcome=crash fault=d3d10warp+0x22e9f6 code=c0000005 top=[d3d10warp!IsSubroutineCall+0x6|d3d10warp!ShaderJIT::ParseDclsDXIL+0x1119|d3d10warp!ShaderJIT::TranslateShader+0x25a|d3d10warp!ComputePipelineShaderJIT::TranslateComputePipelineShader+0x61|d3d10warp!JITRenderContext::CompileShaderInternal+0x40d] phase=submit_d=0_start out_sha=none s=0 result=[]
+RUN ctl-list+lv_exact+lv_scell+arr_vals+arr_cc+fn_kink+fn_walk+fn_cross 3 outcome=crash fault=d3d10warp+0x22e9f6 code=c0000005 top=[d3d10warp!IsSubroutineCall+0x6|d3d10warp!ShaderJIT::ParseDclsDXIL+0x1119|d3d10warp!ShaderJIT::TranslateShader+0x25a|d3d10warp!ComputePipelineShaderJIT::TranslateComputePipelineShader+0x61|d3d10warp!JITRenderContext::CompileShaderInternal+0x40d] phase=submit_d=0_start out_sha=none s=0 result=[]
+CASE ctl-list+lv_exact+lv_scell+arr_vals+arr_cc+fn_kink+fn_walk+fn_cross sha=ecdd551b68c758a3 outcome=crash fault=d3d10warp+0x22e9f6
+STEP halving n=4 out [list,lv_exact]: kept
+DUMP ctl-list+lv_exact+lv_sample+lv_scell+arr_vals+arr_cc+fn_kink+fn_walk+fn_cross+fn_kclose sha=792403c869eebdd5 dxc_validate_rc=0 naga=True valid=True resource_lines=6 allocas=1 shapes=[1x[128xi32]] STEP loop check ok worst=1
+RUN ctl-list+lv_exact+lv_sample+lv_scell+arr_vals+arr_cc+fn_kink+fn_walk+fn_cross+fn_kclose 1 outcome=correct phase=module_start out_sha=none s=0 result=[ran CTRL_CMP compared=1024 mismatched=0]
+RUN ctl-list+lv_exact+lv_sample+lv_scell+arr_vals+arr_cc+fn_kink+fn_walk+fn_cross+fn_kclose 2 outcome=correct phase=module_start out_sha=none s=0 result=[ran CTRL_CMP compared=1024 mismatched=0]
+RUN ctl-list+lv_exact+lv_sample+lv_scell+arr_vals+arr_cc+fn_kink+fn_walk+fn_cross+fn_kclose 3 outcome=correct phase=module_start out_sha=none s=0 result=[ran CTRL_CMP compared=1024 mismatched=0]
+CASE ctl-list+lv_exact+lv_sample+lv_scell+arr_vals+arr_cc+fn_kink+fn_walk+fn_cross+fn_kclose sha=792403c869eebdd5 outcome=correct
+STEP halving n=3 out [lv_sample,fn_kclose]: needed (outcome correct)
+DUMP ctl-list+lv_exact+lv_scell+arr_vals+arr_cc+fn_kink+fn_walk+fn_cross+fn_sample+tail sha=52108d6c66d6f855 dxc_validate_rc=0 naga=True valid=True resource_lines=6 allocas=1 shapes=[1x[128xi32]] STEP loop check ok worst=1
+RUN ctl-list+lv_exact+lv_scell+arr_vals+arr_cc+fn_kink+fn_walk+fn_cross+fn_sample+tail 1 outcome=correct phase=module_start out_sha=none s=0 result=[ran CTRL_CMP compared=1024 mismatched=0]
+RUN ctl-list+lv_exact+lv_scell+arr_vals+arr_cc+fn_kink+fn_walk+fn_cross+fn_sample+tail 2 outcome=correct phase=module_start out_sha=none s=0 result=[ran CTRL_CMP compared=1024 mismatched=0]
+RUN ctl-list+lv_exact+lv_scell+arr_vals+arr_cc+fn_kink+fn_walk+fn_cross+fn_sample+tail 3 outcome=correct phase=module_start out_sha=none s=0 result=[ran CTRL_CMP compared=1024 mismatched=0]
+CASE ctl-list+lv_exact+lv_scell+arr_vals+arr_cc+fn_kink+fn_walk+fn_cross+fn_sample+tail sha=52108d6c66d6f855 outcome=correct
+STEP halving n=3 out [fn_sample,tail]: needed (outcome correct)
+STEP halving n=4 out [lv_sample]: needed (outcome correct)
+DUMP ctl-list+lv_exact+lv_scell+arr_vals+arr_cc+fn_kink+fn_walk+fn_cross+fn_kclose sha=e186342a67301873 dxc_validate_rc=0 naga=True valid=True resource_lines=6 allocas=2 shapes=[1x[128xi32],1x[8xi32]] STEP loop check ok worst=1
+RUN ctl-list+lv_exact+lv_scell+arr_vals+arr_cc+fn_kink+fn_walk+fn_cross+fn_kclose 1 outcome=crash fault=d3d10warp+0x22e9f6 code=c0000005 top=[d3d10warp!IsSubroutineCall+0x6|d3d10warp!ShaderJIT::ParseDclsDXIL+0x1119|d3d10warp!ShaderJIT::TranslateShader+0x25a|d3d10warp!ComputePipelineShaderJIT::TranslateComputePipelineShader+0x61|d3d10warp!JITRenderContext::CompileShaderInternal+0x40d] phase=submit_d=0_start out_sha=none s=0 result=[]
+RUN ctl-list+lv_exact+lv_scell+arr_vals+arr_cc+fn_kink+fn_walk+fn_cross+fn_kclose 2 outcome=crash fault=d3d10warp+0x22e9f6 code=c0000005 top=[d3d10warp!IsSubroutineCall+0x6|d3d10warp!ShaderJIT::ParseDclsDXIL+0x1119|d3d10warp!ShaderJIT::TranslateShader+0x25a|d3d10warp!ComputePipelineShaderJIT::TranslateComputePipelineShader+0x61|d3d10warp!JITRenderContext::CompileShaderInternal+0x40d] phase=submit_d=0_start out_sha=none s=0 result=[]
+RUN ctl-list+lv_exact+lv_scell+arr_vals+arr_cc+fn_kink+fn_walk+fn_cross+fn_kclose 3 outcome=crash fault=d3d10warp+0x22e9f6 code=c0000005 top=[d3d10warp!IsSubroutineCall+0x6|d3d10warp!ShaderJIT::ParseDclsDXIL+0x1119|d3d10warp!ShaderJIT::TranslateShader+0x25a|d3d10warp!ComputePipelineShaderJIT::TranslateComputePipelineShader+0x61|d3d10warp!JITRenderContext::CompileShaderInternal+0x40d] phase=submit_d=0_start out_sha=none s=0 result=[]
+CASE ctl-list+lv_exact+lv_scell+arr_vals+arr_cc+fn_kink+fn_walk+fn_cross+fn_kclose sha=e186342a67301873 outcome=crash fault=d3d10warp+0x22e9f6
+STEP halving n=4 out [fn_kclose]: kept
+STEP halving n=3 out [lv_sample]: needed (outcome correct)
+DUMP ctl-list+lv_exact+lv_scell+arr_vals+arr_cc+fn_kink+fn_walk+fn_cross+fn_kclose+fn_sample sha=b03866b852511417 dxc_validate_rc=0 naga=True valid=True resource_lines=6 allocas=1 shapes=[1x[128xi32]] STEP loop check ok worst=1
+RUN ctl-list+lv_exact+lv_scell+arr_vals+arr_cc+fn_kink+fn_walk+fn_cross+fn_kclose+fn_sample 1 outcome=correct phase=module_start out_sha=none s=0 result=[ran CTRL_CMP compared=1024 mismatched=0]
+RUN ctl-list+lv_exact+lv_scell+arr_vals+arr_cc+fn_kink+fn_walk+fn_cross+fn_kclose+fn_sample 2 outcome=correct phase=module_start out_sha=none s=0 result=[ran CTRL_CMP compared=1024 mismatched=0]
+RUN ctl-list+lv_exact+lv_scell+arr_vals+arr_cc+fn_kink+fn_walk+fn_cross+fn_kclose+fn_sample 3 outcome=correct phase=module_start out_sha=none s=0 result=[ran CTRL_CMP compared=1024 mismatched=0]
+CASE ctl-list+lv_exact+lv_scell+arr_vals+arr_cc+fn_kink+fn_walk+fn_cross+fn_kclose+fn_sample sha=b03866b852511417 outcome=correct
+STEP halving n=3 out [fn_sample]: needed (outcome correct)
+DUMP ctl-list+lv_exact+lv_scell+arr_vals+arr_cc+fn_kink+fn_walk+fn_cross+fn_kclose+tail sha=bb8d3242e04ea55e dxc_validate_rc=0 naga=True valid=True resource_lines=6 allocas=1 shapes=[1x[128xi32]] STEP loop check ok worst=1
+RUN ctl-list+lv_exact+lv_scell+arr_vals+arr_cc+fn_kink+fn_walk+fn_cross+fn_kclose+tail 1 outcome=correct phase=module_start out_sha=none s=0 result=[ran CTRL_CMP compared=1024 mismatched=0]
+RUN ctl-list+lv_exact+lv_scell+arr_vals+arr_cc+fn_kink+fn_walk+fn_cross+fn_kclose+tail 2 outcome=correct phase=module_start out_sha=none s=0 result=[ran CTRL_CMP compared=1024 mismatched=0]
+RUN ctl-list+lv_exact+lv_scell+arr_vals+arr_cc+fn_kink+fn_walk+fn_cross+fn_kclose+tail 3 outcome=correct phase=module_start out_sha=none s=0 result=[ran CTRL_CMP compared=1024 mismatched=0]
+CASE ctl-list+lv_exact+lv_scell+arr_vals+arr_cc+fn_kink+fn_walk+fn_cross+fn_kclose+tail sha=bb8d3242e04ea55e outcome=correct
+STEP halving n=3 out [tail]: needed (outcome correct)
+MINIMAL pass=1 removed nothing (1-minimal over the units)
+END present=[lv_sample,fn_sample,tail] removed=[lv_scell,arr_vals,arr_cc,fn_kink,fn_walk,fn_cross,list,lv_exact,fn_kclose] order=[list,lv_exact,lv_sample,lv_scell,arr_vals,arr_cc,fn_kink,fn_walk,fn_cross,fn_kclose,fn_sample,tail] crash_case=ctl-list+lv_exact+lv_scell+arr_vals+arr_cc+fn_kink+fn_walk+fn_cross+fn_kclose allocas=2
+PAIR needed=lv_sample crash=ctl-list+lv_exact+lv_scell+arr_vals+arr_cc+fn_kink+fn_walk+fn_cross+fn_kclose partner=ctl-list+lv_exact+lv_sample+lv_scell+arr_vals+arr_cc+fn_kink+fn_walk+fn_cross+fn_kclose partner_outcome=correct
+WGSL_DIFF lv_sample  .../march.wgsl                                                          | 2 +-
+WGSL_DIFF lv_sample  1 file changed, 1 insertion(+), 1 deletion(-)
+DECLS_DIFF lv_sample lines=1
+DECLS_LINE lv_sample -%x = alloca [8 x i32], align 4
+PAIR needed=fn_sample crash=ctl-list+lv_exact+lv_scell+arr_vals+arr_cc+fn_kink+fn_walk+fn_cross+fn_kclose partner=ctl-list+lv_exact+lv_scell+arr_vals+arr_cc+fn_kink+fn_walk+fn_cross+fn_kclose+fn_sample partner_outcome=correct
+WGSL_DIFF fn_sample  .../march.wgsl                                                          | 2 +-
+WGSL_DIFF fn_sample  1 file changed, 1 insertion(+), 1 deletion(-)
+DECLS_DIFF fn_sample lines=1
+DECLS_LINE fn_sample -%x = alloca [8 x i32], align 4
+PAIR needed=tail crash=ctl-list+lv_exact+lv_scell+arr_vals+arr_cc+fn_kink+fn_walk+fn_cross+fn_kclose partner=ctl-list+lv_exact+lv_scell+arr_vals+arr_cc+fn_kink+fn_walk+fn_cross+fn_kclose+tail partner_outcome=correct
+WGSL_DIFF tail  .../march.wgsl                                                          | 2 +-
+WGSL_DIFF tail  1 file changed, 1 insertion(+), 1 deletion(-)
+DECLS_DIFF tail lines=1
+DECLS_LINE tail -%x = alloca [8 x i32], align 4
