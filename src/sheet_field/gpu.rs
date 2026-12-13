@@ -3690,6 +3690,9 @@ mod tests {
         };
         let g = mark(GpuSheetField::build_on(f, &edit, true))?;
         assert_eq!(g.scratch_per_ray > 0, scratch, "the program's form is not the one asked for");
+        // a software device takes longer than the production wait bound for one dispatch of thousands of rays; the
+        // wait bound does not change any output word
+        g.set_dispatch_wait(std::time::Duration::from_secs(600));
         Some(g)
     }
 
@@ -3797,10 +3800,11 @@ mod tests {
     #[test]
     fn the_scratch_is_never_read_before_it_is_written() {
         let (f, os) = stack_and_rays(2_000);
+        // None only when there is no device (the test is then marked skipped); a march error fails the test
         let run = |fill: u32, m: &dyn Fn(String) -> String| -> Option<Vec<u32>> {
             let g = gpu_form_or_skip(&f, true, m)?;
-            g.control.lock().ok()?.scratch_fill = fill;
-            Some(march_words(&g, &os).ok()?.1)
+            g.control.lock().expect("control").scratch_fill = fill;
+            Some(march_words(&g, &os).unwrap_or_else(|e| panic!("fill {fill:#x}: {e}")).1)
         };
         let Some(zero) = run(0, &|s| s) else {
             return;

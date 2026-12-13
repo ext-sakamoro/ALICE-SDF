@@ -66,6 +66,8 @@
 # check: the local and scratch forms give bit-equal output words; a sentinel-filled scratch gives the words of a
 # zero-filled one; a list of exactly max_live entries stays inside its slice (guard words checked); and the scratch
 # form of every compiled march validates and keeps its loop bounds. No Windows job in this run.
+# Run 19b: the static check lives in the shader_validate module (run 19 filtered it out, 0 tests ran), and the GPU
+# tests wait 600 s for a dispatch (lavapipe passed the 4 s production bound on 2000 rays).
 name: Shared device mutants
 on:
   push:
@@ -108,8 +110,9 @@ jobs:
         run: |
           set +e
           F="glsl,hlsl,gpu,texture-fit"
-          for t in the_scratch_form_validates_and_holds_no_local_list the_scratch_lists_give_the_local_lists_words_bit_for_bit the_scratch_is_never_read_before_it_is_written a_list_of_exactly_max_live_stays_inside_its_scratch_slice; do
-            timeout 1200 cargo test --lib --features "$F" "sheet_field::gpu::tests::$t" -- --exact --nocapture > "t_$t.log" 2>&1
+          for mt in shader_validate::the_scratch_form_validates_and_holds_no_local_list tests::the_scratch_lists_give_the_local_lists_words_bit_for_bit tests::the_scratch_is_never_read_before_it_is_written tests::a_list_of_exactly_max_live_stays_inside_its_scratch_slice; do
+            t=${mt#*::}
+            timeout 1200 cargo test --lib --features "$F" "sheet_field::gpu::$mt" -- --exact --nocapture > "t_$t.log" 2>&1
             echo "$?" > "rc_$t"
             echo "TEST $t exit=$(cat "rc_$t") $(grep -aE '^test result' "t_$t.log" | tail -1)"
           done
