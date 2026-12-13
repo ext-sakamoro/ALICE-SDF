@@ -3965,9 +3965,14 @@ mod tests {
                     "            sample_sheet(own, p + vec3<f32>(0.0, e, 0.0), 2u).s - sample_sheet(own, p - vec3<f32>(0.0, e, 0.0), 2u).s,\n",
                     "            sample_sheet(own, p + vec3<f32>(0.0, 0.0, e), 2u).s - sample_sheet(own, p - vec3<f32>(0.0, 0.0, e), 2u).s);\n",
                 );
+                // run 11b: the loop's checked bound is U.steps (a host value with a stated maximum), it ticks first
+                // like every march loop, and it leaves at 6u + (U.steps >> 31u), which is 6 for every dispatch
+                // (steps < 2^31) but which FXC cannot fold, so it cannot unroll the loop back into six copies
                 let to = concat!(
                     "        var nrm_sp: array<f32, 6>;\n",
-                    "        for (var nq = 0u; nq < 6u; nq = nq + 1u) {\n",
+                    "        let nrm_n = 6u + (U.steps >> 31u);\n",
+                    "        for (var nq = 0u; nq < U.steps; nq = nq + 1u) { if (!tick()) { break; }\n",
+                    "            if (nq >= nrm_n) { break; }\n",
                     "            var noff = vec3<f32>(0.0);\n",
                     "            noff[nq / 2u] = e;\n",
                     "            let np = select(p - noff, p + noff, (nq & 1u) == 0u);\n",
@@ -4013,6 +4018,17 @@ mod tests {
                 // run 11: ALICE_SDF_DIAG_DUMP_ONLY=1 stops after the dump, before any shader reaches the device, so
                 // FXC's slot count can be printed before the case runs
                 if std::env::var_os("ALICE_SDF_DIAG_DUMP_ONLY").is_some() {
+                    // run 11b: the crate's own loop checks on the edited text (the march build runs the same call),
+                    // so a refused shader shows here, before any case is spent on it
+                    match crate::gpu_loop_bound::require_bounded_under(
+                        super::MARCH_KERNEL,
+                        &wgpu::ShaderSource::Wgsl(out.clone().into()),
+                        &super::march_maxima(),
+                        super::march_ceiling(),
+                    ) {
+                        Ok(r) => eprintln!("STEP loop check ok worst={}", r.worst),
+                        Err(e) => eprintln!("STEP loop check refused {e}"),
+                    }
                     eprintln!("STEP dump only, exit before the device");
                     std::process::exit(0);
                 }
@@ -4145,8 +4161,22 @@ mod tests {
                     g.set_dispatch_wait(std::time::Duration::from_millis(ms));
                     step(&format!("wait set {ms} ms"));
                 }
+                // run 11b: ALICE_SDF_DIAG_HIT_RAYS=1 takes the first k rays the CPU march hits, so the comparison
+                // covers hits (the normal is computed only for a hit)
+                let rays: Vec<Vec3> = if std::env::var_os("ALICE_SDF_DIAG_HIT_RAYS").is_some() {
+                    let steps = crate::sheet_field::decided_steps(10.0).unwrap();
+                    os.iter()
+                        .copied()
+                        .filter(|o| matches!(f.march(*o, -Vec3::Z, 10.0, steps), MarchResult::Hit(_)))
+                        .take(k)
+                        .collect()
+                } else {
+                    os[..k].to_vec()
+                };
+                let k = rays.len();
+                step(&format!("bytes rays chosen {k}"));
                 let mut input = Vec::with_capacity(2 * k);
-                for o in &os[..k] {
+                for o in &rays {
                     input.push([o.x, o.y, o.z, 0.0]);
                     input.push([0.0f32; 4]);
                 }

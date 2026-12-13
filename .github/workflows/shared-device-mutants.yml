@@ -13,6 +13,10 @@
 # in a loop, to below 65536, compared with the CPU march. Each arm's slot count is printed before it runs; the outcome
 # is read from the result file the case writes when it reaches its result. A lavapipe job checks that both edits leave
 # the march output byte for byte the same.
+# Run 11b: arm y again. Its loop ticks first, is bounded by U.steps for the crate's loop check, and leaves at a
+# count FXC cannot fold. A first job dumps y, runs the crate's loop check and FXC's count, and stops the run unless
+# y is accepted and below 65536; then y runs on WARP against the CPU march, and on lavapipe against the uncut march
+# on rays the CPU march hits (every output word equal except the work counter, which must be exactly 7 more on a hit).
 # One case per process (ALICE_SDF_DIAG_CASE). A case writes ALICE_SDF_DIAG_RESULT_FILE only when it reaches its
 # result, so a missing file is a crash or a hang, read from the file and not from the step's conclusion.
 name: Shared device mutants
@@ -20,11 +24,10 @@ on:
   push:
     branches: [wip/20261212-warp-step-loop-bisect]
 jobs:
-  warp:
+  y_slots:
     runs-on: windows-latest
-    # measured in run 10: build 1.2 min (cached), a crashing case 6-8 min, the stub case 5 min, an FXC /Od listing of
-    # the march 3.4-7.8 min. Run 11 at its caps: 3 listings x 20 min + 5 cases x 15 min + build 20 min = 155 min
-    timeout-minutes: 200
+    # run 11: build 1.2 min (cached), the dump 2 s, FXC on y 6.2 min: capped 20 + 10 + 20
+    timeout-minutes: 60
     env:
       ALICE_GPU_SLOT: ci-hosted
     defaults:
@@ -36,24 +39,51 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build the lib tests
         run: cargo test --lib --features "glsl,hlsl,gpu,texture-fit" --no-run
-      - name: Slot counts (each arm's program dumped and listed by FXC before any arm runs)
+      - name: Arm y accepted by the crate's loop check and below 65536 FXC slots (before any case runs)
         run: |
           set +e
-          F="glsl,hlsl,gpu,texture-fit"
-          t=sheet_field::gpu::tests::diag_warp_first_march
           FXC=$(printf '%s\n' "/c/Program Files (x86)/Windows Kits/10/bin/"10.*/x64/fxc.exe | sort -V | tail -1)
           echo "fxc: $FXC"
-          dump() { c=$1; shift; env ALICE_SDF_DIAG_CASE=raw ALICE_SDF_DIAG_DUMP_ONLY=1 ALICE_SDF_DIAG_DUMP_DIR="$PWD/dump_$c" "$@" timeout 600 cargo test --lib --features "$F" "$t" -- --exact --nocapture > "dump_$c.log" 2>&1
-            echo "DUMP $c exit=$? $(grep -aoE 'STEP (pad|nrm_loop|stub|dump)[^\r]*' "dump_$c.log" | tr '\n' ';')"
-            h="dump_$c/march.hlsl"; o="dump_$c/march_od.asm"
-            [ -s "$h" ] || { echo "SLOTS $c none (no hlsl)"; return; }
-            timeout 1200 "$FXC" -nologo -T cs_5_1 -E march_main -Zi -Od -Ges -Fc "$o" "$h" > "dump_$c/march_od.txt" 2>&1; r=$?
-            s=$(grep -aoE 'Approximately [0-9]+ instruction slots used' "$o" 2>/dev/null | grep -oE '[0-9]+' || true)
-            echo "SLOTS $c ${s:-none} fxc_rc=$r"; echo "${s:-0}" > "slots_$c"; }
-          dump raw
-          dump x ALICE_SDF_DIAG_STUB=kink_exact ALICE_SDF_DIAG_PAD=800
-          dump y ALICE_SDF_DIAG_NRM_LOOP=1
-      - name: Cases (run after their slot counts were printed)
+          env ALICE_SDF_DIAG_CASE=raw ALICE_SDF_DIAG_DUMP_ONLY=1 ALICE_SDF_DIAG_NRM_LOOP=1 ALICE_SDF_DIAG_DUMP_DIR="$PWD/dump_y" timeout 600 cargo test --lib --features "glsl,hlsl,gpu,texture-fit" sheet_field::gpu::tests::diag_warp_first_march -- --exact --nocapture > dump_y.log 2>&1
+          echo "DUMP y exit=$?"
+          grep -aoE 'STEP (nrm_loop|loop check|dump)[^\r]*' dump_y.log
+          bad=0
+          grep -aq "STEP nrm_loop sample_sheet calls" dump_y.log || { echo "y: nrm_loop not applied"; bad=1; }
+          grep -aq "STEP loop check ok" dump_y.log || { echo "y: refused by the crate's loop check"; bad=1; }
+          if [ -s dump_y/march.hlsl ]; then
+            timeout 1200 "$FXC" -nologo -T cs_5_1 -E march_main -Zi -Od -Ges -Fc dump_y/march_od.asm dump_y/march.hlsl > dump_y/march_od.txt 2>&1
+            echo "fxc rc=$?"
+          fi
+          s=$(grep -aoE 'Approximately [0-9]+ instruction slots used' dump_y/march_od.asm 2>/dev/null | grep -oE '[0-9]+' || true)
+          echo "SLOTS y ${s:-none} (raw 68255, run 11)"
+          [ -n "$s" ] && [ "$s" -lt 65536 ] || { echo "y: not below 65536, the arm does not test the line"; bad=1; }
+          exit $bad
+      - name: Logs
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: y-slots
+          path: |
+            dump_y.log
+            dump_y/
+          retention-days: 30
+  warp:
+    needs: y_slots
+    runs-on: windows-latest
+    # run 11: build 1.2 min (cached), a case that runs 4-5 min, one that crashes 4-6 min: capped 20 + 2 x 15
+    timeout-minutes: 60
+    env:
+      ALICE_GPU_SLOT: ci-hosted
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the lib tests
+        run: cargo test --lib --features "glsl,hlsl,gpu,texture-fit" --no-run
+      - name: Cases
         continue-on-error: true
         run: |
           set +e
@@ -62,32 +92,18 @@ jobs:
           run() { c=$1; shift; rm -f "res_$c.txt"; env ALICE_SDF_DIAG_WAIT_MS=120000 ALICE_SDF_DIAG_RESULT_FILE="$PWD/res_$c.txt" "$@" timeout 900 cargo test --lib --features "$F" "$t" -- --exact --nocapture > "d_$c.log" 2>&1; rc=$?
             echo "CASE $c exit=$rc"; echo "$rc" > "rc_$c"
             grep -aoE "STEP [^\r]*|gpu-test: [a-z]+ [a-z_]+|STATUS_[A-Z_]+|panicked at [^ ]+" "d_$c.log" | grep -av "STEP chan " | head -30; }
-          # (x) the padded stub, and the stub alone (ran in run 10, the same-run control)
-          run x_pad ALICE_SDF_DIAG_CASE=bytes ALICE_SDF_DIAG_STUB=kink_exact ALICE_SDF_DIAG_PAD=800
-          run x_ref ALICE_SDF_DIAG_CASE=bytes ALICE_SDF_DIAG_STUB=kink_exact
-          # (y) the normal loop against the CPU march; the same with t + 1 written (the comparison's tooth); the uncut
-          # march on the same compare path (crashed in run 10, the same-run control)
+          # (y) the normal loop against the CPU march, and the same with t + 1 written (the comparison's tooth)
           run y_nrm ALICE_SDF_DIAG_CASE=cpu ALICE_SDF_DIAG_NRM_LOOP=1
           run y_mut ALICE_SDF_DIAG_CASE=cpu ALICE_SDF_DIAG_NRM_LOOP=1 ALICE_SDF_DIAG_OUT_MUT=1
-          run raw_cpu ALICE_SDF_DIAG_CASE=cpu
           for f in d_*.log; do c=${f#d_}; echo "${c%.log}"; done > cases.txt
-      - name: Gate (the arms are on their side of 65536; each case ran on the device or left no result; comparisons compared)
+      - name: Gate (each case ran on the device or left no result; the comparison compared; the mutant was caught)
         run: |
           bad=0; n=0
-          sl() { cat "slots_$1" 2>/dev/null || echo 0; }
-          echo "slots: raw=$(sl raw) x=$(sl x) y=$(sl y)"
-          [ "$(sl raw)" -gt 65536 ] || { echo "raw control not above 65536"; bad=1; }
-          [ "$(sl x)" -gt 65536 ] || { echo "arm x not above 65536: the arm does not test the line"; bad=1; }
-          [ "$(sl y)" -gt 0 ] && [ "$(sl y)" -lt 65536 ] || { echo "arm y not below 65536: the arm does not test the line"; bad=1; }
-          grep -aq "STEP pad 800 statements" dump_x.log || { echo "x dump: pad not applied"; bad=1; }
-          grep -aq "STEP nrm_loop sample_sheet calls" dump_y.log || { echo "y dump: nrm_loop not applied"; bad=1; }
           while read -r c; do
             n=$((n+1))
             grep -aq "gpu-test: ran diag_warp_first_march" "d_$c.log" || { echo "case $c: no 'gpu-test: ran' line"; bad=1; }
             grep -aq "Using FXC for shader compilation" "d_$c.log" || { echo "case $c: no 'Using FXC' line"; bad=1; }
-            case $c in x_*) grep -aq "STEP stub kink_exact" "d_$c.log" || { echo "case $c: no stub"; bad=1; };; esac
-            case $c in x_pad) grep -aq "STEP pad 800 statements" "d_$c.log" || { echo "case $c: no pad"; bad=1; };; esac
-            case $c in y_*) grep -aq "STEP nrm_loop sample_sheet calls" "d_$c.log" || { echo "case $c: no nrm_loop"; bad=1; };; esac
+            grep -aq "STEP nrm_loop sample_sheet calls" "d_$c.log" || { echo "case $c: no nrm_loop"; bad=1; }
             case $c in y_mut) grep -aq "STEP out mutant applied" "d_$c.log" || { echo "case $c: mutant not applied"; bad=1; };; esac
             if [ -s "res_$c.txt" ]; then out="ran: $(cat "res_$c.txt")"; else out="no result (crash or hang): $(grep -aoE 'STATUS_[A-Z_]+' "d_$c.log" | head -1 || true)"; fi
             m=$(grep -aoE 'CPU_CMP compared=[0-9]+ hits=[0-9]+ mismatched=[0-9]+' "res_$c.txt" 2>/dev/null || true)
@@ -98,8 +114,8 @@ jobs:
             fi
             echo "OUTCOME $c exit=$(cat "rc_$c" 2>/dev/null) $out"
           done < cases.txt
-          echo "cases: $n (want 5)"
-          [ "$n" -eq 5 ] || bad=1
+          echo "cases: $n (want 2)"
+          [ "$n" -eq 2 ] || bad=1
           exit $bad
       - name: Logs
         if: always()
@@ -109,17 +125,15 @@ jobs:
           path: |
             *.log
             res_*.txt
-            slots_*
-            dump_raw/
-            dump_x/
-            dump_y/
           retention-days: 30
   lavapipe:
-    # the edits must leave the output as it was: the padded stub's bytes equal the stub's, the normal loop's equal the
-    # uncut march's, on a device that is not WARP; a mutant (t + 1 written) must differ (the comparison's tooth)
+    # the normal loop must leave the march output as it was on rays the CPU march hits: every word equal except the
+    # work counter, which must be exactly 7 more on a hit (6 iterations and the exit's tick) and equal elsewhere; a
+    # mutant (t + 1 written) must differ (the comparison's tooth)
+    needs: y_slots
     runs-on: ubuntu-24.04
-    # no lavapipe march time measured for this test yet: 5 cases capped at 20 min + build 20 min = 120 min
-    timeout-minutes: 140
+    # run 11: build about 2 min, a case 1-28 s: capped 20 + 3 x 20
+    timeout-minutes: 90
     env:
       WGPU_BACKEND: vulkan
     defaults:
@@ -147,27 +161,45 @@ jobs:
           set +e
           F="glsl,hlsl,gpu,texture-fit"
           t=sheet_field::gpu::tests::diag_warp_first_march
-          run() { c=$1; shift; rm -f "res_$c.txt" "out_$c.bin"; s0=$(date +%s); env ALICE_SDF_DIAG_CASE=bytes ALICE_SDF_DIAG_WAIT_MS=1100000 ALICE_SDF_DIAG_RESULT_FILE="$PWD/res_$c.txt" ALICE_SDF_DIAG_OUT_FILE="$PWD/out_$c.bin" "$@" timeout 1200 cargo test --lib --features "$F" "$t" -- --exact --nocapture > "l_$c.log" 2>&1; rc=$?
+          run() { c=$1; shift; rm -f "res_$c.txt" "out_$c.bin"; s0=$(date +%s); env ALICE_SDF_DIAG_CASE=bytes ALICE_SDF_DIAG_HIT_RAYS=1 ALICE_SDF_DIAG_WAIT_MS=1100000 ALICE_SDF_DIAG_RESULT_FILE="$PWD/res_$c.txt" ALICE_SDF_DIAG_OUT_FILE="$PWD/out_$c.bin" "$@" timeout 1200 cargo test --lib --features "$F" "$t" -- --exact --nocapture > "l_$c.log" 2>&1; rc=$?
             echo "CASE $c exit=$rc secs=$(( $(date +%s) - s0 ))"
             grep -aoE "STEP [^\r]*|gpu-test: [a-z]+ [a-z_]+|panicked at [^ ]+" "l_$c.log" | grep -av "STEP chan " | head -20; }
-          run x_ref ALICE_SDF_DIAG_STUB=kink_exact
-          run x_pad ALICE_SDF_DIAG_STUB=kink_exact ALICE_SDF_DIAG_PAD=800
-          run x_padmut ALICE_SDF_DIAG_STUB=kink_exact ALICE_SDF_DIAG_PAD=800 ALICE_SDF_DIAG_OUT_MUT=1
           run y_ref
           run y_nrm ALICE_SDF_DIAG_NRM_LOOP=1
-      - name: Gate (each case ran on llvmpipe; equal where the edit must not matter, different for the mutant)
+          run y_nrmmut ALICE_SDF_DIAG_NRM_LOOP=1 ALICE_SDF_DIAG_OUT_MUT=1
+      - name: Gate (each case ran on llvmpipe; equal on hit rays except the work counter, +7 on a hit; the mutant differs)
         run: |
           bad=0
-          for c in x_ref x_pad x_padmut y_ref y_nrm; do
+          for c in y_ref y_nrm y_nrmmut; do
             grep -aq "gpu-test: ran diag_warp_first_march" "l_$c.log" || { echo "case $c: no 'gpu-test: ran' line"; bad=1; }
             grep -aqi "adapter=.*llvmpipe" "l_$c.log" || { echo "case $c: adapter is not llvmpipe"; bad=1; }
-            b=$(grep -aoE 'bytes=[0-9]+' "res_$c.txt" 2>/dev/null | grep -oE '[0-9]+' || true)
-            [ "${b:-0}" -gt 0 ] && [ "$(stat -c %s "out_$c.bin" 2>/dev/null || echo 0)" = "$b" ] || { echo "case $c: no output bytes (${b:-none})"; bad=1; }
             echo "case $c: $(cat "res_$c.txt" 2>/dev/null || echo 'no result')"
           done
-          if cmp -s out_x_ref.bin out_x_pad.bin; then echo "x_pad == x_ref"; else echo "x_pad differs from x_ref"; bad=1; fi
-          if cmp -s out_x_pad.bin out_x_padmut.bin; then echo "mutant not caught: x_padmut == x_pad"; bad=1; else echo "x_padmut differs (tooth)"; fi
-          if cmp -s out_y_ref.bin out_y_nrm.bin; then echo "y_nrm == y_ref"; else echo "y_nrm differs from y_ref"; bad=1; fi
+          python3 - <<'PY' || bad=1
+          import struct, sys
+          def words(n):
+              try:
+                  b = open(n, "rb").read()
+              except OSError:
+                  return ()
+              return struct.unpack("<%dI" % (len(b) // 4), b)
+          r, y, m = words("out_y_ref.bin"), words("out_y_nrm.bin"), words("out_y_nrmmut.bin")
+          if not r or len(r) != len(y) or len(r) != len(m) or len(r) % 16:
+              sys.exit(f"YCMP sizes ref={len(r)} nrm={len(y)} mut={len(m)}: nothing to compare")
+          kind = lambda u: struct.unpack("<f", struct.pack("<I", u))[0]
+          n = len(r) // 16
+          hits = diff = work_off = mut = 0
+          for i in range(n):
+              a, b, c = r[16 * i:16 * i + 16], y[16 * i:16 * i + 16], m[16 * i:16 * i + 16]
+              hit = kind(a[1]) == 1.0
+              hits += hit
+              # word 7 is the work counter (OUT[4i + 1].w); every other word must be equal
+              diff += sum(1 for w in range(16) if w != 7 and a[w] != b[w])
+              work_off += (b[7] - a[7]) != (7 if hit else 0)
+              mut += sum(1 for w in range(16) if b[w] != c[w])
+          print(f"YCMP rays={n} hits={hits} unmasked_diff={diff} work_off={work_off} mut_diff={mut}")
+          sys.exit(1 if hits == 0 or diff or work_off or mut == 0 else 0)
+          PY
           exit $bad
       - name: Logs
         if: always()
