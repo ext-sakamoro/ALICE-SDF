@@ -76,6 +76,11 @@ const SQRT3: f32 = 1.732_050_8;
 pub const SHEET_BVH_LEAF: u32 = 4;
 /// The smallest step of the march (mm): a fold of one sheet thinner than this along the ray can be skipped.
 pub const MIN_STEP: f32 = 0.01;
+/// The sub-samples [`RootMode::FixedFloor`] reads on a floor step.
+///
+/// They are evenly spaced, the last one at the step's end: a crossing first seen at the last one is decided by the
+/// end sign ([`DecidedBy::EndSign`]), an earlier one by a root inside the step ([`DecidedBy::Root`]).
+pub const FLOOR_SUBSAMPLES: u32 = 20;
 
 /// The step budget that covers `tmax` at the floor step.
 ///
@@ -173,6 +178,12 @@ pub struct MarchDecision {
     pub by: DecidedBy,
     /// The `t` of the march's last sample (the end of the step that decided; `tmax` for a decided miss).
     pub t_last: f32,
+    /// The `t` where the step that decided started (its end is `t_last`); NaN when the march is undecided.
+    pub t_prev: f32,
+    /// Whether the step that decided was a floor step (the step `dd - margin` fell below [`MIN_STEP`]): on a floor
+    /// step [`RootMode::FixedFloor`] reads [`FLOOR_SUBSAMPLES`] sub-samples and [`RootMode::CellWalk`] walks the
+    /// cells.
+    pub floor_step: bool,
     /// The `g` of the first live sheet (by index) at `point_at(origin, dir, t_last)`, as the march read it; NaN when
     /// no sheet was live there or the march is undecided.
     pub g_last: f32,
@@ -1070,6 +1081,8 @@ impl SheetField {
         let mut d = MarchDecision {
             by: DecidedBy::Undecided,
             t_last: f32::NAN,
+            t_prev: f32::NAN,
+            floor_step: false,
             g_last: f32::NAN,
         };
         let m = self.march_with(origin, dir, tmax, steps, !linear, None, Some(&mut d));
@@ -1133,7 +1146,7 @@ impl SheetField {
                     continue;
                 };
                 if self.root_mode == RootMode::FixedFloor && floor_step {
-                    let n = 20u32;
+                    let n = FLOOR_SUBSAMPLES;
                     let mut gq = gp;
                     let mut tq = tprev;
                     for j in 1..=n {
@@ -1240,11 +1253,14 @@ impl SheetField {
                 }
             }
             let g_last = first_live.and_then(|k| gcur[k]).map_or(f32::NAN, |c| c.0);
+            let (t_from, from_floor) = (tprev, floor_step);
             if thit.is_finite() {
                 if let Some(d) = dec.as_deref_mut() {
                     *d = MarchDecision {
                         by: by_hit,
                         t_last: t,
+                        t_prev: t_from,
+                        floor_step: from_floor,
                         g_last,
                     };
                 }
@@ -1273,6 +1289,8 @@ impl SheetField {
                     *d = MarchDecision {
                         by: DecidedBy::NoCrossing,
                         t_last: t,
+                        t_prev: t_from,
+                        floor_step: from_floor,
                         g_last,
                     };
                 }

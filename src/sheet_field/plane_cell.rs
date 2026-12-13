@@ -11,14 +11,25 @@
 //!    every polygon of the group. The distance to a plane is linear on a polygon, so the vertex check bounds the whole
 //!    polygon (Ju 2002 / Kobbelt 2001 style: approximation with a certified absolute bound).
 //! 3. More than [`MAX_PLANES`] groups -> split the cell into 8 (Frisken 2000), down to [`D_MAX`].
-//! 4. Combine from the convexity of each pair of groups: convex edge -> `max`, concave edge -> `min`; with 3 planes, all
-//!    convex -> `max3`, all concave -> `min3`, one concave pair (b, c) -> `max(a, min(b, c))`, one convex pair (b, c) ->
-//!    `min(a, max(b, c))`. A pair that is neither (the groups cross each other inside the cell) -> split.
+//! 4. Combine from the edges (`combine_by_edges`, the one rule for surface planes and for the rim lines of the sheet
+//!    outline): each pair of groups that meets in the cell is convex (`max`) or concave (`min`) by the side its
+//!    elements at the shared edge lie on (the edge rule: elements of the group elsewhere in the cell do not count).
+//!    With 3 planes and 3 edges, all convex -> `max3`, all concave -> `min3`, one concave pair (b, c) ->
+//!    `max(a, min(b, c))`, one convex pair (b, c) -> `min(a, max(b, c))`; with a chain of 2 edges a-b, b-c (a step, or
+//!    a and c meeting outside the region) `op_ab(a, op_bc(b, c))`, or `max3` / `min3` when the two ops agree. Fewer
+//!    edges, or elements on both sides of an edge -> split. A pair whose edge line misses the cell (parallel, or fitted
+//!    almost parallel) is read by its whole faces: a slab's two faces are convex, a gap's concave, two faces facing the
+//!    same way neither (no edge, so a step stays a chain); a slab or gap thinner than [`GROUP_TOL`] is refused at once.
+//!    Beside a third plane such a pair is the third edge (a plate meeting a wall: `min(b, max(a, c))`).
 //! 5. Certificate (design §2), with margin m = [`EPS_SEAM`] / 4 and the quantisation bound pb ([`position_bound`]):
 //!    (grouping) every vertex of a group's facets is within m + pb of its plane; (coverage) each facet lies where the
 //!    combine selects its group, within m; (outline) each facet lies on the inner side of its group's rim planes,
 //!    within m; (no extra zero set) every point of a plane's zero set that the record accepts in the box is within m
-//!    of that plane's facets. Side tests are exact (TwoProduct and an expansion sum). Uncertified -> split.
+//!    of that plane's facets. Side tests are exact (TwoProduct and an expansion sum). Uncertified -> split. The
+//!    certificate also cross-checks the choice: the combines of the same planes that certify must all be one function,
+//!    else split. Two combines are one function when they pick the same plane on every ordering of the planes' values
+//!    that holds on a part of the cell with nonempty interior (`certifying_functions`), with no comparison of values;
+//!    an ordering within m of empty refuses the cell.
 //!
 //! A cell that is still uncertified at depth [`D_MAX`] is a build error, never a fallback. The case is an apex (4 or more
 //! sharp creases meeting) or two layers of the sheet inside one cell.
@@ -643,31 +654,238 @@ fn group(polys: Vec<(Vec<DVec3>, DVec3)>) -> Vec<Group> {
     groups
 }
 
-/// Pair convexity of two planes and the points they were fitted to: Some(true) convex (each set below the other's
-/// plane), Some(false) concave (each above), None neither.
-fn convexity(pa: &Plane, a: &[DVec3], pb: &Plane, b: &[DVec3]) -> Option<bool> {
-    let below = |p: &Plane, pts: &[DVec3]| pts.iter().all(|v| p.eval(*v) <= GROUP_TOL);
-    let above = |p: &Plane, pts: &[DVec3]| pts.iter().all(|v| p.eval(*v) >= -GROUP_TOL);
-    if below(pa, b) && below(pb, a) {
-        Some(true)
-    } else if above(pa, b) && above(pb, a) {
-        Some(false)
+/// How far from the shared edge line of two surface planes a facet point still counts as on it: the grouping tolerance
+/// plus how far quantisation can move a plane in a cell of size `h`.
+fn edge_band(h: f64) -> f64 {
+    GROUP_TOL + position_bound(h)
+}
+
+/// `poly` where `lo_t <= d . x <= hi_t`.
+fn clip_span(poly: &[DVec3], d: DVec3, lo_t: f64, hi_t: f64) -> Vec<DVec3> {
+    let p = clip_half(poly, d, hi_t);
+    if p.is_empty() {
+        p
     } else {
-        None
+        clip_half(&p, -d, -lo_t)
     }
 }
 
-/// The combine of up to 3 planes from the convexity of each pair (the same rule for surface planes and, over the sheet
-/// outline, for rim planes: a convex outline corner is the intersection of the inside half-planes, so `max`).
-fn combine_of(planes: &[Plane], pts: &[Vec<DVec3>]) -> Option<Combine> {
-    let cv = |i: usize, j: usize| convexity(&planes[i], &pts[i], &planes[j], &pts[j]);
-    match planes.len() {
+/// The span along `d` of the part of `poly` within `band` of plane `pl`, if any.
+fn span_near(poly: &[DVec3], pl: &Plane, d: DVec3, band: f64) -> Option<(f64, f64)> {
+    let p = clip_half(poly, pl.n, pl.d + band);
+    let p = if p.is_empty() {
+        p
+    } else {
+        clip_half(&p, -pl.n, -pl.d + band)
+    };
+    if p.len() < 2 {
+        return None;
+    }
+    let t = p.iter().map(|v| d.dot(*v));
+    Some((
+        t.clone().fold(f64::INFINITY, law_min_f64),
+        t.fold(f64::NEG_INFINITY, law_max_f64),
+    ))
+}
+
+/// How [`edge_convexity`] reads a pair: the band, whether the elements run along the edge, whether a pair whose edge
+/// line misses the cell is read by [`parallel_convexity`], and the cell box.
+#[derive(Debug, Clone, Copy)]
+struct EdgeRead {
+    band: f64,
+    along: bool,
+    parallel: bool,
+    lo: DVec3,
+    hi: DVec3,
+}
+
+/// Pair convexity of two groups at their shared edge (the edge rule). Each group is its plane and its elements: the
+/// facet polygons of a surface group, or the segments of a rim line. The elements of each group that touch the
+/// planes' intersection line (within `band` of the other plane), at a place the other group touches it too, must lie
+/// below the other plane (convex: `max`) or above it (concave: `min`), within [`GROUP_TOL`], and reach past it. Only
+/// the elements at the shared edge count: an element of the same group elsewhere in the cell (the floor beside a box,
+/// past the box's face; an outline segment that the other line's extension crosses) says nothing about that edge.
+///
+/// `along`: the elements extend along the edge line (surface facets), so the two groups must touch the line over a
+/// common stretch longer than `band`, and only that stretch of each element is read. Otherwise (rim segments, all in
+/// one surface plane, the edge line being that plane's normal through the outline corner) touching the line at all is
+/// meeting there, and the whole element is read.
+///
+/// `parallel` (in `r`): when the planes' edge line misses the cell box `lo`..`hi` (parallel planes, or fitted planes almost
+/// parallel, whose line lies far off), the pair has no edge in the cell; with `parallel` set it is read by
+/// [`parallel_convexity`] (the whole elements), else it has none. No angle tolerance: the line's own place decides.
+///
+/// None: no shared edge in the cell (a missed edge line without `parallel`, or the two groups touching the line at
+/// different places), or elements there on both sides. Err: a parallel pair too close to read ([`parallel_convexity`]).
+fn edge_convexity(
+    pa: &Plane,
+    ea: &[Vec<DVec3>],
+    pb: &Plane,
+    eb: &[Vec<DVec3>],
+    r: EdgeRead,
+) -> Result<Option<bool>, String> {
+    let EdgeRead {
+        band,
+        along,
+        parallel,
+        lo,
+        hi,
+    } = r;
+    let u = pa.n.cross(pb.n);
+    if !line_meets_box(pa, pb, u, lo, hi) {
+        return if parallel {
+            parallel_convexity(pa, ea, pb, eb)
+        } else {
+            Ok(None)
+        };
+    }
+    let d = u.normalize();
+    let near = |es: &[Vec<DVec3>], other: &Plane| -> Vec<(usize, (f64, f64))> {
+        es.iter()
+            .enumerate()
+            .filter_map(|(k, p)| span_near(p, other, d, band).map(|s| (k, s)))
+            .collect()
+    };
+    let (sa, sb) = (near(ea, pb), near(eb, pa));
+    let (mut found, mut below, mut above, mut reach) = (false, true, true, false);
+    let mut side = |piece: &[DVec3], other: &Plane| {
+        for v in piece {
+            let e = other.eval(*v);
+            below &= e <= GROUP_TOL;
+            above &= e >= -GROUP_TOL;
+            reach |= e.abs() > GROUP_TOL;
+        }
+    };
+    for (ka, (a0, a1)) in &sa {
+        for (kb, (b0, b1)) in &sb {
+            if along {
+                let (t0, t1) = (a0.law_max(*b0), a1.law_min(*b1));
+                if t1 - t0 <= band {
+                    continue;
+                }
+                side(&clip_span(&ea[*ka], d, t0, t1), pb);
+                side(&clip_span(&eb[*kb], d, t0, t1), pa);
+            } else {
+                side(&ea[*ka], pb);
+                side(&eb[*kb], pa);
+            }
+            found = true;
+        }
+    }
+    if !found || !reach || below == above {
+        return Ok(None);
+    }
+    Ok(Some(below))
+}
+
+/// Whether the line where planes `pa` and `pb` meet (direction `u = n_a x n_b`) passes through the box `lo`..`hi`.
+/// Parallel planes (`u` zero) have no line; for almost parallel ones the line's point is far off and misses.
+fn line_meets_box(pa: &Plane, pb: &Plane, u: DVec3, lo: DVec3, hi: DVec3) -> bool {
+    let uu = u.dot(u);
+    if uu == 0.0 {
+        return false;
+    }
+    // the point of the line nearest the origin: n_a . p = d_a, n_b . p = d_b, u . p = 0
+    let p = (pb.n.cross(u) * pa.d + u.cross(pa.n) * pb.d) / uu;
+    if !p.is_finite() {
+        return false;
+    }
+    let (mut t0, mut t1) = (f64::NEG_INFINITY, f64::INFINITY);
+    for ax in 0..3 {
+        if u[ax] == 0.0 {
+            if p[ax] < lo[ax] || p[ax] > hi[ax] {
+                return false;
+            }
+        } else {
+            let (a, b) = ((lo[ax] - p[ax]) / u[ax], (hi[ax] - p[ax]) / u[ax]);
+            t0 = t0.law_max(a.law_min(b));
+            t1 = t1.law_min(a.law_max(b));
+        }
+    }
+    t0 <= t1
+}
+
+/// Pair convexity of two parallel groups, which share no edge: every element of each group, whole, lies below the
+/// other plane (convex: `max`) or above it (concave: `min`), within [`GROUP_TOL`], and some point reaches past it (a
+/// slab's two faces are convex, a gap's concave; two faces facing the same way are neither: one reads below, the
+/// other above). For parallel planes each side test reads one number, d_a - d_b, so the answer is exact. None: an
+/// empty group, or points on both sides. Err (a refusal, [`REFUSED`]): no point reaches past [`GROUP_TOL`], a slab or
+/// gap thinner than that, which no split separates.
+fn parallel_convexity(
+    pa: &Plane,
+    ea: &[Vec<DVec3>],
+    pb: &Plane,
+    eb: &[Vec<DVec3>],
+) -> Result<Option<bool>, String> {
+    if ea.is_empty() || eb.is_empty() {
+        return Ok(None);
+    }
+    let (mut below, mut above, mut reach) = (true, true, false);
+    for (es, other) in [(ea, pb), (eb, pa)] {
+        for v in es.iter().flatten() {
+            let e = other.eval(*v);
+            below &= e <= GROUP_TOL;
+            above &= e >= -GROUP_TOL;
+            reach |= e.abs() > GROUP_TOL;
+        }
+    }
+    if !reach {
+        return Err(format!(
+            "{REFUSED}two parallel groups within GROUP_TOL of each other"
+        ));
+    }
+    if below == above {
+        return Ok(None);
+    }
+    Ok(Some(below))
+}
+
+/// The prefix of a build error no split can cure: the cell is refused at once, not split to [`D_MAX`].
+const REFUSED: &str = "refused: ";
+
+/// The combine of up to 3 planes from their edges ([`edge_convexity`] on each pair, with `band` and `along`), the one
+/// rule for surface planes and for rim lines (an outline corner is a shared edge of two rim planes):
+/// - 1 plane: itself; 2 planes: their edge's `max` (convex) or `min` (concave), or for a pair whose edge line misses
+///   the cell the whole elements' side ([`parallel_convexity`]), none -> None;
+/// - 3 planes with 3 edges: all convex -> `max3`, all concave -> `min3`, one concave pair (b, c) -> `max(a, min(b, c))`,
+///   one convex pair (b, c) -> `min(a, max(b, c))`;
+///   (a pair whose edge line misses the cell takes its edge from [`parallel_convexity`] here too: a slab's or gap's
+///   faces with a crossing plane are 3 edges, a plate meeting a wall `min(b, max(a, c))`);
+/// - 3 planes with 2 edges, a chain a-b, b-c (a and c do not meet in the cell: same-facing parallel planes, as a step,
+///   or meeting outside
+///   the region): `op_ab(a, op_bc(b, c))` when the two ops differ, `max3` / `min3` when they agree (exact only if a
+///   and c do not meet inside the region, which the certificate checks);
+/// - fewer edges -> None (the cell is split).
+fn combine_by_edges(
+    planes: &[Plane],
+    elems: &[Vec<Vec<DVec3>>],
+    read: EdgeRead,
+) -> Result<Option<Combine>, String> {
+    let cv = |i: usize, j: usize, parallel: bool| {
+        edge_convexity(
+            &planes[i],
+            &elems[i],
+            &planes[j],
+            &elems[j],
+            EdgeRead { parallel, ..read },
+        )
+    };
+    Ok(match planes.len() {
         1 => Some(Combine::One),
-        2 => cv(0, 1).map(|c| if c { Combine::Max2 } else { Combine::Min2 }),
+        2 => cv(0, 1, true)?.map(|c| if c { Combine::Max2 } else { Combine::Min2 }),
+        // e[k]: the edge of the pair without plane k
+        3 => three_from_edges([cv(1, 2, true)?, cv(0, 2, true)?, cv(0, 1, true)?]),
+        _ => None,
+    })
+}
+
+/// The combine of 3 planes from their pair edges `e` (`e[k]`: the pair without plane k), as [`combine_by_edges`]
+/// lists.
+fn three_from_edges(e: [Option<bool>; 3]) -> Option<Combine> {
+    match e.iter().flatten().count() {
         3 => {
-            let e = [(1u8, 2u8, cv(1, 2)?), (0, 2, cv(0, 2)?), (0, 1, cv(0, 1)?)];
-            let nconv = e.iter().filter(|x| x.2).count();
-            match nconv {
+            let e = [(1u8, 2u8, e[0]?), (0, 2, e[1]?), (0, 1, e[2]?)];
+            match e.iter().filter(|x| x.2).count() {
                 3 => Some(Combine::Max3),
                 0 => Some(Combine::Min3),
                 2 => {
@@ -681,8 +899,345 @@ fn combine_of(planes: &[Plane], pts: &[Vec<DVec3>]) -> Option<Combine> {
                 }
             }
         }
+        2 => {
+            // the chain a-b, b-c: b is the plane every present edge holds (the missing pair is a, c)
+            let b = e.iter().position(Option::is_none)?;
+            let (a, c) = match b {
+                0 => (1, 2),
+                1 => (0, 2),
+                _ => (0, 1),
+            };
+            let (op_ab, op_bc) = (e[c]?, e[a]?);
+            let (a, b, c) = (a as u8, b as u8, c as u8);
+            Some(match (op_ab, op_bc) {
+                (true, true) => Combine::Max3,
+                (false, false) => Combine::Min3,
+                (true, false) => Combine::MaxMin(a, b, c),
+                (false, true) => Combine::MinMax(a, b, c),
+            })
+        }
         _ => None,
     }
+}
+
+/// Every combine of `n` planes (the candidates the certificate cross-checks).
+fn all_combines(n: usize) -> Vec<Combine> {
+    match n {
+        1 => vec![Combine::One],
+        2 => vec![Combine::Max2, Combine::Min2],
+        3 => {
+            let mut v = vec![Combine::Max3, Combine::Min3];
+            for (a, b, c) in [(0u8, 1u8, 2u8), (1, 0, 2), (2, 0, 1)] {
+                v.push(Combine::MaxMin(a, b, c));
+                v.push(Combine::MinMax(a, b, c));
+            }
+            v
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The plane `cb` picks when plane `i`'s value has rank `r[i]` among the planes (ranks distinct, 0 the lowest).
+fn pick(cb: Combine, r: &[u8]) -> u8 {
+    let hi = |i: u8, j: u8| {
+        if r[usize::from(i)] > r[usize::from(j)] {
+            i
+        } else {
+            j
+        }
+    };
+    let lo = |i: u8, j: u8| {
+        if r[usize::from(i)] < r[usize::from(j)] {
+            i
+        } else {
+            j
+        }
+    };
+    match cb {
+        Combine::One => 0,
+        Combine::Max2 => hi(0, 1),
+        Combine::Min2 => lo(0, 1),
+        Combine::Max3 => hi(hi(0, 1), 2),
+        Combine::Min3 => lo(lo(0, 1), 2),
+        Combine::MaxMin(a, b, c) => hi(a, lo(b, c)),
+        Combine::MinMax(a, b, c) => lo(a, hi(b, c)),
+    }
+}
+
+/// The largest over the box `lo`..`hi` of the least of the linear functions `fs` (each `n . x - d`, at most two: an
+/// ordering of three planes has two gaps). It is a linear program, so the largest is at one of its vertices: a box
+/// corner or a point on a box edge where the two functions are equal. The candidates are listed exactly; the only
+/// float comparison is the sign change along an edge, never a comparison of two values.
+fn max_least(fs: &[(DVec3, f64)], lo: DVec3, hi: DVec3) -> f64 {
+    let corner = |k: u8| {
+        DVec3::new(
+            if k & 1 == 0 { lo.x } else { hi.x },
+            if k & 2 == 0 { lo.y } else { hi.y },
+            if k & 4 == 0 { lo.z } else { hi.z },
+        )
+    };
+    let least = |x: DVec3| {
+        fs.iter()
+            .map(|g| g.0.dot(x) - g.1)
+            .fold(f64::INFINITY, law_min_f64)
+    };
+    let mut best = (0..8u8)
+        .map(|k| least(corner(k)))
+        .fold(f64::NEG_INFINITY, law_max_f64);
+    for (i, gi) in fs.iter().enumerate() {
+        for gj in &fs[i + 1..] {
+            let (f, e) = (gi.0 - gj.0, gi.1 - gj.1);
+            for k in 0..8u8 {
+                for bit in [1u8, 2, 4] {
+                    if k & bit != 0 {
+                        continue;
+                    }
+                    let (c0, c1) = (corner(k), corner(k | bit));
+                    let (v0, v1) = (f.dot(c0) - e, f.dot(c1) - e);
+                    if (v0 <= 0.0) != (v1 <= 0.0) {
+                        best = best.law_max(least(c0.lerp(c1, v0 / (v0 - v1))));
+                    }
+                }
+            }
+        }
+    }
+    best
+}
+
+/// The orderings of the planes' values in the box: `held`, the ones that hold on an open part of it, as ranks per
+/// plane, and `near`, the ones within the certificate's margin of empty, with the gaps that define them.
+#[derive(Debug, Clone, Default)]
+struct Orderings {
+    held: Vec<Vec<u8>>,
+    near: Vec<(Vec<u8>, Vec<(DVec3, f64)>)>,
+}
+
+/// The orderings of the planes' values (as ranks per plane) on the box `lo`..`hi`. The ordering p_s0 < p_s1 < ..
+/// holds on an open part of the box iff the largest over the box ([`max_least`]) of the least gap p_s(k+1) - p_s(k)
+/// is positive. With the certificate's margin m = [`EPS_SEAM`] / 4: over m it is held, under -m it is absent, and
+/// within m of empty it is near: [`same_function`] then compares the two picks on it by how far apart they can be.
+fn orderings_in_box(planes: &[Plane], lo: DVec3, hi: DVec3) -> Orderings {
+    let m = EPS_SEAM / 4.0;
+    let perms: &[&[u8]] = match planes.len() {
+        1 => &[&[0]],
+        2 => &[&[0, 1], &[1, 0]],
+        3 => &[
+            &[0, 1, 2],
+            &[0, 2, 1],
+            &[1, 0, 2],
+            &[1, 2, 0],
+            &[2, 0, 1],
+            &[2, 1, 0],
+        ],
+        _ => &[],
+    };
+    let mut out = Orderings::default();
+    for perm in perms {
+        // gap k: (normal, offset) of p_s(k+1) - p_s(k)
+        let gaps: Vec<(DVec3, f64)> = perm
+            .windows(2)
+            .map(|w| {
+                let (a, b) = (&planes[usize::from(w[0])], &planes[usize::from(w[1])]);
+                (b.n - a.n, b.d - a.d)
+            })
+            .collect();
+        let best = if gaps.is_empty() {
+            f64::INFINITY
+        } else {
+            max_least(&gaps, lo, hi)
+        };
+        if best < -m {
+            continue;
+        }
+        let mut r = vec![0u8; perm.len()];
+        for (rank, &i) in (0u8..).zip(perm.iter()) {
+            r[usize::from(i)] = rank;
+        }
+        if best > m {
+            out.held.push(r);
+        } else {
+            near_count(0);
+            out.near.push((r, gaps));
+        }
+    }
+    out
+}
+
+/// Rounding bound of [`pick_distance`]: the planes' normals are unit, the cells lie within a few units of the origin
+/// and the offsets are a few units, so every value and vertex coordinate is below 8 in magnitude and each takes at most
+/// a few tens of rounded operations (2^-46 each at that size); a vertex from a near-singular 2 x 2 solve can be further
+/// off, and every such error is taken towards a refusal (points within `R_PICK` outside a half-space or a face are
+/// kept, which can only raise B; same only when B + `R_PICK` <= m)
+const R_PICK: f64 = 1e-9;
+
+/// The vertices of the box `lo`..`hi` cut by the half-spaces `g . x - d >= 0` of `cuts` (two at most): the box corners
+/// inside both, each cut plane crossing each of the 12 box edges where it is inside the other, and the line where the
+/// two cut planes meet crossing each of the 6 box faces (points within [`R_PICK`] outside are kept).
+fn region_vertices(cuts: &[(DVec3, f64)], lo: DVec3, hi: DVec3) -> Vec<DVec3> {
+    let corner = |k: u8| {
+        DVec3::new(
+            if k & 1 == 0 { lo.x } else { hi.x },
+            if k & 2 == 0 { lo.y } else { hi.y },
+            if k & 4 == 0 { lo.z } else { hi.z },
+        )
+    };
+    let inside = |x: DVec3, skip: usize| {
+        cuts.iter()
+            .enumerate()
+            .all(|(k, c)| k == skip || c.0.dot(x) - c.1 >= -R_PICK)
+    };
+    let mut out: Vec<DVec3> = (0..8u8)
+        .map(corner)
+        .filter(|&x| inside(x, usize::MAX))
+        .collect();
+    for (k, c) in cuts.iter().enumerate() {
+        for e in 0..8u8 {
+            for bit in [1u8, 2, 4] {
+                if e & bit != 0 {
+                    continue;
+                }
+                let (c0, c1) = (corner(e), corner(e | bit));
+                let (v0, v1) = (c.0.dot(c0) - c.1, c.0.dot(c1) - c.1);
+                if (v0 <= 0.0) != (v1 <= 0.0) {
+                    let x = c0.lerp(c1, v0 / (v0 - v1));
+                    if inside(x, k) {
+                        out.push(x);
+                    }
+                }
+            }
+        }
+    }
+    if let [c1, c2] = cuts {
+        for ax in 0..3 {
+            let (u, v) = ((ax + 1) % 3, (ax + 2) % 3);
+            for fixed in [lo[ax], hi[ax]] {
+                let det = c1.0[u] * c2.0[v] - c1.0[v] * c2.0[u];
+                if det == 0.0 {
+                    continue;
+                }
+                let (r1, r2) = (c1.1 - c1.0[ax] * fixed, c2.1 - c2.0[ax] * fixed);
+                let xu = (r1 * c2.0[v] - r2 * c1.0[v]) / det;
+                let xv = (c1.0[u] * r2 - c2.0[u] * r1) / det;
+                let near = |t: f64, a: usize| t >= lo[a] - R_PICK && t <= hi[a] + R_PICK;
+                if near(xu, u) && near(xv, v) {
+                    let mut x = DVec3::ZERO;
+                    x[ax] = fixed;
+                    x[u] = xu;
+                    x[v] = xv;
+                    out.push(x);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// B: the largest |p_i - p_j| over the part of the box where every gap of a near ordering is at least -m (the vertices
+/// of [`region_vertices`], an affine function's extremes over a polytope being at its vertices).
+fn pick_distance(pi: &Plane, pj: &Plane, gaps: &[(DVec3, f64)], lo: DVec3, hi: DVec3) -> f64 {
+    let m = EPS_SEAM / 4.0;
+    let cuts: Vec<(DVec3, f64)> = gaps.iter().map(|g| (g.0, g.1 - m)).collect();
+    region_vertices(&cuts, lo, hi)
+        .into_iter()
+        .map(|x| (pi.eval(x) - pj.eval(x)).abs())
+        .fold(0.0, law_max_f64)
+}
+
+/// Whether a pick distance `d` counts as within the certificate's margin m: d + [`R_PICK`] <= m, so a `d` within the
+/// rounding bound of m is refused.
+fn within_margin(d: f64) -> bool {
+    d + R_PICK <= EPS_SEAM / 4.0
+}
+
+thread_local! {
+    /// Near orderings: seen by [`orderings_in_box`], resolved (B + R_PICK <= m) and refused by [`same_function`].
+    static NEAR_COUNTS: std::cell::Cell<[usize; 3]> = const { std::cell::Cell::new([0; 3]) };
+}
+
+fn near_count(k: usize) {
+    NEAR_COUNTS.with(|c| {
+        let mut v = c.get();
+        v[k] += 1;
+        c.set(v);
+    });
+}
+
+/// The near-ordering counts of this thread since the last call (seen, resolved, refused), and reset them.
+pub(crate) fn take_near_counts() -> [usize; 3] {
+    NEAR_COUNTS.with(|c| c.replace([0; 3]))
+}
+
+/// Whether two combines are one function on the box ([`orderings_in_box`]): they pick the same plane on every held
+/// ordering, and on every near ordering where they pick different planes i and j, B = [`pick_distance`] satisfies
+/// B + [`R_PICK`] <= m (the two agree within the certificate's margin there, so the alternative adds no error to the
+/// emitted combine). A near ordering with B + R_PICK > m is an Err: the cell is refused, as it cannot tell the two
+/// functions apart within its margin.
+fn same_function(
+    a: Combine,
+    b: Combine,
+    planes: &[Plane],
+    ords: &Orderings,
+    lo: DVec3,
+    hi: DVec3,
+) -> Result<bool, String> {
+    let m = EPS_SEAM / 4.0;
+    if ords.held.iter().any(|r| pick(a, r) != pick(b, r)) {
+        return Ok(false);
+    }
+    for (r, gaps) in &ords.near {
+        let (i, j) = (pick(a, r), pick(b, r));
+        if i == j {
+            continue;
+        }
+        let d = pick_distance(
+            &planes[usize::from(i)],
+            &planes[usize::from(j)],
+            gaps,
+            lo,
+            hi,
+        );
+        if !within_margin(d) {
+            near_count(2);
+            return Err(format!(
+                "on the ordering {r:?}, within {m:e} of empty in the cell, planes {i} and {j} are up to {d:e} apart"
+            ));
+        }
+        near_count(1);
+    }
+    Ok(true)
+}
+
+/// How many distinct functions ([`same_function`]) the combines of [`all_combines`] that certify with the record's
+/// planes and rims make (the build keeps a record only when this is 1: the step's MinMax(a; b, c) and MaxMin(c; a, b)
+/// are one function there).
+fn certifying_functions(
+    rec: &PlaneRecord,
+    facets: &[Vec<Vec<DVec3>>],
+    lo: DVec3,
+    hi: DVec3,
+) -> Result<usize, String> {
+    let ords = orderings_in_box(&rec.planes, lo, hi);
+    let mut reps: Vec<Combine> = Vec::new();
+    for cb in all_combines(rec.planes.len()) {
+        let alt = PlaneRecord {
+            combine: cb,
+            ..rec.clone()
+        };
+        if certify(&alt, facets, lo, hi).is_err() {
+            continue;
+        }
+        let mut seen = false;
+        for &r in &reps {
+            if same_function(r, cb, &rec.planes, &ords, lo, hi)? {
+                seen = true;
+                break;
+            }
+        }
+        if !seen {
+            reps.push(cb);
+        }
+    }
+    Ok(reps.len())
 }
 
 /// The polygon of the plane inside the box.
@@ -998,7 +1553,7 @@ fn rim_lines(segs: &[(Vec<DVec3>, DVec3)], n: DVec3) -> Vec<(Vec<DVec3>, Plane)>
 /// (already clipped: two points each, with the face normal and inner point), or why it cannot be made.
 fn make_record(
     planes: &[Plane],
-    pts: &[Vec<DVec3>],
+    facets: &[Vec<Vec<DVec3>>],
     rims: &[RimSeg],
     lo: DVec3,
     hi: DVec3,
@@ -1007,7 +1562,18 @@ fn make_record(
     if position_bound(h) > GROUP_TOL {
         return Err(format!("cell size {h} over the position bound"));
     }
-    let combine = combine_of(planes, pts).ok_or("a pair of groups crosses inside the cell")?;
+    let combine = combine_by_edges(
+        planes,
+        facets,
+        EdgeRead {
+            band: edge_band(h),
+            along: true,
+            parallel: true,
+            lo,
+            hi,
+        },
+    )?
+    .ok_or("a pair of groups has no single side at a shared edge in the cell")?;
     let q: Vec<Plane> = planes
         .iter()
         .map(|p| quantise(p, c, h).map(|x| x.1))
@@ -1049,8 +1615,23 @@ fn make_record(
             .map(|l| quantise(&l.1, c, h).map(|x| x.1))
             .collect::<Option<_>>()
             .ok_or("a rim plane outside the cell's offset range")?;
-        let rpts: Vec<Vec<DVec3>> = lines.iter().map(|l| l.0.clone()).collect();
-        let cb = combine_of(&rp, &rpts).ok_or("a pair of rim lines crosses inside the cell")?;
+        // each rim line's elements: its segments (rim_lines keeps every segment's two points in order)
+        let segs: Vec<Vec<Vec<DVec3>>> = lines
+            .iter()
+            .map(|l| l.0.chunks(2).map(<[DVec3]>::to_vec).collect())
+            .collect();
+        let cb = combine_by_edges(
+            &rp,
+            &segs,
+            EdgeRead {
+                band: edge_band(h),
+                along: false,
+                parallel: true,
+                lo,
+                hi,
+            },
+        )?
+        .ok_or("a pair of rim lines has no single side at a shared corner in the cell")?;
         rim_combine.push(RimSide::Planes(cb));
         out_rims.extend(rp.into_iter().map(|plane| RimPlane {
             plane,
@@ -1163,10 +1744,6 @@ pub fn build_cell_to(
             Err(format!("{} planes", gs.len()))
         } else {
             let planes: Vec<Plane> = gs.iter().map(|g| g.plane).collect();
-            let pts: Vec<Vec<DVec3>> = gs
-                .iter()
-                .map(|g| g.polys.iter().flatten().copied().collect())
-                .collect();
             let clipped: Vec<RimSeg> = rim_segs
                 .iter()
                 .filter_map(|r| {
@@ -1188,15 +1765,19 @@ pub fn build_cell_to(
                 .filter(|r| (r.b - r.a).length() > 0.0)
                 .collect();
             let facets: Vec<Vec<Vec<DVec3>>> = gs.iter().map(|g| g.polys.clone()).collect();
-            make_record(&planes, &pts, &clipped, lo, hi)
+            make_record(&planes, &facets, &clipped, lo, hi)
                 .and_then(|rec| certify(&rec, &facets, lo, hi).map(|()| rec))
+                .and_then(|rec| match certifying_functions(&rec, &facets, lo, hi)? {
+                    1 => Ok(rec),
+                    k => Err(format!("{k} distinct functions certify")),
+                })
         }
     };
     let why = match attempt {
         Ok(rec) => return Built::Record(rec),
         Err(e) => e,
     };
-    if depth >= d_max {
+    if depth >= d_max || why.starts_with(REFUSED) {
         return Built::Error(why);
     }
     let m = 0.5 * (lo + hi);
@@ -1365,6 +1946,792 @@ mod tests {
         assert!((r.s(DVec3::new(0.05, -0.05, -0.05)) - 0.05).abs() <= QB);
     }
 
+    /// A box standing on a floor, at the foot of one of its vertical edges (the origin): the floor z = 0 outside the
+    /// quadrant x, y > 0 (normal +z, solid below), the box's faces x = 0 for y > 0 (normal -x) and y = 0 for x > 0
+    /// (normal -y), up to z = 1. Solid = {z < 0} or {x > 0, y > 0}, so s = min(z, max(-x, -y)): the box's edge is
+    /// convex, both floor edges concave. `flip` reverses every face (the complement: s = max(-z, min(x, y))).
+    fn box_on_floor(flip: bool) -> Vec<Face> {
+        let v = |x: f64, y: f64, z: f64| DVec3::new(x, y, z);
+        let quads = [
+            quad(
+                v(-1.0, -1.0, 0.0),
+                v(0.0, -1.0, 0.0),
+                v(0.0, 1.0, 0.0),
+                v(-1.0, 1.0, 0.0),
+            ),
+            quad(
+                v(0.0, -1.0, 0.0),
+                v(1.0, -1.0, 0.0),
+                v(1.0, 0.0, 0.0),
+                v(0.0, 0.0, 0.0),
+            ),
+            quad(
+                v(0.0, 0.0, 0.0),
+                v(0.0, 0.0, 1.0),
+                v(0.0, 1.0, 1.0),
+                v(0.0, 1.0, 0.0),
+            ),
+            quad(
+                v(0.0, 0.0, 0.0),
+                v(1.0, 0.0, 0.0),
+                v(1.0, 0.0, 1.0),
+                v(0.0, 0.0, 1.0),
+            ),
+        ];
+        quads
+            .iter()
+            .flatten()
+            .map(|f| {
+                if flip {
+                    Face::new(f.v[0], f.v[2], f.v[1])
+                } else {
+                    Face::new(f.v[0], f.v[1], f.v[2])
+                }
+            })
+            .collect()
+    }
+
+    // oracle: the two mixed corners (closed form, by hand). The box on the floor is s = min(z, max(-x, -y)) (MinMax:
+    // the box edge is the one convex pair); its complement is s = max(-z, min(x, y)) (MaxMin: one concave pair). The
+    // points are where the combine with min and max exchanged has the other sign, and on each face s = 0.
+    #[test]
+    fn mixed_corners_take_min_max_and_max_min() {
+        let (lo, hi) = (DVec3::splat(-0.1), DVec3::splat(0.1));
+        // (point, s of the box on the floor) by hand; the complement's s is the negation
+        let cases = [
+            // inside the box, 0.05 from both box faces and above the floor: min(0.05, max(-0.05, -0.04)) = -0.04
+            (DVec3::new(0.05, 0.04, 0.05), -0.04),
+            // in the air beside the box: min(0.05, max(0.05, -0.04)) = 0.05
+            (DVec3::new(-0.05, 0.04, 0.05), 0.05),
+            // below the floor beside the box: min(-0.03, max(0.05, 0.04)) = -0.03
+            (DVec3::new(-0.05, -0.04, -0.03), -0.03),
+            // in the air at the quadrant opposite the box: min(0.06, max(0.05, 0.04)) = 0.05
+            (DVec3::new(-0.05, -0.04, 0.06), 0.05),
+        ];
+        for flip in [false, true] {
+            let b = build_cell(&box_on_floor(flip), &[], lo, hi, 0);
+            let r = rec_of(&b);
+            let sign = if flip { -1.0 } else { 1.0 };
+            if flip {
+                assert!(matches!(r.combine, Combine::MaxMin(..)), "{:?}", r.combine);
+            } else {
+                assert!(matches!(r.combine, Combine::MinMax(..)), "{:?}", r.combine);
+            }
+            for (x, s_box) in cases {
+                let want = sign * s_box;
+                assert!(
+                    (r.s(x) - want).abs() <= QB,
+                    "flip {flip}: s({x}) = {} want {want}",
+                    r.s(x)
+                );
+            }
+            for x in [
+                DVec3::new(-0.05, 0.04, 0.0),
+                DVec3::new(0.0, 0.05, 0.03),
+                DVec3::new(0.05, 0.0, 0.03),
+            ] {
+                assert!(
+                    r.s(x).abs() <= QB,
+                    "flip {flip}: s({x}) = {} on a face",
+                    r.s(x)
+                );
+            }
+        }
+    }
+
+    // oracle: a box standing on a floor (closed form above) has one vertex where the three planes meet. Whether the
+    // vertex is at the cell's centre or off it, the cell holding it builds with at most one split and no error: the
+    // edge rule reads each pair at its shared edge, and of the 8 combines of 3 planes exactly the hand-derived one
+    // certifies (printed per case)
+    #[test]
+    fn a_box_corner_on_a_floor_builds_off_centre() {
+        let mut failed: Vec<String> = Vec::new();
+        let mut run = 0usize;
+        for flip in [false, true] {
+            let faces = box_on_floor(flip);
+            for off in [DVec3::ZERO, DVec3::new(0.031, 0.017, 0.011)] {
+                run += 1;
+                let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let (lo, hi) = (DVec3::splat(-0.1) - off, DVec3::splat(0.1) - off);
+                    let b = build_cell(&faces, &[], lo, hi, 0);
+                    let st = b.stats();
+                    let polys: Vec<(Vec<DVec3>, DVec3)> = faces
+                        .iter()
+                        .filter_map(|f| {
+                            let p = clip_box(&f.v, lo, hi);
+                            (p.len() >= 3 && area(&p) > 0.0).then_some((p, f.n))
+                        })
+                        .collect();
+                    let facets: Vec<Vec<Vec<DVec3>>> =
+                        group(polys).into_iter().map(|g| g.polys).collect();
+                    let certifying = match &b {
+                        Built::Record(r) => {
+                            certifying_functions(r, &facets, lo, hi).expect("orderings in the cell")
+                        }
+                        _ => 0,
+                    };
+                    eprintln!("box corner flip {flip} off {off}: {st:?}, distinct functions certifying at the root {certifying}");
+                    assert!(
+                        st.errors == 0 && st.depth <= 1,
+                        "flip {flip} off {off}: {st:?}"
+                    );
+                }));
+                if let Err(e) = res {
+                    let why = e
+                        .downcast_ref::<String>()
+                        .cloned()
+                        .or_else(|| e.downcast_ref::<&str>().map(|t| (*t).to_string()))
+                        .unwrap_or_default();
+                    failed.push(format!("flip {flip} off {off}: {why}"));
+                }
+            }
+        }
+        assert!(run > 0, "no variant ran");
+        assert!(
+            failed.is_empty(),
+            "{} of {run} variants failed: {failed:#?}",
+            failed.len()
+        );
+    }
+
+    /// A plane with a normal in the x-y plane, `n . x - d`.
+    fn xy_plane(x: f64, y: f64, d: f64) -> Plane {
+        Plane {
+            n: DVec3::new(x, y, 0.0),
+            d,
+        }
+    }
+
+    /// Whether `a` and `b` are one function on the box, with the orderings read from `planes` there.
+    fn one_function(
+        a: Combine,
+        b: Combine,
+        planes: &[Plane],
+        lo: DVec3,
+        hi: DVec3,
+    ) -> Result<bool, String> {
+        same_function(a, b, planes, &orderings_in_box(planes, lo, hi), lo, hi)
+    }
+
+    // oracle by hand: P0 = -0.6x - 0.8y - 0.2, P1 = 0.8x - 0.6y - 0.3, P2 = x - 0.45 on the unit box. At each of the 8
+    // corners P1 lies strictly between P0 and P2, so max(P1, min(P0, P2)) and min(P1, max(P0, P2)) both give P1 there,
+    // while at (0.5, 0, z) P0 = -0.5 < P2 = 0.05 < P1 = 0.1 and they give 0.1 and 0.05: two functions that no box corner
+    // tells apart, and the orderings do
+    #[test]
+    fn combines_no_box_corner_tells_apart_are_two_functions() {
+        let planes = [
+            xy_plane(-0.6, -0.8, 0.2),
+            xy_plane(0.8, -0.6, 0.3),
+            xy_plane(1.0, 0.0, 0.45),
+        ];
+        let (lo, hi) = (DVec3::ZERO, DVec3::ONE);
+        for k in 0..8u8 {
+            let c = DVec3::new(
+                f64::from(k & 1),
+                f64::from((k >> 1) & 1),
+                f64::from((k >> 2) & 1),
+            );
+            let v = planes.map(|p| p.eval(c));
+            assert!(
+                (v[0] < v[1] && v[1] < v[2]) || (v[2] < v[1] && v[1] < v[0]),
+                "corner {c}: {v:?}"
+            );
+        }
+        let v = planes.map(|p| p.eval(DVec3::new(0.5, 0.0, 0.5)));
+        assert!(v[0] < v[2] && v[2] < v[1], "{v:?}");
+        let same = one_function(
+            Combine::MaxMin(1, 0, 2),
+            Combine::MinMax(1, 0, 2),
+            &planes,
+            lo,
+            hi,
+        );
+        assert_eq!(same, Ok(false));
+    }
+
+    // oracle by hand: the step's MinMax(a; b, c) and MaxMin(c; a, b) are one function on its cell: c = a - H
+    // throughout, and for b below c, between, or above a both give c, b, a; Max3 is another function
+    #[test]
+    fn the_steps_two_trees_are_one_function() {
+        const H: f64 = 0.1;
+        let step = [
+            Plane {
+                n: DVec3::Z,
+                d: 0.0,
+            },
+            Plane {
+                n: -DVec3::X,
+                d: 0.0,
+            },
+            Plane { n: DVec3::Z, d: H },
+        ];
+        let (lo, hi) = (DVec3::new(-0.1, -0.1, -0.05), DVec3::new(0.1, 0.1, 0.15));
+        let same = one_function(
+            Combine::MinMax(0, 1, 2),
+            Combine::MaxMin(2, 0, 1),
+            &step,
+            lo,
+            hi,
+        );
+        assert_eq!(same, Ok(true));
+        let other = one_function(Combine::MinMax(0, 1, 2), Combine::Max3, &step, lo, hi);
+        assert_eq!(other, Ok(false));
+    }
+
+    // one ordering only: Q0 = -0.8x + 0.6y - 0.5, Q1 = -0.8x - 0.6y + 0.25, Q2 = -0.6x - 0.8y on the unit box. By hand
+    // over the 6 orderings, max(Q0, min(Q1, Q2)) and min(Q1, max(Q0, Q2)) differ on Q1 < Q0 < Q2, Q1 < Q2 < Q0 and
+    // Q2 < Q1 < Q0. Q2 - Q1 = 0.2(x - y) - 0.25 <= -0.05 on the box, so Q1 is never the lowest and only Q2 < Q1 < Q0 is
+    // left; it holds at (0.5, 0.8, z): Q0 = -0.42, Q1 = -0.63, Q2 = -0.94
+    #[test]
+    fn combines_differing_on_one_ordering_only_are_two_functions() {
+        let planes = [
+            xy_plane(-0.8, 0.6, 0.5),
+            xy_plane(-0.8, -0.6, -0.25),
+            xy_plane(-0.6, -0.8, 0.0),
+        ];
+        let (lo, hi) = (DVec3::ZERO, DVec3::ONE);
+        let v = planes.map(|p| p.eval(DVec3::new(0.5, 0.8, 0.5)));
+        assert!(v[2] < v[1] && v[1] < v[0], "{v:?}");
+        let ords = orderings_in_box(&planes, lo, hi);
+        assert!(ords.held.contains(&vec![2, 1, 0]), "{ords:?}");
+        let same = one_function(
+            Combine::MaxMin(0, 1, 2),
+            Combine::MinMax(1, 0, 2),
+            &planes,
+            lo,
+            hi,
+        );
+        assert_eq!(same, Ok(false));
+    }
+
+    // oracle: exact rational arithmetic outside the crate (Python fractions, the same linear program over the box
+    // vertices). Planes on the unit box: P0 = -0.8x + 0.6y - 0.975, P1 = x - 0.375, P2 = -0.8y + 0.6z + 0.05. The
+    // orderings held (least gap over m = 0.0025): 0<1<2 (489/560), 0<2<1 (453/440), 2<0<1 (27/104), and on each of them
+    // max(P0, min(P1, P2)) and min(P1, max(P0, P2)) pick the same plane (1, 2, 0). The orderings 1<0<2, 1<2<0 and
+    // 2<1<0 are near (least gap exactly 0), and on each the first picks P0 and the second P1. On the part of the box
+    // where every gap of 1<2<0 is at least -m, P0 - P1 = g1 + g2 reaches -2m = -0.005 (P0 and P1 are not adjacent
+    // there), more than m: the cell cannot tell the two apart within its margin, so it is refused (the near orderings
+    // 1<0<2 and 2<1<0 reach exactly m, which alone would not refuse)
+    #[test]
+    fn a_near_ordering_whose_picks_can_be_more_than_m_apart_is_refused() {
+        let planes = [
+            xy_plane(-0.8, 0.6, 0.975),
+            xy_plane(1.0, 0.0, 0.375),
+            Plane {
+                n: DVec3::new(0.0, -0.8, 0.6),
+                d: -0.05,
+            },
+        ];
+        let (lo, hi) = (DVec3::ZERO, DVec3::ONE);
+        let ords = orderings_in_box(&planes, lo, hi);
+        assert_eq!(ords.held.len(), 3, "{ords:?}");
+        assert_eq!(ords.near.len(), 3, "{ords:?}");
+        for r in &ords.held {
+            assert_eq!(
+                pick(Combine::MaxMin(0, 1, 2), r),
+                pick(Combine::MinMax(1, 0, 2), r),
+                "held {r:?}"
+            );
+        }
+        let same = one_function(
+            Combine::MaxMin(0, 1, 2),
+            Combine::MinMax(1, 0, 2),
+            &planes,
+            lo,
+            hi,
+        );
+        assert!(same.is_err(), "{same:?}");
+    }
+
+    // the X's cell at depth 5 (a = z - 0.003, b = y - 0.004 on [0, 0.003125] x [0.003125, 0.00625] x [0, 0.003125]): by
+    // the box corners b < a reaches only 1.0e-3, within m, and a < b 5.25e-3. The near ordering is kept, not refused:
+    // Max2 and Min2 already differ on the held a < b, so they are two functions and the near one is not read
+    #[test]
+    fn two_planes_on_a_near_ordering_are_not_refused() {
+        let planes = [
+            Plane {
+                n: DVec3::Z,
+                d: 0.003,
+            },
+            Plane {
+                n: DVec3::Y,
+                d: 0.004,
+            },
+        ];
+        let (lo, hi) = (
+            DVec3::new(0.0, 0.003125, 0.0),
+            DVec3::new(0.003125, 0.00625, 0.003125),
+        );
+        let ords = orderings_in_box(&planes, lo, hi);
+        assert_eq!((ords.held.len(), ords.near.len()), (1, 1), "{ords:?}");
+        assert_eq!(ords.held, vec![vec![0, 1]], "a < b held");
+        assert_eq!(
+            one_function(Combine::Max2, Combine::Min2, &planes, lo, hi),
+            Ok(false)
+        );
+    }
+
+    /// The facets of the groups of `faces` in the box, as the build reads them.
+    fn facets_in(faces: &[Face], lo: DVec3, hi: DVec3) -> Vec<Vec<Vec<DVec3>>> {
+        let polys: Vec<(Vec<DVec3>, DVec3)> = faces
+            .iter()
+            .filter_map(|f| {
+                let p = clip_box(&f.v, lo, hi);
+                (p.len() >= 3 && area(&p) > 0.0).then_some((p, f.n))
+            })
+            .collect();
+        group(polys).into_iter().map(|g| g.polys).collect()
+    }
+
+    /// The rectangle `z = z0 + tilt * x` for x in `xs`, y in [-1, 1], facing `up` (+z) or down.
+    fn z_rect(z0: f64, tilt: f64, xs: (f64, f64), up: bool) -> [Face; 2] {
+        let v = |x: f64, y: f64| DVec3::new(x, y, z0 + tilt * x);
+        let want = if up { DVec3::Z } else { -DVec3::Z };
+        quad_to(
+            v(xs.0, -1.0),
+            v(xs.1, -1.0),
+            v(xs.1, 1.0),
+            v(xs.0, 1.0),
+            want,
+        )
+    }
+
+    /// The rectangle x = 0 for z in `zs`, y in [-1, 1], facing +x or -x.
+    fn x0_rect(zs: (f64, f64), plus: bool) -> [Face; 2] {
+        let v = |y: f64, z: f64| DVec3::new(0.0, y, z);
+        let want = if plus { DVec3::X } else { -DVec3::X };
+        quad_to(
+            v(-1.0, zs.0),
+            v(1.0, zs.0),
+            v(1.0, zs.1),
+            v(-1.0, zs.1),
+            want,
+        )
+    }
+
+    // oracle: parallel pairs, combines written by hand from each solid, half thickness T = 0.03, cell
+    // [-0.1, 0.1]^3. T1 a slab |z| < T: max(z - T, -z - T). T2 a gap, solid at |z| > T: min(T - z, z + T). T3 two faces
+    // facing +z at z = +-T: no combine at the root (split). T4 a plate |z| < T for x < 0 meeting a wall x > 0:
+    // min(-x, max(z - T, -z - T)). T5 the plate's end, solid x < 0, |z| < T: max(x, z - T, -z - T); and two plates
+    // |z| > T for x < 0 (a gap with a convex cap): max(x, min(T - z, z + T)). T6 T1, T2 and T4 with one face tilted
+    // 1e-9 rad: the same. T7 a slab 0.5 GROUP_TOL thick: refused at the root, not split. Each record is at depth 0, its
+    // s is the closed form on a grid within the quantisation bound, and one function certifies
+    /// A name, the faces, the closed form by hand, and the combine it must take.
+    type ParallelCase = (
+        &'static str,
+        Vec<Face>,
+        fn(DVec3) -> f64,
+        fn(&Combine) -> bool,
+    );
+
+    /// Half the thickness of the parallel cases.
+    const T: f64 = 0.03;
+
+    /// The cell of the parallel cases.
+    const PARALLEL_CELL: (DVec3, DVec3) = (DVec3::splat(-0.1), DVec3::splat(0.1));
+
+    /// The parallel cases with a record at the root (T1, T2, T4, T5, T6).
+    fn parallel_cases() -> Vec<ParallelCase> {
+        let all = (-1.0, 1.0);
+        let neg = (-1.0, 0.0);
+        vec![
+            (
+                "T1 slab",
+                [z_rect(T, 0.0, all, true), z_rect(-T, 0.0, all, false)].concat(),
+                |x| (x.z - T).max(-x.z - T),
+                |c| *c == Combine::Max2,
+            ),
+            (
+                "T2 gap",
+                [z_rect(T, 0.0, all, false), z_rect(-T, 0.0, all, true)].concat(),
+                |x| (T - x.z).min(x.z + T),
+                |c| *c == Combine::Min2,
+            ),
+            (
+                "T4 plate meets wall",
+                [
+                    z_rect(T, 0.0, neg, true),
+                    z_rect(-T, 0.0, neg, false),
+                    x0_rect((T, 1.0), false),
+                    x0_rect((-1.0, -T), false),
+                ]
+                .concat(),
+                |x| (-x.x).min((x.z - T).max(-x.z - T)),
+                |c| matches!(c, Combine::MinMax(..)),
+            ),
+            (
+                "T5 plate end",
+                [
+                    z_rect(T, 0.0, neg, true),
+                    z_rect(-T, 0.0, neg, false),
+                    x0_rect((-T, T), true),
+                ]
+                .concat(),
+                |x| x.x.max(x.z - T).max(-x.z - T),
+                |c| *c == Combine::Max3,
+            ),
+            (
+                "T5 gap with a convex cap",
+                [
+                    z_rect(T, 0.0, neg, false),
+                    z_rect(-T, 0.0, neg, true),
+                    x0_rect((T, 1.0), true),
+                    x0_rect((-1.0, -T), true),
+                ]
+                .concat(),
+                |x| x.x.max((T - x.z).min(x.z + T)),
+                |c| matches!(c, Combine::MaxMin(..)),
+            ),
+            (
+                "T6 slab tilted",
+                [z_rect(T, 1e-9, all, true), z_rect(-T, 0.0, all, false)].concat(),
+                |x| (x.z - T).max(-x.z - T),
+                |c| *c == Combine::Max2,
+            ),
+            (
+                "T6 gap tilted",
+                [z_rect(T, 1e-9, all, false), z_rect(-T, 0.0, all, true)].concat(),
+                |x| (T - x.z).min(x.z + T),
+                |c| *c == Combine::Min2,
+            ),
+            (
+                "T6 plate meets wall tilted",
+                [
+                    z_rect(T, 1e-9, neg, true),
+                    z_rect(-T, 0.0, neg, false),
+                    x0_rect((T, 1.0), false),
+                    x0_rect((-1.0, -T), false),
+                ]
+                .concat(),
+                |x| (-x.x).min((x.z - T).max(-x.z - T)),
+                |c| matches!(c, Combine::MinMax(..)),
+            ),
+        ]
+    }
+
+    /// Build the parallel case `name` and check it: a record at the root with the combine it must take, one function
+    /// certifying, and s the closed form on the grid within the quantisation bound.
+    fn parallel_case(name: &str) {
+        let (lo, hi) = PARALLEL_CELL;
+        let Some((name, faces, form, want)) = parallel_cases().into_iter().find(|c| c.0 == name)
+        else {
+            panic!("no parallel case {name}");
+        };
+        {
+            take_near_counts();
+            let b = build_cell(&faces, &[], lo, hi, 0);
+            let st = b.stats();
+            let [seen, resolved, refused] = take_near_counts();
+            eprintln!("parallel {name}: {st:?}, near orderings seen {seen} resolved {resolved} refused {refused}");
+            let r = match &b {
+                Built::Record(r) => r,
+                other => panic!("{name}: expected a record at the root, got {other:?}"),
+            };
+            assert!(want(&r.combine), "{name}: {:?}", r.combine);
+            let k = certifying_functions(r, &facets_in(&faces, lo, hi), lo, hi).expect("orderings");
+            assert_eq!(k, 1, "{name}: {k} functions certify");
+            for x in grid(lo, hi) {
+                assert!(
+                    (r.s(x) - form(x)).abs() <= QB,
+                    "{name}: s({x}) = {} want {}",
+                    r.s(x),
+                    form(x)
+                );
+            }
+        }
+    }
+
+    /// Every parallel case has its own test below.
+    const PARALLEL_NAMES: [&str; 8] = [
+        "T1 slab",
+        "T2 gap",
+        "T4 plate meets wall",
+        "T5 plate end",
+        "T5 gap with a convex cap",
+        "T6 slab tilted",
+        "T6 gap tilted",
+        "T6 plate meets wall tilted",
+    ];
+
+    #[test]
+    fn every_parallel_case_has_its_test() {
+        let names: Vec<&str> = parallel_cases().iter().map(|c| c.0).collect();
+        assert_eq!(names, PARALLEL_NAMES, "the list of parallel tests");
+    }
+
+    #[test]
+    fn parallel_t1_slab() {
+        parallel_case("T1 slab");
+    }
+
+    #[test]
+    fn parallel_t2_gap() {
+        parallel_case("T2 gap");
+    }
+
+    #[test]
+    fn parallel_t4_plate_meets_wall() {
+        parallel_case("T4 plate meets wall");
+    }
+
+    #[test]
+    fn parallel_t5_plate_end() {
+        parallel_case("T5 plate end");
+    }
+
+    #[test]
+    fn parallel_t5_gap_with_a_convex_cap() {
+        parallel_case("T5 gap with a convex cap");
+    }
+
+    #[test]
+    fn parallel_t6_slab_tilted() {
+        parallel_case("T6 slab tilted");
+    }
+
+    #[test]
+    fn parallel_t6_gap_tilted() {
+        parallel_case("T6 gap tilted");
+    }
+
+    #[test]
+    fn parallel_t6_plate_meets_wall_tilted() {
+        parallel_case("T6 plate meets wall tilted");
+    }
+
+    // T3: two faces facing +z: neither convex nor concave, so the root splits (and the step, the same
+    // pair with a riser, takes the chain)
+    #[test]
+    fn parallel_t3_same_facing_splits() {
+        let (lo, hi) = PARALLEL_CELL;
+        let all = (-1.0, 1.0);
+        let same = [z_rect(T, 0.0, all, true), z_rect(-T, 0.0, all, true)].concat();
+        let b = build_cell(&same, &[], lo, hi, 0);
+        assert!(matches!(b, Built::Split(_)), "T3: {:?}", b.stats());
+        assert_eq!(b.stats().errors, 0, "T3: {:?}", b.stats());
+    }
+
+    // T7: a slab 0.5 GROUP_TOL thick is refused at the root with its reason, not split to D_MAX
+    #[test]
+    fn parallel_t7_a_thin_slab_is_refused_at_the_root() {
+        let (lo, hi) = PARALLEL_CELL;
+        let all = (-1.0, 1.0);
+        let thin = [
+            z_rect(0.25 * GROUP_TOL, 0.0, all, true),
+            z_rect(-0.25 * GROUP_TOL, 0.0, all, false),
+        ]
+        .concat();
+        match build_cell(&thin, &[], lo, hi, 0) {
+            Built::Error(why) => assert!(why.starts_with(REFUSED), "T7: {why}"),
+            other => panic!(
+                "T7: expected a refusal at the root, got {:?}",
+                other.stats()
+            ),
+        }
+    }
+
+    /// A name, three segments (p, q, outward normal) in (u, v), and the closed form of the combine.
+    type Profile = (
+        &'static str,
+        [((f64, f64), (f64, f64), (f64, f64)); 3],
+        fn(f64, f64) -> f64,
+    );
+
+    /// The step and straddle profiles (height `H` at the corner b), in the coordinates (u, v) of a plane:
+    /// a: v = 0 for u < 0 (solid below), b: u = 0 for v in [0, H] (solid towards u > 0), and c from (0, H) out to
+    /// u = 1: v = H (the step, c parallel to a) or v = H + 2u (the straddle: c's line crosses a's at u = -H / 2,
+    /// inside the cell, outside the region). Each: (segments (p, q, outward normal), the closed form by hand of the
+    /// combine, which is min(v, max(-u, c(u, v))): a-b is concave, b-c convex, a and c do not meet in the region).
+    fn chain_profiles() -> [Profile; 2] {
+        const H: f64 = 0.1;
+        const R5: f64 = 2.236_067_977_499_79;
+        [
+            (
+                "step",
+                [
+                    ((-1.0, 0.0), (0.0, 0.0), (0.0, 1.0)),
+                    ((0.0, 0.0), (0.0, H), (-1.0, 0.0)),
+                    ((0.0, H), (1.0, H), (0.0, 1.0)),
+                ],
+                |u, v| v.min((-u).max(v - H)),
+            ),
+            (
+                "straddle",
+                [
+                    ((-1.0, 0.0), (0.0, 0.0), (0.0, 1.0)),
+                    ((0.0, 0.0), (0.0, H), (-1.0, 0.0)),
+                    ((0.0, H), (1.0, H + 2.0), (-2.0 / R5, 1.0 / R5)),
+                ],
+                |u, v| v.min((-u).max((v - H - 2.0 * u) / R5)),
+            ),
+        ]
+    }
+
+    /// The two faces of the quad a b c d, wound so their normal points along `want`.
+    fn quad_to(a: DVec3, b: DVec3, c: DVec3, d: DVec3, want: DVec3) -> [Face; 2] {
+        let f = quad(a, b, c, d);
+        if f[0].n.dot(want) > 0.0 {
+            f
+        } else {
+            quad(a, d, c, b)
+        }
+    }
+
+    /// The grid of 5 x 5 x 5 points inside the box.
+    fn grid(lo: DVec3, hi: DVec3) -> Vec<DVec3> {
+        let mut v = Vec::new();
+        for i in 0..5 {
+            for j in 0..5 {
+                for k in 0..5 {
+                    let f = |n: i32| (f64::from(n) + 0.5) / 5.0;
+                    v.push(lo + (hi - lo) * DVec3::new(f(i), f(j), f(k)));
+                }
+            }
+        }
+        v
+    }
+
+    // oracle: a step and a straddle outline (closed forms by hand in chain_profiles) and their complements (s negated:
+    // max(-v, min(u, -c))), as surface planes (the profile in x-z extruded along y) and as rim outlines (the profile
+    // in x-y bounding a flat sheet z = 0). The cell holds both corners and, for the straddle, the point where c's line
+    // crosses a's; a and c have no shared edge in either. Each builds one record at depth 0 with no error (for the
+    // step both readings of the chain certify and are one function), the straddle's combine is MinMax (MaxMin for the
+    // complement), and its s (surface) or d_b (outline) on a grid of the cell is the closed form within the
+    // quantisation bound. Whole-set convexity refuses a-c in all of them; without the chain inference the
+    // cells split
+    #[test]
+    fn steps_and_straddles_combine_by_their_chain_of_edges() {
+        let (lo, hi) = (DVec3::new(-0.1, -0.1, -0.05), DVec3::new(0.1, 0.1, 0.15));
+        let (lo_r, hi_r) = (DVec3::new(-0.1, -0.05, -0.1), DVec3::new(0.1, 0.15, 0.1));
+        let mut failed: Vec<String> = Vec::new();
+        let mut run = 0usize;
+        for (name, segs, form) in chain_profiles() {
+            for flip in [false, true] {
+                run += 1;
+                let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let sign = if flip { -1.0 } else { 1.0 };
+                    // surface: (u, v) = (x, z), extruded along y
+                    let faces: Vec<Face> = segs
+                        .iter()
+                        .flat_map(|&((pu, pv), (qu, qv), (nu, nv))| {
+                            quad_to(
+                                DVec3::new(pu, -1.0, pv),
+                                DVec3::new(qu, -1.0, qv),
+                                DVec3::new(qu, 1.0, qv),
+                                DVec3::new(pu, 1.0, pv),
+                                DVec3::new(nu, 0.0, nv) * sign,
+                            )
+                        })
+                        .collect();
+                    let b = build_cell(&faces, &[], lo, hi, 0);
+                    let st = b.stats();
+                    eprintln!("chain {name} surface flip {flip}: {st:?}");
+                    assert!(
+                        st.errors == 0 && st.depth == 0,
+                        "{name} surface flip {flip}: {st:?}"
+                    );
+                    let r = rec_of(&b);
+                    // the step's two readings (from a's end and from c's) are one function: only the straddle fixes the label
+                    if name == "straddle" {
+                        if flip {
+                            assert!(
+                                matches!(r.combine, Combine::MaxMin(..)),
+                                "{name}: {:?}",
+                                r.combine
+                            );
+                        } else {
+                            assert!(
+                                matches!(r.combine, Combine::MinMax(..)),
+                                "{name}: {:?}",
+                                r.combine
+                            );
+                        }
+                    }
+                    for x in grid(lo, hi) {
+                        let want = sign * form(x.x, x.z);
+                        assert!(
+                            (r.s(x) - want).abs() <= QB,
+                            "{name} surface flip {flip}: s({x}) = {} want {want}",
+                            r.s(x)
+                        );
+                    }
+                    // outline: (u, v) = (x, y), the sheet z = 0 on the side opposite the outward normal
+                    let rims: Vec<RimSeg> = segs
+                        .iter()
+                        .map(|&((pu, pv), (qu, qv), (nu, nv))| {
+                            let (a, b) = (DVec3::new(pu, pv, 0.0), DVec3::new(qu, qv, 0.0));
+                            RimSeg {
+                                a,
+                                b,
+                                n: DVec3::Z,
+                                inner: 0.5 * (a + b) - DVec3::new(nu, nv, 0.0) * (0.5 * sign),
+                            }
+                        })
+                        .collect();
+                    // the sheet: the side of the outline opposite the outward normal, as two convex pieces (the part
+                    // beside a, the part beside c), out to u in [-1, 1], v in [-1, 3]
+                    let end = segs[2].1;
+                    let pieces: [Vec<(f64, f64)>; 2] = if flip {
+                        [
+                            vec![(-1.0, 0.0), (0.0, 0.0), (0.0, 3.0), (-1.0, 3.0)],
+                            vec![(0.0, 0.1), end, (1.0, 3.0), (0.0, 3.0)],
+                        ]
+                    } else {
+                        [
+                            vec![(-1.0, -1.0), (0.0, -1.0), (0.0, 0.0), (-1.0, 0.0)],
+                            vec![(0.0, -1.0), (1.0, -1.0), end, (0.0, 0.1)],
+                        ]
+                    };
+                    let sheet: Vec<Face> = pieces
+                        .iter()
+                        .flat_map(|pc| {
+                            let v = |k: usize| DVec3::new(pc[k].0, pc[k].1, 0.0);
+                            quad_to(v(0), v(1), v(2), v(3), DVec3::Z)
+                        })
+                        .collect();
+                    let b = build_cell(&sheet, &rims, lo_r, hi_r, 0);
+                    let st = b.stats();
+                    eprintln!("chain {name} outline flip {flip}: {st:?}");
+                    assert!(
+                        st.errors == 0 && st.depth == 0,
+                        "{name} outline flip {flip}: {st:?}"
+                    );
+                    let r = rec_of(&b);
+                    let cb = r.rim_combine_of(0);
+                    if name == "straddle" {
+                        if flip {
+                            assert!(matches!(cb, Some(Combine::MaxMin(..))), "{name}: {cb:?}");
+                        } else {
+                            assert!(matches!(cb, Some(Combine::MinMax(..))), "{name}: {cb:?}");
+                        }
+                    }
+                    for x in grid(lo_r, hi_r) {
+                        let want = sign * form(x.x, x.y);
+                        assert!(
+                            (r.d_b(x) - want).abs() <= QB,
+                            "{name} outline flip {flip}: d_b({x}) = {} want {want}",
+                            r.d_b(x)
+                        );
+                    }
+                }));
+                if let Err(e) = res {
+                    let why = e
+                        .downcast_ref::<String>()
+                        .cloned()
+                        .or_else(|| e.downcast_ref::<&str>().map(|t| (*t).to_string()))
+                        .unwrap_or_default();
+                    failed.push(format!("{name} flip {flip}: {why}"));
+                }
+            }
+        }
+        assert!(run > 0, "no variant ran");
+        assert!(
+            failed.is_empty(),
+            "{} of {run} variants failed: {failed:#?}",
+            failed.len()
+        );
+    }
+
     // a curved ridge (a roof of two cylinders of radius 2, each tangent at the crest line x-axis to a plane tilted 30 deg,
     // dihedral 120 deg) terminates within D_MAX with 0 errors
     #[test]
@@ -1427,42 +2794,62 @@ mod tests {
         assert!(st.depth >= 1 && st.depth <= D_MAX, "{st:?}");
     }
 
+    /// A square layer z = `z` over [-1, 2]^2, facing +z (`up`) or -z.
+    fn layer(z: f64, up: bool) -> Vec<Face> {
+        let (a, b, c, d) = (
+            DVec3::new(-1.0, -1.0, z),
+            DVec3::new(2.0, -1.0, z),
+            DVec3::new(2.0, 2.0, z),
+            DVec3::new(-1.0, 2.0, z),
+        );
+        if up {
+            quad(a, b, c, d).to_vec()
+        } else {
+            quad(a, d, c, b).to_vec()
+        }
+    }
+
+    /// The cell the stacked layers are built in.
+    const LAYER_CELL: (DVec3, DVec3) = (DVec3::new(0.0, 0.0, -0.05), DVec3::new(0.1, 0.1, 0.05));
+
     // two layers facing the same way 0.02 apart separate into different children once the cell is smaller than the gap
-    // (0 errors); back-to-back layers are max of 2 planes (a slab); a sheet crossing itself (an X of two planes) has no
-    // convex or concave pair until the cell is below GROUP_TOL, where max of the two planes is within the certified bound
+    // (0 errors)
     #[test]
-    fn stacked_layers_split_apart_a_slab_is_two_planes_and_a_self_crossing_certifies_at_depth() {
-        let sq = |z: f64, up: bool| {
-            let (a, b, c, d) = (
-                DVec3::new(-1.0, -1.0, z),
-                DVec3::new(2.0, -1.0, z),
-                DVec3::new(2.0, 2.0, z),
-                DVec3::new(-1.0, 2.0, z),
-            );
-            if up {
-                quad(a, b, c, d).to_vec()
-            } else {
-                quad(a, d, c, b).to_vec()
-            }
-        };
-        let (lo, hi) = (DVec3::new(0.0, 0.0, -0.05), DVec3::new(0.1, 0.1, 0.05));
-        let mut same = sq(0.0, true);
-        same.extend(sq(-0.02, true));
+    fn layers_facing_the_same_way_split_apart() {
+        let (lo, hi) = LAYER_CELL;
+        let mut same = layer(0.0, true);
+        same.extend(layer(-0.02, true));
         let st = build_cell(&same, &[], lo, hi, 0).stats();
+        eprintln!("same-facing layers: {st:?}");
         assert!(st.errors == 0 && st.depth >= 2, "{st:?}");
-        let mut slab = sq(0.0, true);
-        slab.extend(sq(-0.02, false));
+    }
+
+    // oracle by hand: back-to-back layers are max of 2 planes (a slab), s = max(z, -z - 0.02): 0 on both layers,
+    // -0.01 midway
+    #[test]
+    fn back_to_back_layers_are_a_slab_of_two_planes() {
+        let (lo, hi) = LAYER_CELL;
+        let mut slab = layer(0.0, true);
+        slab.extend(layer(-0.02, false));
         let b = build_cell(&slab, &[], lo, hi, 0);
+        eprintln!("slab: {:?}", b.stats());
         let r = rec_of(&b);
         assert_eq!(r.combine, Combine::Max2);
-        // by hand: s = max(z, -z - 0.02); 0 on both layers, -0.01 midway
         assert!(
             r.s(DVec3::new(0.05, 0.05, 0.0)).abs() <= QB
                 && r.s(DVec3::new(0.05, 0.05, -0.02)).abs() <= QB
         );
         assert!((r.s(DVec3::new(0.05, 0.05, -0.01)) + 0.01).abs() <= QB);
-        // the X: z = 0.003 (normal +z) and y = 0.004 (normal +y), both through the whole box, crossing off the split grid
-        let mut x = sq(0.003, true);
+    }
+
+    // a sheet crossing itself (an X of two planes, z = 0.003 facing +z and y = 0.004 facing +y, through the whole box,
+    // crossing off the split grid) has no convex or concave pair until the cell is below GROUP_TOL, where max of the two
+    // planes stays within 2 GROUP_TOL of both facets, so the X certifies at depth (measured before the ordering form:
+    // depth 5, 0 errors)
+    #[test]
+    fn a_self_crossing_certifies_at_depth() {
+        let (lo, hi) = LAYER_CELL;
+        let mut x = layer(0.003, true);
         let (a, b2, c, d) = (
             DVec3::new(-1.0, 0.004, -1.0),
             DVec3::new(2.0, 0.004, -1.0),
@@ -1471,11 +2858,212 @@ mod tests {
         );
         x.extend(quad(a, d, c, b2));
         assert!(x[2].n.y > 0.99, "the second plane's normal is +y");
-        // once the cell holding the crossing line is smaller than about GROUP_TOL, max of the two planes stays within
-        // 2 GROUP_TOL of both facets there, so the X also certifies (measured: no build error at D_MAX)
         let st = build_cell(&x, &[], lo, hi, 0).stats();
         eprintln!("self-crossing X: {st:?}");
         assert!(st.errors == 0 && st.depth >= 1, "{st:?}");
+    }
+
+    // oracle: exact rational arithmetic outside the crate (Python fractions, the vertices of the region listed by
+    // hand-written enumeration). On the unit box with the near ordering's two cuts -0.8x + 0.6y >= 0.4 and
+    // -0.8y + 0.6z >= 0.05 (the gaps' offsets are these plus m, as the ordering form passes them), p_i - p_j =
+    // 0.8x - 0.6z + 0.6 is 0 at every corner and edge-cut vertex of the region, and 1/60 at the line-face vertex
+    // (1/64, 11/16, 1) (the other line-face vertex (0, 2/3, 35/36) also gives 0): B = 1/60 > m only through the line
+    // where the two cut planes meet the face z = 1
+    #[test]
+    fn the_pick_distance_reaches_a_line_face_vertex() {
+        let m = EPS_SEAM / 4.0;
+        let gaps = [
+            (DVec3::new(-0.8, 0.6, 0.0), 0.4 + m),
+            (DVec3::new(0.0, -0.8, 0.6), 0.05 + m),
+        ];
+        let pi = Plane {
+            n: DVec3::new(0.8, 0.0, -0.6),
+            d: -0.6,
+        };
+        let pj = Plane {
+            n: DVec3::ZERO,
+            d: 0.0,
+        };
+        let b = pick_distance(&pi, &pj, &gaps, DVec3::ZERO, DVec3::ONE);
+        eprintln!("pick distance at the line-face vertex: {b:e}");
+        assert!((b - 1.0 / 60.0).abs() <= 1e-12 && b > m, "{b:e}");
+    }
+
+    // the decision at the boundary: m = EPS_SEAM / 4 itself is refused (within R_PICK of m), a distance 2 R_PICK
+    // below m is the same function
+    #[test]
+    fn a_pick_distance_at_the_margin_is_refused() {
+        let m = EPS_SEAM / 4.0;
+        assert!(!within_margin(m));
+        assert!(!within_margin(m - 0.5 * R_PICK));
+        assert!(within_margin(m - 2.0 * R_PICK));
+        assert!(within_margin(0.0));
+    }
+
+    // the X at offsets of its crossing line (y0, z0) against the split grid of LAYER_CELL (walls at multiples of
+    // 0.1 / 2^k in y and at -0.05 + 0.1 j / 2^k in z): the original, just past a depth-5 wall, a depth-5 cell centre,
+    // and three off-grid places. Each must build with 0 errors; a failing offset is printed with its error reasons and
+    // the number of offsets run
+    #[test]
+    fn a_self_crossing_certifies_at_every_offset_against_the_grid() {
+        let (lo, hi) = LAYER_CELL;
+        let offsets = [
+            ("original", 0.004, 0.003),
+            ("just past a wall", 0.00625 + 1e-5, 0.003),
+            ("a depth-5 cell centre", 0.004_687_5, 0.001_562_5),
+            ("off grid 1", 0.0507, -0.0213),
+            ("off grid 2", 0.0371, 0.0123),
+            ("near the far walls", 0.0991, 0.0449),
+        ];
+        let mut failed = Vec::new();
+        let mut run = 0;
+        for (name, y0, z0) in offsets {
+            let mut x = layer(z0, true);
+            x.extend(quad(
+                DVec3::new(-1.0, y0, -1.0),
+                DVec3::new(-1.0, y0, 2.0),
+                DVec3::new(2.0, y0, 2.0),
+                DVec3::new(2.0, y0, -1.0),
+            ));
+            take_near_counts();
+            let b = build_cell(&x, &[], lo, hi, 0);
+            let st = b.stats();
+            let [seen, resolved, refused] = take_near_counts();
+            eprintln!("X {name} (y {y0}, z {z0}): {st:?}, near orderings seen {seen} resolved {resolved} refused {refused}");
+            run += 1;
+            if st.errors != 0 {
+                let mut why = Vec::new();
+                errors_of(&b, &mut why);
+                failed.push(format!("{name}: {st:?} {why:?}"));
+            }
+        }
+        assert!(run > 0, "no offset ran");
+        assert!(
+            failed.is_empty(),
+            "{} of {run} offsets failed: {failed:#?}",
+            failed.len()
+        );
+    }
+
+    /// The distinct error reasons of a built tree's leaves.
+    fn errors_of(b: &Built, out: &mut Vec<String>) {
+        match b {
+            Built::Split(c) => c.iter().for_each(|k| errors_of(k, out)),
+            Built::Error(e) if !out.contains(e) => out.push(e.clone()),
+            _ => {}
+        }
+    }
+
+    // oracle: a cell where two distinct functions certify, written by hand (cell [0, 0.2]^3). Planes a = 0.06 - x,
+    // b = (x + y + z - 0.12) / sqrt(3), c = x - 0.13; the solid s = min(b, max(a, c)): an outside corner cut at
+    // x + y + z = 0.12, then a gap slab 0.06 < x < 0.13. The facets are its zero set in the cell. The other function
+    // max(min(a, b), c) differs from it only where c > b, and there both are positive (at (0.2, 0, 0): 0.046 and 0.07),
+    // so its zero set and the plane it selects on each facet are the same and it certifies too. The independent check
+    // is tests/oracles/plane_cell_two_functions.py (a grid of 81^3 points on the unit-scale copy, no code of this
+    // crate): the two differ at 1297 points with 0 sign mismatches and |f| >= 0.072 there (0.014 at this scale, over
+    // EPS_SEAM / 4); each selects all three planes on its zero set; the ordering a < b < c occurs (least gap 0.024) and
+    // the two absent orderings sit at -0.013 and -0.017, beyond EPS_SEAM / 4, so the cell is not refused. On a < b < c
+    // the first picks b and the second c. The count is 2, so the build splits the cell instead of keeping a record
+    #[test]
+    fn a_cell_where_two_distinct_functions_certify_is_split() {
+        const R3: f64 = 1.732_050_807_568_877_2;
+        let fa = |x: DVec3| 0.06 - x.x;
+        let fb = |x: DVec3| (x.x + x.y + x.z - 0.12) / R3;
+        let fc = |x: DVec3| x.x - 0.13;
+        let f1 = |x: DVec3| fb(x).min(fa(x).max(fc(x)));
+        let f2 = |x: DVec3| fa(x).min(fb(x)).max(fc(x));
+        let (lo, hi) = (DVec3::ZERO, DVec3::splat(0.2));
+        let p = |x: f64, y: f64, z: f64| DVec3::new(x, y, z);
+        let tri = |a: DVec3, b: DVec3, c: DVec3, want: DVec3| {
+            let f = Face::new(a, b, c);
+            if f.n.dot(want) > 0.0 {
+                f
+            } else {
+                Face::new(a, c, b)
+            }
+        };
+        let nb = DVec3::ONE / R3;
+        let mut faces = quad_to(
+            p(0.0, 0.12, 0.0),
+            p(0.06, 0.06, 0.0),
+            p(0.06, 0.0, 0.06),
+            p(0.0, 0.0, 0.12),
+            nb,
+        )
+        .to_vec();
+        faces.extend(quad_to(
+            p(0.06, 0.06, 0.0),
+            p(0.06, 0.2, 0.0),
+            p(0.06, 0.2, 0.2),
+            p(0.06, 0.0, 0.2),
+            -DVec3::X,
+        ));
+        faces.push(tri(
+            p(0.06, 0.06, 0.0),
+            p(0.06, 0.0, 0.2),
+            p(0.06, 0.0, 0.06),
+            -DVec3::X,
+        ));
+        faces.extend(quad_to(
+            p(0.13, 0.0, 0.0),
+            p(0.13, 0.2, 0.0),
+            p(0.13, 0.2, 0.2),
+            p(0.13, 0.0, 0.2),
+            DVec3::X,
+        ));
+        let facets = facets_in(&faces, lo, hi);
+        assert_eq!(facets.len(), 3, "three groups");
+        let planes: Vec<Plane> = {
+            let polys: Vec<(Vec<DVec3>, DVec3)> = faces
+                .iter()
+                .filter_map(|f| {
+                    let q = clip_box(&f.v, lo, hi);
+                    (q.len() >= 3 && area(&q) > 0.0).then_some((q, f.n))
+                })
+                .collect();
+            group(polys).iter().map(|g| g.plane).collect()
+        };
+        let rec = make_record(&planes, &facets, &[], lo, hi).expect("a record from the edge rule");
+        certify(&rec, &facets, lo, hi).expect("the edge rule's record certifies");
+        let near = |r: &PlaneRecord, f: &dyn Fn(DVec3) -> f64| {
+            grid(lo, hi).iter().all(|x| (r.s(*x) - f(*x)).abs() <= QB)
+        };
+        assert!(
+            near(&rec, &f1),
+            "the edge rule takes min(b, max(a, c)): {:?}",
+            rec.combine
+        );
+        // every certifying combine is one of the two hand forms, and both occur
+        let (mut is1, mut is2, mut other) = (0, 0, Vec::new());
+        for cb in all_combines(3) {
+            let alt = PlaneRecord {
+                combine: cb,
+                ..rec.clone()
+            };
+            if certify(&alt, &facets, lo, hi).is_ok() {
+                if near(&alt, &f1) {
+                    is1 += 1;
+                } else if near(&alt, &f2) {
+                    is2 += 1;
+                } else {
+                    other.push(cb);
+                }
+            }
+        }
+        eprintln!("two functions: certifying as f1 {is1}, as f2 {is2}, other {other:?}");
+        assert!(
+            is1 >= 1 && is2 >= 1 && other.is_empty(),
+            "f1 {is1} f2 {is2} other {other:?}"
+        );
+        let k = certifying_functions(&rec, &facets, lo, hi).expect("orderings in the cell");
+        assert_eq!(k, 2, "{k} distinct functions certify");
+        let b = build_cell(&faces, &[], lo, hi, 0);
+        eprintln!("two functions: build {:?}", b.stats());
+        assert!(
+            !matches!(b, Built::Record(_)),
+            "the root must not keep a record: {:?}",
+            b.stats()
+        );
     }
 
     /// oracle: integer arithmetic. a = 2^53 - 1 and b = 2^52 + 3 are exact in f64 and their product fits i128, so
@@ -1486,6 +3074,13 @@ mod tests {
             ((1i64 << 53) - 1, (1i64 << 52) + 3),
             (987_654_321_987, 123_456_789_123),
             (-(1i64 << 50) - 7, 3_000_000_019),
+            // both operands with a full 53-bit mantissa (odd, between 2^52 and 2^53): with the split constant one power
+            // of two low (2^26 + 1) the high halves carry 27 bits, their product needs up to 54 and rounds, and e is
+            // off for these three (found by an exact-rational search over random odd operands; about 1 in 6 such pairs
+            // is off, structured ones such as (2^53 - 1)(2^53 - 3) are not)
+            (8_014_687_441_826_739, 6_902_491_098_965_293),
+            (7_617_391_788_518_457, 8_252_212_815_878_517),
+            (-6_213_613_670_442_315, 7_063_079_316_197_149),
         ] {
             let (p, e) = two_product(a as f64, b as f64);
             assert_eq!(
