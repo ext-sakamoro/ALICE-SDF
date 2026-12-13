@@ -17,13 +17,12 @@
 # count FXC cannot fold. A first job dumps y, runs the crate's loop check and FXC's count, and stops the run unless
 # y is accepted and below 65536; then y runs on WARP against the CPU march, and on lavapipe against the uncut march
 # on rays the CPU march hits (every output word equal except the work counter, which must be exactly 7 more on a hit).
+# Run 11e: dump only, forms v4 (the 11b loop with the offset built by select, the array write kept) and v5 (the
+# scalar loop with only a dynamic vec3 component write); 11c measured v1 57990, v2 57995, v3 70847.
 # Run 11c: dump only, no device. Three forms of arm y, each listed by FXC with its slot count and the number of
 # sample_sheet copies of its loop's call: v1 no dynamic index (loop inline), v2 v1 with the loop in a helper fn, v3 the
 # 11b loop (the control, 70847 slots). Cases run later only on a form below 65536.
-# Run 11d: form v1 (below the line in 11c) through the 11b cases: its slot count first, then WARP against the CPU
-# march and lavapipe against the uncut march on hit rays.
-# One case per process (ALICE_SDF_DIAG_CASE). A case writes ALICE_SDF_DIAG_RESULT_FILE only when it reaches its
-# result, so a missing file is a crash or a hang, read from the file and not from the step's conclusion.
+# A dump-only case exits before any shader reaches the device.
 name: Shared device mutants
 on:
   push:
@@ -31,8 +30,8 @@ on:
 jobs:
   y_slots:
     runs-on: windows-latest
-    # run 11: build 1.2 min (cached), the dump 2 s, FXC on y 6.2 min: capped 20 + 10 + 20
-    timeout-minutes: 60
+    # run 11c: build 4 min, FXC 5-7 min per form; two forms capped at 20 + 2 x (10 + 20) = 80
+    timeout-minutes: 90
     env:
       ALICE_GPU_SLOT: ci-hosted
     defaults:
@@ -44,175 +43,56 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build the lib tests
         run: cargo test --lib --features "glsl,hlsl,gpu,texture-fit" --no-run
-      - name: Arm y accepted by the crate's loop check and below 65536 FXC slots (before any case runs)
+      - name: Each form of y dumped, checked by the crate's loop check, listed by FXC; slots and loop-call copies
         run: |
           set +e
           FXC=$(printf '%s\n' "/c/Program Files (x86)/Windows Kits/10/bin/"10.*/x64/fxc.exe | sort -V | tail -1)
           echo "fxc: $FXC"
-          env ALICE_SDF_DIAG_CASE=raw ALICE_SDF_DIAG_DUMP_ONLY=1 ALICE_SDF_DIAG_NRM_LOOP=v1 ALICE_SDF_DIAG_DUMP_DIR="$PWD/dump_y" timeout 600 cargo test --lib --features "glsl,hlsl,gpu,texture-fit" sheet_field::gpu::tests::diag_warp_first_march -- --exact --nocapture > dump_y.log 2>&1
-          echo "DUMP y exit=$?"
-          grep -aoE 'STEP (nrm_loop|loop check|dump)[^\r]*' dump_y.log
-          bad=0
-          grep -aq "STEP nrm_loop v1 sample_sheet calls" dump_y.log || { echo "y: nrm_loop not applied"; bad=1; }
-          grep -aq "STEP loop check ok" dump_y.log || { echo "y: refused by the crate's loop check"; bad=1; }
-          if [ -s dump_y/march.hlsl ]; then
-            timeout 1200 "$FXC" -nologo -T cs_5_1 -E march_main -Zi -Od -Ges -Fc dump_y/march_od.asm dump_y/march.hlsl > dump_y/march_od.txt 2>&1
-            echo "fxc rc=$?"
-          fi
-          s=$(grep -aoE 'Approximately [0-9]+ instruction slots used' dump_y/march_od.asm 2>/dev/null | grep -oE '[0-9]+' || true)
-          echo "SLOTS y ${s:-none} (raw 68255, run 11; v1 57990, run 11c)"
-          [ -n "$s" ] && [ "$s" -lt 65536 ] || { echo "y: not below 65536, the arm does not test the line"; bad=1; }
-          exit $bad
-      - name: Logs
-        if: always()
-        uses: actions/upload-artifact@v6
-        with:
-          name: y-slots
-          path: |
-            dump_y.log
-            dump_y/
-          retention-days: 30
-  warp:
-    needs: y_slots
-    runs-on: windows-latest
-    # run 11: build 1.2 min (cached), a case that runs 4-5 min, one that crashes 4-6 min: capped 20 + 2 x 15
-    timeout-minutes: 60
-    env:
-      ALICE_GPU_SLOT: ci-hosted
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Build the lib tests
-        run: cargo test --lib --features "glsl,hlsl,gpu,texture-fit" --no-run
-      - name: Cases
-        continue-on-error: true
-        run: |
-          set +e
-          F="glsl,hlsl,gpu,texture-fit"
-          t=sheet_field::gpu::tests::diag_warp_first_march
-          run() { c=$1; shift; rm -f "res_$c.txt"; env ALICE_SDF_DIAG_WAIT_MS=120000 ALICE_SDF_DIAG_RESULT_FILE="$PWD/res_$c.txt" "$@" timeout 900 cargo test --lib --features "$F" "$t" -- --exact --nocapture > "d_$c.log" 2>&1; rc=$?
-            echo "CASE $c exit=$rc"; echo "$rc" > "rc_$c"
-            grep -aoE "STEP [^\r]*|gpu-test: [a-z]+ [a-z_]+|STATUS_[A-Z_]+|panicked at [^ ]+" "d_$c.log" | grep -av "STEP chan " | head -30; }
-          # (y) the normal loop against the CPU march, and the same with t + 1 written (the comparison's tooth)
-          run y_nrm ALICE_SDF_DIAG_CASE=cpu ALICE_SDF_DIAG_NRM_LOOP=v1
-          run y_mut ALICE_SDF_DIAG_CASE=cpu ALICE_SDF_DIAG_NRM_LOOP=v1 ALICE_SDF_DIAG_OUT_MUT=1
-          for f in d_*.log; do c=${f#d_}; echo "${c%.log}"; done > cases.txt
-      - name: Gate (each case ran on the device or left no result; the comparison compared; the mutant was caught)
-        run: |
-          bad=0; n=0
-          while read -r c; do
-            n=$((n+1))
-            grep -aq "gpu-test: ran diag_warp_first_march" "d_$c.log" || { echo "case $c: no 'gpu-test: ran' line"; bad=1; }
-            grep -aq "Using FXC for shader compilation" "d_$c.log" || { echo "case $c: no 'Using FXC' line"; bad=1; }
-            grep -aq "STEP nrm_loop v1 sample_sheet calls" "d_$c.log" || { echo "case $c: no nrm_loop"; bad=1; }
-            case $c in y_mut) grep -aq "STEP out mutant applied" "d_$c.log" || { echo "case $c: mutant not applied"; bad=1; };; esac
-            if [ -s "res_$c.txt" ]; then out="ran: $(cat "res_$c.txt")"; else out="no result (crash or hang): $(grep -aoE 'STATUS_[A-Z_]+' "d_$c.log" | head -1 || true)"; fi
-            m=$(grep -aoE 'CPU_CMP compared=[0-9]+ hits=[0-9]+ mismatched=[0-9]+' "res_$c.txt" 2>/dev/null || true)
-            case "$m" in *compared=0*) echo "case $c: compared 0"; bad=1;; esac
-            if [ "$c" = y_mut ] && [ -n "$m" ]; then
-              case "$m" in *"hits=0 "*) echo "case $c: no hits to catch the mutant"; bad=1;;
-                           *"mismatched=0"*) echo "case $c: the mutant was not caught: $m"; bad=1;; esac
+          for v in v4 v5; do
+            d="dump_$v"
+            env ALICE_SDF_DIAG_CASE=raw ALICE_SDF_DIAG_DUMP_ONLY=1 ALICE_SDF_DIAG_NRM_LOOP=$v ALICE_SDF_DIAG_DUMP_DIR="$PWD/$d" timeout 600 cargo test --lib --features "glsl,hlsl,gpu,texture-fit" sheet_field::gpu::tests::diag_warp_first_march -- --exact --nocapture > "$d.log" 2>&1
+            echo "DUMP $v exit=$?"
+            grep -aoE 'STEP (nrm_loop|loop check)[^\r]*' "$d.log"
+            if [ -s "$d/march.hlsl" ]; then
+              timeout 1200 "$FXC" -nologo -T cs_5_1 -E march_main -Zi -Od -Ges -Fc "$d/march_od.asm" "$d/march.hlsl" > "$d/march_od.txt" 2>&1
+              echo "fxc $v rc=$?"
             fi
-            echo "OUTCOME $c exit=$(cat "rc_$c" 2>/dev/null) $out"
-          done < cases.txt
-          echo "cases: $n (want 2)"
-          [ "$n" -eq 2 ] || bad=1
-          exit $bad
-      - name: Logs
-        if: always()
-        uses: actions/upload-artifact@v6
-        with:
-          name: first-march-logs
-          path: |
-            *.log
-            res_*.txt
-          retention-days: 30
-  lavapipe:
-    # the normal loop must leave the march output as it was on rays the CPU march hits: every word equal except the
-    # work counter, which must be exactly 7 more on a hit (6 iterations and the exit's tick) and equal elsewhere; a
-    # mutant (t + 1 written) must differ (the comparison's tooth)
-    needs: y_slots
-    runs-on: ubuntu-24.04
-    # run 11: build about 2 min, a case 1-28 s: capped 20 + 3 x 20
-    timeout-minutes: 90
-    env:
-      WGPU_BACKEND: vulkan
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Install Mesa software Vulkan (lavapipe)
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1 vulkan-tools
-          icd=$(find /usr/share/vulkan/icd.d -name "lvp_icd*.json" | head -1)
-          echo "lavapipe ICD: $icd"
-          echo "VK_ICD_FILENAMES=$icd" >> "$GITHUB_ENV"
-          VK_ICD_FILENAMES="$icd" vulkaninfo --summary | tee /tmp/vulkaninfo.txt | head -40
-          grep -qi llvmpipe /tmp/vulkaninfo.txt
-      - name: Build the lib tests
-        run: cargo test --lib --features "glsl,hlsl,gpu,texture-fit" --no-run
-      - name: Cases
-        continue-on-error: true
-        run: |
-          set +e
-          F="glsl,hlsl,gpu,texture-fit"
-          t=sheet_field::gpu::tests::diag_warp_first_march
-          run() { c=$1; shift; rm -f "res_$c.txt" "out_$c.bin"; s0=$(date +%s); env ALICE_SDF_DIAG_CASE=bytes ALICE_SDF_DIAG_HIT_RAYS=1 ALICE_SDF_DIAG_WAIT_MS=1100000 ALICE_SDF_DIAG_RESULT_FILE="$PWD/res_$c.txt" ALICE_SDF_DIAG_OUT_FILE="$PWD/out_$c.bin" "$@" timeout 1200 cargo test --lib --features "$F" "$t" -- --exact --nocapture > "l_$c.log" 2>&1; rc=$?
-            echo "CASE $c exit=$rc secs=$(( $(date +%s) - s0 ))"
-            grep -aoE "STEP [^\r]*|gpu-test: [a-z]+ [a-z_]+|panicked at [^ ]+" "l_$c.log" | grep -av "STEP chan " | head -20; }
-          run y_ref
-          run y_nrm ALICE_SDF_DIAG_NRM_LOOP=v1
-          run y_nrmmut ALICE_SDF_DIAG_NRM_LOOP=v1 ALICE_SDF_DIAG_OUT_MUT=1
-      - name: Gate (each case ran on llvmpipe; equal on hit rays except the work counter, +7 on a hit; the mutant differs)
+            s=$(grep -aoE 'Approximately [0-9]+ instruction slots used' "$d/march_od.asm" 2>/dev/null | grep -oE '[0-9]+' || true)
+            # #line hits of the loop's sample_sheet call, and of the one-copy reference call (the 8u sample after it)
+            c=$(python - "$d/march.hlsl" "$d/march_od.asm" <<'PY' || true
+          import re, sys
+          try:
+              h = open(sys.argv[1], encoding="utf-8", errors="replace").read().split("\n")
+              a = open(sys.argv[2], encoding="utf-8", errors="replace").read().split("\n")
+          except OSError:
+              print("none"); sys.exit(0)
+          loop = {i + 1 for i, l in enumerate(h) if "sample_sheet(" in l and ", np, 2u)" in l}
+          ref = {i + 1 for i, l in enumerate(h) if "sample_sheet(" in l and ", 8u)" in l}
+          hits = lambda s: sum(1 for l in a if (m := re.match(r"\s*#line (\d+)", l)) and int(m.group(1)) in s)
+          print(f"loop_lines={len(loop)} loop_hits={hits(loop)} ref_lines={len(ref)} ref_hits={hits(ref)}")
+          PY
+          )
+            echo "FORM $v slots=${s:-none} $c $(grep -aq 'STEP loop check ok' "$d.log" && echo loop_check=ok || echo loop_check=REFUSED)"
+            echo "${s:-0}" > "slots_$v"
+          done
+      - name: Gate (every form was dumped, accepted by the loop check, listed, and its copies counted)
         run: |
           bad=0
-          for c in y_ref y_nrm y_nrmmut; do
-            grep -aq "gpu-test: ran diag_warp_first_march" "l_$c.log" || { echo "case $c: no 'gpu-test: ran' line"; bad=1; }
-            grep -aqi "adapter=.*llvmpipe" "l_$c.log" || { echo "case $c: adapter is not llvmpipe"; bad=1; }
-            echo "case $c: $(cat "res_$c.txt" 2>/dev/null || echo 'no result')"
+          for v in v4 v5; do
+            grep -aq "STEP nrm_loop $v sample_sheet calls" "dump_$v.log" || { echo "$v: form not applied"; bad=1; }
+            grep -aq "STEP loop check ok" "dump_$v.log" || { echo "$v: refused by the loop check"; bad=1; }
+            s=$(cat "slots_$v" 2>/dev/null || echo 0)
+            [ "$s" -gt 0 ] || { echo "$v: no slot count"; bad=1; }
+            echo "$v slots=$s $( [ "$s" -gt 0 ] && [ "$s" -lt 65536 ] && echo below || echo 'not below') 65536"
           done
-          python3 - <<'PY' || bad=1
-          import struct, sys
-          def words(n):
-              try:
-                  b = open(n, "rb").read()
-              except OSError:
-                  return ()
-              return struct.unpack("<%dI" % (len(b) // 4), b)
-          r, y, m = words("out_y_ref.bin"), words("out_y_nrm.bin"), words("out_y_nrmmut.bin")
-          if not r or len(r) != len(y) or len(r) != len(m) or len(r) % 16:
-              sys.exit(f"YCMP sizes ref={len(r)} nrm={len(y)} mut={len(m)}: nothing to compare")
-          kind = lambda u: struct.unpack("<f", struct.pack("<I", u))[0]
-          n = len(r) // 16
-          hits = diff = work_off = mut = 0
-          for i in range(n):
-              a, b, c = r[16 * i:16 * i + 16], y[16 * i:16 * i + 16], m[16 * i:16 * i + 16]
-              hit = kind(a[1]) == 1.0
-              hits += hit
-              # word 7 is the work counter (OUT[4i + 1].w); every other word must be equal
-              diff += sum(1 for w in range(16) if w != 7 and a[w] != b[w])
-              work_off += (b[7] - a[7]) != (7 if hit else 0)
-              mut += sum(1 for w in range(16) if b[w] != c[w])
-          print(f"YCMP rays={n} hits={hits} unmasked_diff={diff} work_off={work_off} mut_diff={mut}")
-          sys.exit(1 if hits == 0 or diff or work_off or mut == 0 else 0)
-          PY
           exit $bad
       - name: Logs
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: lavapipe-logs
+          name: y-forms-11e
           path: |
-            *.log
-            res_*.txt
-            out_*.bin
+            dump_*.log
+            dump_v4/
+            dump_v5/
           retention-days: 30

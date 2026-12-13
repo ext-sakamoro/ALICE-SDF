@@ -4001,6 +4001,28 @@ mod tests {
                 };
                 let (to, helper) = match variant.as_str() {
                     "1" | "v3" => (to.to_string(), String::new()),
+                    // run 11d: v4 is v3 with the offset built by select (only the array write stays dynamic);
+                    // v5 is v1 with the offset written at a dynamic vector component (only that write is dynamic)
+                    "v4" => {
+                        let dynv = "            var noff = vec3<f32>(0.0);\n            noff[nq / 2u] = e;\n";
+                        let sel = "            let nax = nq / 2u;\n            \
+                                   let noff = vec3<f32>(select(0.0, e, nax == 0u), select(0.0, e, nax == 1u), select(0.0, e, nax == 2u));\n";
+                        assert_eq!(to.matches(dynv).count(), 1, "nrm_loop v4: the dynamic offset not once");
+                        (to.replace(dynv, sel), String::new())
+                    }
+                    "v5" => {
+                        let body = scalar("        ");
+                        let sel = "            let noff = vec3<f32>(select(0.0, e, nax == 0u), select(0.0, e, nax == 1u), select(0.0, e, nax == 2u));\n";
+                        let dynv = "            var noff = vec3<f32>(0.0);\n            noff[nax] = e;\n";
+                        assert_eq!(body.matches(sel).count(), 1, "nrm_loop v5: the select offset not once");
+                        (
+                            format!(
+                                "{}        let n = vec3<f32>(nrm_s0 - nrm_s1, nrm_s2 - nrm_s3, nrm_s4 - nrm_s5);\n",
+                                body.replace(sel, dynv)
+                            ),
+                            String::new(),
+                        )
+                    }
                     "v1" => (
                         format!(
                             "{}        let n = vec3<f32>(nrm_s0 - nrm_s1, nrm_s2 - nrm_s3, nrm_s4 - nrm_s5);\n",
