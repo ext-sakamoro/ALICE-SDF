@@ -77,30 +77,30 @@
 # Caps: run 9 FXC /Od of the local march took 6 min 54 s and the first dispatch up to 382 s; a scratch case gets
 # 1500 s (2.1 x their sum) and a device wait of 1380 s. Bisect 256 took 7 s (run 17): 300 s. DXC alone 1800 s
 # (untimed before; run 6 reached the dispatch inside a 600 s cap); a DXC device case 1200 s.
+# Run 21: the lists are not the cause (run 20: the scratch form crashed 3/3 like the local form, and the local form
+# crashed 3/3 through DXC too). One-at-a-time removal from the crashing march under DXC (the bytes case: one march
+# dispatch of 64 rays), .github/diag/warp_search.ps1:
+# - signature: exit status, the faulting module and offset from the Application log (event 1000, "absent" if none),
+#   and the last phase marker (module / pipeline / submit / scope / poll, with the dispatch index)
+# - control first: the march body replaced by a fixed write per ray that still reads every binding inside a branch no
+#   ray takes, so the same pipeline, layout and dispatch size; it must be exact on every word (3/3), and its DXIL
+#   resource table is compared with the crashing march's (RESOURCES_EQUAL printed, the note reads it)
+# - then the march itself 3 times (must crash 3/3), then each function body removed in turn, kept when the crash
+#   signature stays the same, until a pass removes nothing; a mixed or inconclusive step stops the search
+# - every case: WGSL sha256, DXC's listing (validation on) and its declaration lines kept as an artifact
+# - the end set once under the D3D12 debug layer with GPU-based validation; FXC /Od of the end set is the next run
 name: Shared device mutants
 on:
   push:
     branches: [wip/20261212-warp-step-loop-bisect]
 jobs:
-  warp:
+  search:
     runs-on: windows-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # build 5 + 3 x 25 = 80 min
-          - part: b2
-          # build 5 + 3 x 5 + 3 x 25 = 95 min
-          - part: c1
-          # build 5 + 2 x 25 = 55 min
-          - part: c2
-          # build 5 + dump 5 + 30 + 3 x 20 = 100 min
-          - part: a
-    timeout-minutes: 115
+    # build 5 + about 15 cases x 3 runs; a case is capped at 300 s, a run that crashes takes under 1 min (run 20)
+    timeout-minutes: 300
     env:
       ALICE_GPU_SLOT: ci-hosted
       CARGO_TERM_COLOR: never
-      ALICE_SDF_DIAG_POLL_LOG: "1"
     defaults:
       run:
         shell: bash
@@ -110,7 +110,7 @@ jobs:
         run: |
           echo "image: ${ImageOS:-?} ${ImageVersion:-?}"
           cmd //c ver
-          for m in d3d10warp.dll d3d12.dll d3d12core.dll dxgi.dll d3dcompiler_47.dll; do
+          for m in d3d10warp.dll d3d12.dll d3d12core.dll d3d12SDKLayers.dll dxgi.dll d3dcompiler_47.dll; do
             powershell -NoProfile -Command "\$f='C:\\Windows\\System32\\$m'; if (Test-Path \$f) { 'VERSION $m ' + (Get-Item \$f).VersionInfo.FileVersion } else { 'VERSION $m absent' }"
           done
       - name: Rust toolchain (rust-toolchain.toml)
@@ -125,144 +125,33 @@ jobs:
           cargo test --lib --features "glsl,hlsl,gpu,texture-fit" --no-run 2>&1 | tee build.log
           exe=$(sed -n 's/.*Executable unittests src[\\/]lib.rs (\(.*\))/\1/p' build.log | tail -1)
           [ -n "$exe" ] && [ -f "$exe" ] || { echo "test binary not found" >&2; exit 1; }
-          echo "TEST_EXE=$exe" >> "$GITHUB_ENV"
-      - name: Write the case runner
+          echo "TEST_EXE=$(cygpath -w "$(realpath "$exe")")" >> "$GITHUB_ENV"
+      - name: Search
+        shell: pwsh
         run: |
-          cat > case.sh <<'SH'
-          # case.sh <tag> <cap_s> <test> [VAR=value ...]: runs the test binary itself so the cap reaches the process
-          # that holds the device, then kills any leftover copy so the next case starts clean
-          tag=$1; cap=$2; t=$3; shift 3
-          rm -f "res_$tag.txt"
-          t0=$(date +%s)
-          env CARGO_MANIFEST_DIR="$PWD" ALICE_SDF_DIAG_RESULT_FILE="$PWD/res_$tag.txt" "$@" timeout "$cap" "$TEST_EXE" "$t" --exact --nocapture > "d_$tag.log" 2>&1
-          rc=$?
-          taskkill //F //IM "$(basename "$TEST_EXE")" > /dev/null 2>&1 || true
-          echo "$rc" > "rc_$tag"
-          echo "CASE $tag exit=$rc s=$(( $(date +%s) - t0 )) $(cat "res_$tag.txt" 2>/dev/null || echo 'no result') last=[$(grep -a '^STEP' "d_$tag.log" | tail -1)]"
-          SH
-      - name: Cases
+          & ./.github/diag/warp_search.ps1 -Exe $env:TEST_EXE -Cap 300 *>&1 | Tee-Object -FilePath search.log
+      - name: Judge (the search ran and said where it ended)
         run: |
-          set +e
-          M=sheet_field::gpu::tests::diag_warp_first_march
-          B=sheet_field::gpu::tests::diag_warp_structure_bisect
-          S=(ALICE_SDF_DIAG_CASE=cpu ALICE_SDF_DIAG_CPU_RAYS=2000 ALICE_SDF_DIAG_WAIT_MS=1380000 ALICE_SDF_DIAG_LIST=scratch)
-          case "${{ matrix.part }}" in
-            b2)
-              for i in 1 2 3; do bash case.sh "b2_stack100_$i" 1500 "$M" "${S[@]}"; done ;;
-            c1)
-              env ALICE_SDF_DIAG_BIS=256,2,1,1,0 ALICE_SDF_DIAG_DUMP_ONLY=1 ALICE_SDF_DIAG_DUMP_DIR="$PWD/dump" CARGO_MANIFEST_DIR="$PWD" timeout 300 "$TEST_EXE" "$B" --exact --nocapture > dump_bis256.log 2>&1
-              echo "BIS256_WGSL_SHA $(sha256sum dump/bis_256_2_1_1_0.wgsl 2>/dev/null | cut -c1-16)" | tee bis256_sha.txt
-              for i in 1 2 3; do bash case.sh "c_bis256_$i" 300 "$B" ALICE_SDF_DIAG_BIS=256,2,1,1,0 ALICE_SDF_DIAG_WAIT_MS=240000; done
-              for i in 1 2 3; do bash case.sh "c_stack64_$i" 1500 "$M" "${S[@]}" ALICE_SDF_DIAG_FIELD=stack64; done ;;
-            c2)
-              bash case.sh c_mut_sign 1500 "$M" "${S[@]}" ALICE_SDF_DIAG_FIELD=stack64 ALICE_SDF_DIAG_LIST_MUT=sign
-              bash case.sh c_mut_slice 1500 "$M" "${S[@]}" ALICE_SDF_DIAG_FIELD=stack64 ALICE_SDF_DIAG_LIST_MUT=slice ;;
-            a)
-              env ALICE_SDF_DIAG_CASE=cpu ALICE_SDF_DIAG_DUMP_ONLY=1 ALICE_SDF_DIAG_DUMP_DIR="$PWD/odump" CARGO_MANIFEST_DIR="$PWD" timeout 300 "$TEST_EXE" "$M" --exact --nocapture > dump_a.log 2>&1
-              echo "dump exit=$? $(ls -l odump/march_sm60.hlsl 2>&1)"
-              K=$(dirname "$(printf '%s\n' "/c/Program Files (x86)/Windows Kits/10/bin/"10.*/x64/dxcompiler.dll | sort -V | tail -1)")
-              echo "DXC dir: $K"; ls -l "$K/dxc.exe" "$K/dxcompiler.dll" "$K/dxil.dll"
-              t0=$(date +%s%N)
-              timeout 1800 "$K/dxc.exe" -nologo -T cs_6_0 -E march_main -Fc odump/march_dxc.asm odump/march_sm60.hlsl > odump/dxc.txt 2>&1
-              rc=$?; ms=$(( ($(date +%s%N) - t0) / 1000000 ))
-              echo "DXCALONE entry=march_main rc=$rc ms=$ms listing_lines=$(wc -l < odump/march_dxc.asm 2>/dev/null || echo 0)" | tee dxcalone.txt
-              for i in 1 2 3; do bash case.sh "a_dxc_local_$i" 1200 "$M" ALICE_SDF_DIAG_CASE=cpu ALICE_SDF_DIAG_CPU_RAYS=2000 ALICE_SDF_DIAG_WAIT_MS=1080000 WGPU_DX12_COMPILER=dxc PATH="$K:$PATH"; done ;;
-          esac
-          true
-      - name: Logs
+          set -u
+          bad=0
+          need() { c=$(grep -cE "$1" search.log || true); echo "CHECK $c x $1"; [ "$c" -ge "$2" ] || bad=1; }
+          need '^DXC_VERSION ' 1
+          need '^CASE control sha=[0-9a-f]{16} ' 1
+          need '^CASE base sha=[0-9a-f]{16} ' 1
+          need '^RESOURCES_EQUAL (True|False) control_lines=[1-9]' 1
+          need '^RUN control [123] ' 3
+          need '^RUN base [123] ' 3
+          need '^(STOP|END) ' 1
+          # every crash names its phase and its module line ("absent" is a value, an empty field is not)
+          c=$(grep -E '^RUN .* outcome=crash' search.log | grep -cvE 'module=[^ ]+ .*phase=[^ ]+' || true)
+          echo "CHECK $c crash lines without module or phase"; [ "$c" = 0 ] || bad=1
+          grep -E '^(CASE|STOP|END|PAIR|DECLS_DIFF|WGSL_DIFF|FXC|RESOURCES|DUMP)' search.log
+          exit $bad
+      - uses: actions/upload-artifact@v6
         if: always()
-        uses: actions/upload-artifact@v6
         with:
-          name: warp-logs-${{ matrix.part }}
+          name: search
           path: |
-            build.log
-            dump_*.log
-            bis256_sha.txt
-            dxcalone.txt
-            odump/*.txt
-            d_*.log
-            res_*.txt
-            rc_*
-          retention-days: 30
-  judge:
-    needs: [warp]
-    if: always()
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/download-artifact@v7
-        with:
-          path: art
-      - name: Gate (every case ran and was classified; the program checks hold; classes printed per case)
-        run: |
-          cd art
-          python3 - <<'PY'
-          import glob, os, re, sys
-          bad, rows = [], []
-          files = {}
-          for f in glob.glob("warp-logs-*/**/*", recursive=True):
-              if os.path.isfile(f):
-                  files[os.path.basename(f)] = f
-          def read(name):
-              p = files.get(name)
-              return open(p, encoding="utf-8", errors="replace").read() if p else None
-          want = ([f"b2_stack100_{i}" for i in (1, 2, 3)] + [f"c_bis256_{i}" for i in (1, 2, 3)]
-                  + [f"c_stack64_{i}" for i in (1, 2, 3)] + ["c_mut_sign", "c_mut_slice"]
-                  + [f"a_dxc_local_{i}" for i in (1, 2, 3)])
-          classes = {}
-          for tag in want:
-              rc, res, log = read(f"rc_{tag}"), read(f"res_{tag}.txt"), read(f"d_{tag}.log")
-              if rc is None or log is None:
-                  bad.append(f"{tag}: not run (no rc or log)"); classes[tag] = "missing"; continue
-              rc = rc.strip()
-              m = re.search(r"(CPU_CMP|BIS_CMP)[^\n]*?compared=(\d+)[^\n]*?mismatched=(\d+)", res or "")
-              if m:
-                  n, mis = int(m.group(2)), int(m.group(3))
-                  if n == 0:
-                      bad.append(f"{tag}: 0 compared"); cls = "zero-compared"
-                  else:
-                      cls = "correct" if mis == 0 else "wrong"
-              elif rc == "124" or "DispatchDidNotFinish" in (res or ""):
-                  cls = "inconclusive"
-              elif (res or "").startswith("ERR"):
-                  cls = "error"
-              elif rc == "0":
-                  cls = "no-result"
-              else:
-                  cls = "crash"
-              hits = re.search(r"hits=(\d+)", res or "")
-              if tag.startswith(("b2_", "c_stack64", "c_mut", "a_dxc")) and m and (not hits or hits.group(1) == "0"):
-                  bad.append(f"{tag}: no hits in the compare (the scene is wrong)")
-              if tag.startswith(("b2_", "c_stack64", "c_mut")):
-                  want_ml = "128" if tag.startswith("b2_") else "64"
-                  s = re.search(r"STEP list scratch max_live=(\d+) local arrays of \d+ left: (\d+)", log)
-                  if not s:
-                      bad.append(f"{tag}: the scratch form was not applied")
-                  elif s.group(1) != want_ml or s.group(2) != "0":
-                      bad.append(f"{tag}: scratch max_live={s.group(1)} (want {want_ml}), local arrays left {s.group(2)}")
-              if tag.startswith("c_mut") and "STEP list mutant applied" not in log:
-                  bad.append(f"{tag}: the mutant was not applied")
-              if tag.startswith("a_dxc") and not re.search(r"(?i)dxc", log):
-                  bad.append(f"{tag}: no line names DXC (the compiler in use is not shown)")
-              classes[tag] = cls
-              rows.append(f"CLASS {tag} {cls} exit={rc} {(res or '').strip()[:160]}")
-          sha = read("bis256_sha.txt") or ""
-          if "728c1aae6deddf01" not in sha:
-              bad.append(f"bisect 256,2 is not run 17's program: {sha.strip() or 'no hash'}")
-          dxc = read("dxcalone.txt")
-          if not dxc or "DXCALONE" not in dxc:
-              bad.append("DXC alone: no timing line")
-          for r in rows:
-              print(r)
-          print((dxc or "").strip())
-          print(sha.strip())
-          def count(prefix):
-              cs = [classes[t] for t in want if t.startswith(prefix)]
-              return {c: cs.count(c) for c in sorted(set(cs))}
-          for prefix in ("b2_stack100", "c_bis256", "c_stack64", "c_mut_sign", "c_mut_slice", "a_dxc_local"):
-              print(f"SUMMARY {prefix} {count(prefix)}")
-          print(f"cases classified: {sum(1 for c in classes.values() if c != 'missing')} of {len(want)}")
-          for b in bad:
-              print("FAIL", b)
-          sys.exit(1 if bad else 0)
-          PY
+            search.log
+            dump/
+            logs/

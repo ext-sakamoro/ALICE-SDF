@@ -180,6 +180,23 @@ const SCRATCH_GUARD: u32 = 0x5A5A_A5A5;
 /// The scratch binding's declaration, present only in the scratch form of the march program.
 const SCRATCH_DECL: &str = "@group(0) @binding(8) var<storage, read_write> SCR: array<u32>;";
 
+/// Diagnostics (not for main): the dispatch index of this process, printed with each phase marker
+static DIAG_DISPATCH: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Diagnostics (not for main): with ALICE_SDF_DIAG_PHASE set, one flushed stderr line per phase of building and
+/// running the march (module, pipeline, submit, error scope, poll), so a crash names the phase it happened in
+fn diag_phase(what: &str) {
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "wip diagnostic: reads the environment"
+    )]
+    if std::env::var_os("ALICE_SDF_DIAG_PHASE").is_some() {
+        use std::io::Write;
+        eprintln!("PHASE {what}");
+        let _ = std::io::stderr().flush();
+    }
+}
+
 /// The scratch form of a march program `local` (the text of [`march_shader_margin`], after any edit): the ten
 /// function-local live-sheet lists of `live_sheets` and `march_main` become nine regions of one per-ray slice of a
 /// storage binding (`SCR`, binding 8), so the program declares no local array of `max_live` entries.
@@ -1449,12 +1466,14 @@ fn compile_unscoped(
     pl: &wgpu::PipelineLayout,
     source: &str,
 ) -> Result<(wgpu::ComputePipeline, wgpu::ComputePipeline), GpuError> {
+    diag_phase("module start");
     let module = context.shader_module_with_ceiling(
         MARCH_KERNEL,
         wgpu::ShaderSource::Wgsl(source.to_string().into()),
         &march_maxima(),
         march_ceiling(),
     )?;
+    diag_phase("module done");
     // diagnostics (not for main): with ALICE_SDF_DIAG_POLL_LOG set, the wall time of each pipeline's creation
     let timed = std::env::var_os("ALICE_SDF_DIAG_POLL_LOG").is_some();
     #[allow(clippy::disallowed_methods)]
@@ -1463,6 +1482,7 @@ fn compile_unscoped(
         if timed {
             eprintln!("STEP pipeline {entry_point} start");
         }
+        diag_phase(&format!("pipeline {entry_point} start"));
         let p = context
             .device()
             .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -1479,6 +1499,7 @@ fn compile_unscoped(
                 t0.elapsed().as_millis()
             );
         }
+        diag_phase(&format!("pipeline {entry_point} done"));
         p
     };
     Ok((pipe("eval_main"), pipe("march_main")))
@@ -2075,9 +2096,13 @@ impl GpuSheetField {
         }
         // the GPU's writes -> the CPU's read of the mapped staging buffer (see GpuContext::before_host_read)
         self.context().before_host_read(&mut enc);
+        let dispatch = DIAG_DISPATCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        diag_phase(&format!("submit d={dispatch} start"));
         queue.submit(std::iter::once(enc.finish()));
+        diag_phase(&format!("submit d={dispatch} done"));
         #[cfg(not(target_arch = "wasm32"))]
         let refused = pollster::block_on(device.pop_error_scope());
+        diag_phase(&format!("scope d={dispatch} popped"));
         #[cfg(target_arch = "wasm32")]
         let refused: Option<wgpu::Error> = {
             drop(device.pop_error_scope());
@@ -2094,6 +2119,7 @@ impl GpuSheetField {
         slice.map_async(wgpu::MapMode::Read, move |r| {
             let _ = sender.send(r);
         });
+        diag_phase(&format!("poll d={dispatch} start"));
         #[cfg(not(target_arch = "wasm32"))]
         let waited = {
             let limit = self.control.lock().map_or(DISPATCH_WAIT, |c| c.wait);
@@ -2101,6 +2127,7 @@ impl GpuSheetField {
         };
         #[cfg(target_arch = "wasm32")]
         let waited = self.context().wait_for_mapping(&receiver);
+        diag_phase(&format!("poll d={dispatch} done ok={}", waited.is_ok()));
         if let Err(e) = waited {
             if self.context().is_abandoned() {
                 note_first_loss();
@@ -4183,6 +4210,10 @@ mod tests {
         // GPU-based validation must report, or its silence on the real march says nothing)
         let mode = std::env::var("ALICE_SDF_DIAG_MARCH").unwrap_or_default();
         let empty = mode == "empty";
+        // run 21 positive control: ALICE_SDF_DIAG_MARCH=control writes a fixed value per ray right after the count
+        // check, and reads every binding inside a branch on the ray's input that no ray takes (w = 12345; every input
+        // here has w = 0), so the compilers keep every resource declaration of the real march
+        let control = mode == "control";
         let canary = mode == "canary";
         // the debug layer's messages reach the log crate (wgpu-hal's handler): print them
         struct ErrLog;
@@ -4299,7 +4330,29 @@ mod tests {
         ];
         let canary_empty = mode == "canary_empty";
         let edit = move |src: String| {
-            let out = if empty || canary || canary_empty {
+            let out = if control {
+                let count_check = "    let i = gid.x;\n    if (i >= U.count) { return; }\n";
+                let at = src.find(head).expect("march_main head");
+                assert_eq!(
+                    src[at..].find(count_check),
+                    Some(head.len() + 1),
+                    "march_main does not start with the count check"
+                );
+                let body = "    let o = INPUT[2u * i];\n    \
+                     var b = vec4<f32>(0.0);\n    \
+                     if (o.w == 12345.0) {\n        \
+                     let s0 = SHEETS[i % max(U.n_sheets, 1u)];\n        \
+                     let l0 = LEVELS[s0.level_start];\n        \
+                     b = vec4<f32>(s0.hc + l0.h + SC[i] + U.tmax, f32(IX[i] ^ QW[i]), f32(l0.rows_off[1].x), 1.0);\n    \
+                     }\n    \
+                     OUT[4u * i] = vec4<f32>(f32(i), 77.0, o.x, 0.0);\n    \
+                     OUT[4u * i + 1u] = vec4<f32>(0.0);\n    \
+                     OUT[4u * i + 2u] = vec4<f32>(0.0);\n    \
+                     OUT[4u * i + 3u] = b;\n    \
+                     if (gid.x < 0xffffffffu) { return; }\n";
+                let cut_at = at + head.len() + 1 + count_check.len();
+                format!("{}{body}{}", &src[..cut_at], &src[cut_at..])
+            } else if empty || canary || canary_empty {
                 assert_eq!(
                     src.matches(head).count(),
                     1,
@@ -4938,8 +4991,30 @@ mod tests {
                         );
                         step(&line);
                         result = format!("ran {line}");
+                        if control {
+                            // the control's exact output: (i, 77, origin x, 0) then three zero vec4s per ray
+                            let (mut compared, mut bad) = (0usize, 0usize);
+                            for (r, o) in rays.iter().enumerate() {
+                                let want =
+                                    [[r as f32, 77.0, o.x, 0.0], [0.0; 4], [0.0; 4], [0.0; 4]];
+                                for (q, w) in want.iter().enumerate() {
+                                    for (a, b) in v[4 * r + q].iter().zip(w) {
+                                        compared += 1;
+                                        if a.to_bits() != b.to_bits() {
+                                            bad += 1;
+                                        }
+                                    }
+                                }
+                            }
+                            let c = format!("CTRL_CMP compared={compared} mismatched={bad}");
+                            step(&c);
+                            result = format!("ran {c} {line}");
+                        }
                     }
-                    Err(e) => step(&format!("bytes error {e}")),
+                    Err(e) => {
+                        step(&format!("bytes error {e}"));
+                        result = format!("ERR {e:?}");
+                    }
                 }
             }
             "one_ray" => {
