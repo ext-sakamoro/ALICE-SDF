@@ -3369,4 +3369,89 @@ pub(crate) mod tests {
             }
         }
     }
+
+    fn diag_two_plane_records(
+        b: &Built,
+        lo: DVec3,
+        hi: DVec3,
+        depth: u32,
+        out: &mut Vec<(u32, DVec3, DVec3, Combine)>,
+    ) {
+        match b {
+            Built::Split(k) => {
+                for (i, c) in k.iter().enumerate() {
+                    let (clo, chi) = child_box(lo, hi, i);
+                    diag_two_plane_records(c, clo, chi, depth + 1, out);
+                }
+            }
+            Built::Record(r) if r.planes.len() >= 2 => out.push((depth, lo, hi, r.combine)),
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn diag_red1_ancestors() {
+        let p = |x: f64, y: f64, z: f64| DVec3::new(x, y, z);
+        let (lo, hi) = LAYER_CELL;
+        eprintln!(
+            "DIAG2 GROUP_TOL {GROUP_TOL:.4e} pb(d5) {:.4e} pb(d6) {:.4e} band(d5) {:.4e}",
+            position_bound((hi.x - lo.x) / 32.0),
+            position_bound((hi.x - lo.x) / 64.0),
+            edge_band((hi.x - lo.x) / 32.0)
+        );
+        for (name, y0, z0) in [
+            ("original", 0.004, 0.003),
+            ("just past a wall", 0.00625 + 1e-5, 0.003),
+            ("a depth-5 cell centre", 0.004_687_5, 0.001_562_5),
+            ("off grid 2", 0.0371, 0.0123),
+            ("near the far walls", 0.0991, 0.0449),
+        ] {
+            let mut x = layer(z0, true);
+            x.extend(quad(
+                p(-1.0, y0, -1.0),
+                p(-1.0, y0, 2.0),
+                p(2.0, y0, 2.0),
+                p(2.0, y0, -1.0),
+            ));
+            let b = build_cell(&x, &[], lo, hi, 0);
+            let mut two = Vec::new();
+            diag_two_plane_records(&b, lo, hi, 0, &mut two);
+            let mut hist: Vec<(u32, String, usize)> = Vec::new();
+            for (d, _, _, cb) in &two {
+                let k = format!("{cb:?}");
+                if let Some(e) = hist.iter_mut().find(|e| e.0 == *d && e.1 == k) {
+                    e.2 += 1
+                } else {
+                    hist.push((*d, k, 1))
+                }
+            }
+            eprintln!(
+                "DIAG2 {name}: {:?}; 2+ plane records by (depth, combine, count): {hist:?}",
+                b.stats()
+            );
+            for (d, rlo, rhi, cb) in two.iter().take(2) {
+                eprintln!(
+                    "DIAG2   rec d{d} lo {rlo:?} hi {rhi:?} {cb:?} line dy {:.3e} dz {:.3e}",
+                    (y0 - rlo.y).min(rhi.y - y0),
+                    (z0 - rlo.z).min(rhi.z - z0)
+                );
+            }
+            let mut errs = Vec::new();
+            diag_walk(&b, lo, hi, 0, &mut errs);
+            if let Some((_, elo, _, _)) = errs.first() {
+                // the depth-5 and depth-4 ancestors of the first error leaf
+                for d in [5u32, 4, 3] {
+                    let s = (hi - lo) / f64::from(1u32 << d);
+                    let alo = lo + ((*elo - lo) / s + DVec3::splat(1e-9)).floor() * s;
+                    let ahi = alo + s;
+                    eprintln!(
+                        "DIAG2   ancestor d{d} lo {alo:?} hi {ahi:?} line dy {:.3e} dz {:.3e}",
+                        (y0 - alo.y).min(ahi.y - y0),
+                        (z0 - alo.z).min(ahi.z - z0)
+                    );
+                    diag_records(&x, alo, ahi);
+                }
+            }
+        }
+    }
 }
