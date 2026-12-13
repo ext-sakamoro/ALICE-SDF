@@ -14,7 +14,10 @@ param(
     [string]$DxcDir = '',
     # for a dry run off Windows: the debugger to run each case under (the SDK's cdb is found otherwise)
     [string]$Cdb = '',
-    [string]$Gflags = ''
+    [string]$Gflags = '',
+    # localisation run: full page heap on for the test program from the start, the march and the control three times
+    # each, no removal search; the fault is read at the access that leaves a page-heap block
+    [switch]$Localise
 )
 $ErrorActionPreference = 'Continue'
 $T = 'sheet_field::gpu::tests::diag_warp_first_march'
@@ -53,6 +56,15 @@ function Set-CaseEnv([hashtable]$Vars) {
 
 # sxd av: break on an access violation only when unhandled (second chance); a heap corruption breaks on its own
 $CdbCmds = 'sxd av; g; .echo CDB_BREAK; .lastevent; .ecxr; .echo CDB_IP; ? @$ip; .echo CDB_STACK; kb 12; .echo CDB_MODULES; lm; .echo CDB_END; q'
+if ($Localise) {
+    # break at the first access violation, first chance (under full page heap that is the access leaving a block, before
+    # anything is corrupted); at the break: the exception record (read or write, and the address), the registers, the
+    # code around the instruction, the page-heap block each register points into (with its allocation stack), WARP's
+    # version. One quoted -c string carries it all (no nested quotes)
+    $CdbCmds = 'sxe av; g; .echo CDB_BREAK; .lastevent; .ecxr; .echo CDB_IP; ? @$ip; ' +
+        '.echo CDB_STACK; kb 20; .echo CDB_EXR; .exr -1; .echo CDB_REGS; r; .echo CDB_DISASM; ub @$ip L8; u @$ip L4; ' +
+        "$heap; .echo CDB_VER; lmvm d3d10warp; .echo CDB_MODULES; lm; .echo CDB_END; q"
+}
 function Start-Debugged([string]$Out, [string]$Err) {
     $a = @('-G', '-lines', '-y', "`"cache*$Sym;srv*https://msdl.microsoft.com/download/symbols`"", '-c', "`"$CdbCmds`"",
         "`"$Exe`"", $T, '--exact', '--nocapture')
@@ -186,6 +198,48 @@ function Set-PageHeap([bool]$On) {
     Write-Host "PAGEHEAP $On image=$img rc=$LASTEXITCODE"
 }
 function End-Search([int]$Rc) { if ($PageHeap) { Set-PageHeap $false }; exit $Rc }
+
+# run 24: localisation under full page heap (no removal search). The march (base) and the control run three times
+# each with page heap on from the first case; both must fault at the same site three times, else the run stops there.
+# Per run: the signature, the access (read / write, address), the page-heap block the address or a register is in and
+# that block's allocation stack, and the disassembly at the faulting instruction.
+function Show-Local([string]$Tag, [int]$I) {
+    $f = Join-Path 'logs' "d_${Tag}_$I.out"
+    $L = @(Get-Content $f -ErrorAction SilentlyContinue)
+    $sec = ''; $blocks = 0
+    foreach ($ln in $L) {
+        if ($ln -match '^CDB_') { $sec = $ln.Trim(); continue }
+        if ($sec -eq 'CDB_BREAK' -and $ln -match '^Last event:') { Write-Host "EVENT $Tag $I $($ln.Trim())" }
+        if ($sec -eq 'CDB_EXR' -and $ln -match 'ExceptionCode|Attempt to|Parameter\[') { Write-Host "EXR $Tag $I $($ln.Trim())" }
+        if ($sec -eq 'CDB_DISASM' -and $ln.Trim()) { Write-Host "DISASM $Tag $I $($ln.Trim())" }
+        if ($sec -eq 'CDB_REGS' -and $ln -match '^r[a-z0-9]+=') { Write-Host "REGS $Tag $I $($ln.Trim())" }
+        if ($sec -like 'CDB_HEAP_*' -and $ln.Trim()) {
+            if ($ln -match 'is \d+ \(.*\) bytes inside of|address [0-9a-fA-F`]+ found in') { $blocks++ }
+            Write-Host "HEAPINFO $Tag $I $($sec.Substring(9)) $($ln.Trim())"
+        }
+        if ($sec -eq 'CDB_VER' -and $ln -match 'File version|Image name|Timestamp') { Write-Host "WARPVER $Tag $I $($ln.Trim())" }
+    }
+    Write-Host "LOCALRUN $Tag $I heap_blocks=$blocks"
+}
+if ($Localise) {
+    Set-PageHeap $true
+    & $Gflags /p 2>&1 | ForEach-Object { "GFLAGS_STATE $_" }
+    $sites = @{}
+    foreach ($c in @(@{ tag = 'base'; vars = @{} }, @{ tag = 'control'; vars = @{ ALICE_SDF_DIAG_MARCH = 'control' } })) {
+        $o = Last-Outcome (Invoke-Case $c.tag $c.vars)
+        for ($i = 1; $i -le 3; $i++) { Show-Local $c.tag $i }
+        $tops = @(1..3 | ForEach-Object {
+                $L = @(Get-Content (Join-Path 'logs' "d_$($c.tag)_$_.out") -ErrorAction SilentlyContinue)
+                $ft = Read-Fault $L
+                if ($ft) { "$($ft.sig) [$($ft.top)]" } else { 'none' } } | Sort-Object -Unique)
+        $sites[$c.tag] = $tops
+        Write-Host "SITE $($c.tag) outcome=$o distinct=$($tops.Count) site=$($tops -join ' / ')"
+    }
+    $same = ($sites['base'].Count -eq 1) -and ($sites['control'].Count -eq 1) -and ($sites['base'][0] -eq $sites['control'][0]) -and ($sites['base'][0] -ne 'none')
+    Write-Host "LOCAL same=$same base=[$($sites['base'] -join ' / ')] control=[$($sites['control'] -join ' / ')]"
+    if (-not $same) { Write-Host 'STOP base and control do not fault at one page-heap site three times each' }
+    End-Search 0
+}
 
 # run 23: a removal search over the march's declarations, with the control as the base. The control runs none of
 # the march's code yet crashed at the same module + offset as the march (run 22), so what is searched is which

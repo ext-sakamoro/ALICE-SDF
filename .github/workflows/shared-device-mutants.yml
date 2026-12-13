@@ -102,6 +102,12 @@
 # variant dumped and passed through naga, the loop check and dxc before it runs. The end set is named with, for each
 # needed unit, its partner and the DXIL declaration diff. The D3D12 debug layer with GPU-based validation runs on the
 # base once. The fault reader is checked first against a real cdb log of run 22.
+# Run 24: the previous run stopped at its first step: with the local arrays out (allocas 163 -> 5) the control still faulted at
+# the same site twice, and the third time WARP's own allocator found its heap already corrupt. So this run is a
+# localisation, not a search: full page heap on for the test program before the first case, the march and the control
+# three times each under the debugger, which breaks at the first access violation (first chance), where an overrun
+# leaves its page-heap block. Each break records the access, the registers, the code around it, the block a register
+# points into with its allocation stack, and WARP's version. The search judge is checked on recorded logs first.
 name: Shared device mutants
 on:
   push:
@@ -147,14 +153,14 @@ jobs:
       - name: Search
         shell: pwsh
         run: |
-          & ./.github/diag/warp_search.ps1 -Exe $env:TEST_EXE -Cap 300 *>&1 | Tee-Object -FilePath search.log
+          & ./.github/diag/warp_search.ps1 -Exe $env:TEST_EXE -Cap 900 -Localise *>&1 | Tee-Object -FilePath search.log
           exit $LASTEXITCODE
       - name: Search judge against recorded logs and a mutant that accepts STOP
         if: always()
         run: bash .github/diag/judge_search_check.sh
-      - name: Judge (a named end set with its partners, on valid variants; a STOP is red)
+      - name: Judge (one page-heap fault site for the march and the control, three runs each; a STOP is red)
         if: always()
-        run: bash .github/diag/judge_search.sh search.log faultcheck.log
+        run: bash .github/diag/judge_local.sh search.log faultcheck.log
       - uses: actions/upload-artifact@v6
         if: always()
         with:
