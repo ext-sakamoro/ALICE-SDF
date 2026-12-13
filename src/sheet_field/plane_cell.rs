@@ -49,6 +49,9 @@ pub const GROUP_TOL: f64 = EPS_SEAM / 4.0;
 pub const MAX_PLANES: usize = 3;
 /// The deepest split below a flagged cell.
 pub const D_MAX: u32 = 6;
+/// The most rim planes one record holds over all its surface planes (2 bits of the stored leaf header); a cell whose
+/// certified record needs more is not certified and splits like any other uncertified cell.
+pub const MAX_RIMS: usize = 3;
 
 /// `p(x) = n . x - d`, n unit, pointing to the sheet's positive side.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -241,14 +244,47 @@ pub fn quantise(p: &Plane, c: DVec3, h: f64) -> Option<([u16; 3], Plane)> {
     let qd = (f64::midpoint(e / h, 1.0) * OFF_MAX)
         .round()
         .clamp(0.0, OFF_MAX) as u16;
-    let eq = (f64::from(qd) / OFF_MAX * 2.0 - 1.0) * h;
-    Some((
-        [qx, qy, qd],
-        Plane {
-            n: nq,
-            d: nq.dot(c) + eq,
-        },
-    ))
+    Some(([qx, qy, qd], dequantise([qx, qy, qd], c, h)))
+}
+
+/// The plane a stored code reads back as in the cell of centre `c` and size `h`: the same expressions [`quantise`]
+/// returns its plane with, so a file reader reproduces the certified plane bit for bit.
+#[must_use]
+pub fn dequantise(code: [u16; 3], c: DVec3, h: f64) -> Plane {
+    let nq = oct_dec(code[0], code[1]);
+    let eq = (f64::from(code[2]) / OFF_MAX * 2.0 - 1.0) * h;
+    Plane {
+        n: nq,
+        d: nq.dot(c) + eq,
+    }
+}
+
+/// Whether an octahedral normal code is the one [`quantise`] stores for its normal (the canonical one of two mirrored
+/// codes on the fold edge).
+#[must_use]
+pub fn oct_code_is_canonical(qx: u16, qy: u16) -> bool {
+    qx <= OCT_MAX as u16 && qy <= OCT_MAX as u16 && oct_canonical(qx, qy) == (qx, qy)
+}
+
+/// A cell's centre and size as the build quantises in it: `c = (lo + hi) / 2`, `h` the largest edge.
+#[must_use]
+pub fn cell_centre_size(lo: DVec3, hi: DVec3) -> (DVec3, f64) {
+    (0.5 * (lo + hi), max_el(hi - lo))
+}
+
+/// Child `k` (x-major, `x * 4 + y * 2 + z`) of the box `lo`..`hi` split at its midpoint, as the build splits.
+#[must_use]
+pub fn child_box(lo: DVec3, hi: DVec3, k: usize) -> (DVec3, DVec3) {
+    let m = 0.5 * (lo + hi);
+    let pick = |bit: usize, axis: usize| {
+        if k >> bit & 1 == 0 {
+            (lo[axis], m[axis])
+        } else {
+            (m[axis], hi[axis])
+        }
+    };
+    let (x, y, z) = (pick(2, 0), pick(1, 1), pick(0, 2));
+    (DVec3::new(x.0, y.0, z.0), DVec3::new(x.1, y.1, z.1))
 }
 
 /// The value of a combine over planes `p` at `x`.
@@ -882,6 +918,21 @@ fn combine_by_edges(
 /// The combine of 3 planes from their pair edges `e` (`e[k]`: the pair without plane k), as [`combine_by_edges`]
 /// lists.
 fn three_from_edges(e: [Option<bool>; 3]) -> Option<Combine> {
+    three_from_edges_any_order(e).map(canonical)
+}
+
+/// The stored operand order of a combine: the pair `(b, c)` of a two-level combine ascending (`law_min` / `law_max`
+/// are not symmetric on equal values, so the certified record and the file must agree on it; the file stores only `a`).
+fn canonical(cb: Combine) -> Combine {
+    match cb {
+        Combine::MaxMin(a, b, c) => Combine::MaxMin(a, b.min(c), b.max(c)),
+        Combine::MinMax(a, b, c) => Combine::MinMax(a, b.min(c), b.max(c)),
+        other => other,
+    }
+}
+
+/// [`three_from_edges`] before [`canonical`]: the chain path with the missing edge 2 gives `(b, c) = (2, 1)`.
+fn three_from_edges_any_order(e: [Option<bool>; 3]) -> Option<Combine> {
     match e.iter().flatten().count() {
         3 => {
             let e = [(1u8, 2u8, e[0]?), (0, 2, e[1]?), (0, 1, e[2]?)];
@@ -1558,7 +1609,7 @@ fn make_record(
     lo: DVec3,
     hi: DVec3,
 ) -> Result<PlaneRecord, String> {
-    let (c, h) = (0.5 * (lo + hi), max_el(hi - lo));
+    let (c, h) = cell_centre_size(lo, hi);
     if position_bound(h) > GROUP_TOL {
         return Err(format!("cell size {h} over the position bound"));
     }
@@ -1637,6 +1688,12 @@ fn make_record(
             plane,
             surface: i as u8,
         }));
+    }
+    if out_rims.len() > MAX_RIMS {
+        return Err(format!(
+            "{} rim planes in the cell, over MAX_RIMS {MAX_RIMS}",
+            out_rims.len()
+        ));
     }
     Ok(PlaneRecord {
         planes: q,
@@ -1780,44 +1837,29 @@ pub fn build_cell_to(
     if depth >= d_max || why.starts_with(REFUSED) {
         return Built::Error(why);
     }
-    let m = 0.5 * (lo + hi);
     let kids = (0..8)
         .map(|k| {
-            let pick = |bit: usize, axis: usize| {
-                if k >> bit & 1 == 0 {
-                    (lo[axis], m[axis])
-                } else {
-                    (m[axis], hi[axis])
-                }
-            };
-            let (x, y, z) = (pick(2, 0), pick(1, 1), pick(0, 2));
-            build_cell_to(
-                faces,
-                rim_segs,
-                DVec3::new(x.0, y.0, z.0),
-                DVec3::new(x.1, y.1, z.1),
-                depth + 1,
-                d_max,
-            )
+            let (clo, chi) = child_box(lo, hi, k);
+            build_cell_to(faces, rim_segs, clo, chi, depth + 1, d_max)
         })
         .collect();
     Built::Split(kids)
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// The tolerance of a closed form on a record: the planes are quantised (design §2, bound 3), twice for safety.
     const QB: f64 = 2.0 * 3.4e-4;
 
-    fn quad(a: DVec3, b: DVec3, c: DVec3, d: DVec3) -> [Face; 2] {
+    pub(crate) fn quad(a: DVec3, b: DVec3, c: DVec3, d: DVec3) -> [Face; 2] {
         [Face::new(a, b, c), Face::new(a, c, d)]
     }
 
     /// A fold along the x axis: face A in z = 0 for y in [0, 1] (normal +z), face B from the fold edge at dihedral
     /// `phi` measured from A, with the normal on the same side. `convex`: B bends down (a ridge), else up (a valley).
-    fn fold(phi_deg: f64, convex: bool) -> Vec<Face> {
+    pub(crate) fn fold(phi_deg: f64, convex: bool) -> Vec<Face> {
         let (s, c) = alice_det_math::sin_cos64(phi_deg.to_radians());
         let dz = if convex { -s } else { s };
         let mut f = quad(
@@ -1950,7 +1992,7 @@ mod tests {
     /// quadrant x, y > 0 (normal +z, solid below), the box's faces x = 0 for y > 0 (normal -x) and y = 0 for x > 0
     /// (normal -y), up to z = 1. Solid = {z < 0} or {x > 0, y > 0}, so s = min(z, max(-x, -y)): the box's edge is
     /// convex, both floor edges concave. `flip` reverses every face (the complement: s = max(-z, min(x, y))).
-    fn box_on_floor(flip: bool) -> Vec<Face> {
+    pub(crate) fn box_on_floor(flip: bool) -> Vec<Face> {
         let v = |x: f64, y: f64, z: f64| DVec3::new(x, y, z);
         let quads = [
             quad(
@@ -2531,7 +2573,7 @@ mod tests {
     }
 
     /// A name, three segments (p, q, outward normal) in (u, v), and the closed form of the combine.
-    type Profile = (
+    pub(crate) type Profile = (
         &'static str,
         [((f64, f64), (f64, f64), (f64, f64)); 3],
         fn(f64, f64) -> f64,
@@ -2542,7 +2584,7 @@ mod tests {
     /// u = 1: v = H (the step, c parallel to a) or v = H + 2u (the straddle: c's line crosses a's at u = -H / 2,
     /// inside the cell, outside the region). Each: (segments (p, q, outward normal), the closed form by hand of the
     /// combine, which is min(v, max(-u, c(u, v))): a-b is concave, b-c convex, a and c do not meet in the region).
-    fn chain_profiles() -> [Profile; 2] {
+    pub(crate) fn chain_profiles() -> [Profile; 2] {
         const H: f64 = 0.1;
         const R5: f64 = 2.236_067_977_499_79;
         [
@@ -2568,7 +2610,7 @@ mod tests {
     }
 
     /// The two faces of the quad a b c d, wound so their normal points along `want`.
-    fn quad_to(a: DVec3, b: DVec3, c: DVec3, d: DVec3, want: DVec3) -> [Face; 2] {
+    pub(crate) fn quad_to(a: DVec3, b: DVec3, c: DVec3, d: DVec3, want: DVec3) -> [Face; 2] {
         let f = quad(a, b, c, d);
         if f[0].n.dot(want) > 0.0 {
             f
@@ -2578,7 +2620,7 @@ mod tests {
     }
 
     /// The grid of 5 x 5 x 5 points inside the box.
-    fn grid(lo: DVec3, hi: DVec3) -> Vec<DVec3> {
+    pub(crate) fn grid(lo: DVec3, hi: DVec3) -> Vec<DVec3> {
         let mut v = Vec::new();
         for i in 0..5 {
             for j in 0..5 {
@@ -2795,7 +2837,35 @@ mod tests {
     }
 
     /// A square layer z = `z` over [-1, 2]^2, facing +z (`up`) or -z.
-    fn layer(z: f64, up: bool) -> Vec<Face> {
+    // oracle by hand: the chain path with the missing edge 2 (planes 0 and 1 share no edge) has b = 2 and
+    // (a, c) = (0, 1); e[1] is the pair (0, 2) = a-b, e[0] the pair (1, 2) = b-c, so concave a-b and convex b-c give
+    // min(p0, max(p2, p1)), built as MinMax(0, 2, 1) and stored as MinMax(0, 1, 2); the other two chains and the
+    // 3-edge path are already ascending
+    #[test]
+    fn the_chain_with_the_missing_edge_2_is_stored_ascending() {
+        let e = [Some(true), Some(false), None];
+        assert_eq!(
+            three_from_edges_any_order(e),
+            Some(Combine::MinMax(0, 2, 1))
+        );
+        assert_eq!(three_from_edges(e), Some(Combine::MinMax(0, 1, 2)));
+        let e = [Some(false), Some(true), None];
+        assert_eq!(three_from_edges(e), Some(Combine::MaxMin(0, 1, 2)));
+        for e in [
+            [None, Some(true), Some(false)],
+            [Some(true), None, Some(false)],
+        ] {
+            assert_eq!(three_from_edges(e), three_from_edges_any_order(e), "{e:?}");
+        }
+        for e in [
+            [Some(true), Some(false), Some(false)],
+            [Some(false), Some(true), Some(true)],
+        ] {
+            assert_eq!(three_from_edges(e), three_from_edges_any_order(e), "{e:?}");
+        }
+    }
+
+    pub(crate) fn layer(z: f64, up: bool) -> Vec<Face> {
         let (a, b, c, d) = (
             DVec3::new(-1.0, -1.0, z),
             DVec3::new(2.0, -1.0, z),
@@ -2810,7 +2880,8 @@ mod tests {
     }
 
     /// The cell the stacked layers are built in.
-    const LAYER_CELL: (DVec3, DVec3) = (DVec3::new(0.0, 0.0, -0.05), DVec3::new(0.1, 0.1, 0.05));
+    pub(crate) const LAYER_CELL: (DVec3, DVec3) =
+        (DVec3::new(0.0, 0.0, -0.05), DVec3::new(0.1, 0.1, 0.05));
 
     // two layers facing the same way 0.02 apart separate into different children once the cell is smaller than the gap
     // (0 errors)

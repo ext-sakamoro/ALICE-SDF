@@ -52,6 +52,7 @@ pub mod kink;
 pub mod kink_build;
 pub mod nearest;
 pub mod plane_cell;
+pub mod plane_file;
 pub mod stream;
 
 use crate::compiled::real::LawMinMax;
