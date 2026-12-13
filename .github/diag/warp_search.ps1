@@ -1,16 +1,22 @@
 # Diagnostics (wip branch only): one-at-a-time delta debugging of the WARP first-dispatch crash of the march program.
 # Every case is the march diagnostic test in its bytes case (one march dispatch, the same rays), built with DXC.
 # A case is named by the sha256 of its WGSL and runs three times; three equal outcomes make its outcome, anything
-# else is "flaky" and stops the search. A crash outcome is its signature: exit status (NTSTATUS), the faulting
-# module and offset from the Application log (event 1000, or "absent"), and the last phase marker the process
-# printed (module / pipeline / submit / scope / poll, with the dispatch index).
+# else is "flaky" and stops the search. Every run is under the console debugger (cdb); a crash outcome is its
+# signature: the faulting module and the offset into it, read from the debugger's instruction pointer and module list
+# (run 21 showed the exit status is not stable for one shader: access violation and heap corruption). The exception
+# code, the top frames and the last phase marker (module / pipeline / submit / scope / poll, with the dispatch index)
+# are recorded on the run line, outside the signature. A heap corruption (c0000374) names where it was detected, not
+# where it was written: when one shows, the baseline runs again under full page heap, and the search runs there.
 param(
     [Parameter(Mandatory = $true)][string]$Exe,
     [int]$Cap = 600,
     # for a dry run off Windows: a directory holding dxc (the SDK's is found otherwise)
     [string]$DxcDir = '',
     # FXC /Od confirmation of the end set (each FXC /Od case takes up to 25 min, so it is its own run)
-    [switch]$Fxc
+    [switch]$Fxc,
+    # for a dry run off Windows: the debugger to run each case under (the SDK's cdb is found otherwise)
+    [string]$Cdb = '',
+    [string]$Gflags = ''
 )
 $ErrorActionPreference = 'Continue'
 $T = 'sheet_field::gpu::tests::diag_warp_first_march'
@@ -21,6 +27,13 @@ $Kits = if ($DxcDir) { Get-Item (Join-Path $DxcDir 'dxcompiler.dll') } else { Ge
     Sort-Object { [version]($_.Directory.Parent.Name) } | Select-Object -Last 1 }
 if (-not $Kits) { Write-Output 'STOP no dxcompiler.dll in the Windows SDK'; exit 1 }
 $Dxc = $Kits.Directory.FullName
+$Dbg = 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64'
+if (-not $Cdb) { $Cdb = Join-Path $Dbg 'cdb.exe' }
+if (-not $Gflags) { $Gflags = Join-Path $Dbg 'gflags.exe' }
+if (-not (Test-Path $Cdb)) { Write-Output "STOP no cdb at $Cdb"; exit 1 }
+$Sym = Join-Path $Work 'sym'
+New-Item -ItemType Directory -Force -Path $Sym | Out-Null
+$PageHeap = $false
 $env:PATH = "$Dxc$([IO.Path]::PathSeparator)$env:PATH"
 $env:CARGO_MANIFEST_DIR = $Work
 $env:ALICE_SDF_DIAG_CASE = 'bytes'
@@ -37,6 +50,50 @@ function Set-CaseEnv([hashtable]$Vars) {
     foreach ($k in $Vars.Keys) {
         if ($Vars[$k] -ne '') { Set-Item "Env:$k" $Vars[$k] }
     }
+}
+
+# sxd av: break on an access violation only when unhandled (second chance); a heap corruption breaks on its own
+$CdbCmds = 'sxd av; g; .echo CDB_BREAK; .lastevent; .ecxr; .echo CDB_IP; ? @$ip; .echo CDB_STACK; kb 12; .echo CDB_MODULES; lm; .echo CDB_END; q'
+function Start-Debugged([string]$Out, [string]$Err) {
+    $a = @('-G', '-lines', '-y', "`"cache*$Sym;srv*https://msdl.microsoft.com/download/symbols`"", '-c', "`"$CdbCmds`"",
+        "`"$Exe`"", $T, '--exact', '--nocapture')
+    $p = Start-Process -FilePath $Cdb -ArgumentList ($a -join ' ') -NoNewWindow -PassThru `
+        -RedirectStandardOutput $Out -RedirectStandardError $Err
+    $null = $p.Handle
+    return $p
+}
+
+# the fault from a cdb log: exception code, instruction pointer -> module + offset (from lm), top frames
+function Read-Fault([string[]]$Lines) {
+    if (-not ($Lines | Where-Object { $_ -match '^CDB_BREAK' })) { return $null }
+    $code = 'none'
+    foreach ($ln in $Lines) { $m = [regex]::Match($ln, 'Last event: .*code ([0-9a-fA-F]{8})'); if ($m.Success) { $code = $m.Groups[1].Value.ToLower(); break } }
+    # no exception (the process exited, or the debugger never broke): not a crash
+    if ($code -eq 'none') { return $null }
+    $ip = $null
+    foreach ($ln in $Lines) { $m = [regex]::Match($ln, '^Evaluate expression: .* = ([0-9a-fA-F`]+)\s*$'); if ($m.Success) { $ip = [Convert]::ToUInt64(($m.Groups[1].Value -replace '`', ''), 16); break } }
+    $mod = 'unknown'; $off = 'none'; $sec = ''
+    foreach ($ln in $Lines) {
+        if ($ln -match '^CDB_(MODULES|STACK|END|IP)') { $sec = $ln; continue }
+        if ($sec -eq 'CDB_MODULES' -and $null -ne $ip) {
+            $m = [regex]::Match($ln, '^([0-9a-fA-F`]+)\s+([0-9a-fA-F`]+)\s+(\S+)')
+            if ($m.Success) {
+                $lo = [Convert]::ToUInt64(($m.Groups[1].Value -replace '`', ''), 16)
+                $hi = [Convert]::ToUInt64(($m.Groups[2].Value -replace '`', ''), 16)
+                if ($ip -ge $lo -and $ip -lt $hi) { $mod = $m.Groups[3].Value; $off = '0x{0:x}' -f ($ip - $lo) }
+            }
+        }
+    }
+    # top frames: the call-site column of kb (the last field holding module!symbol or +0x)
+    $top = @(); $sec = ''
+    foreach ($ln in $Lines) {
+        if ($ln -match '^CDB_') { $sec = $ln; continue }
+        if ($sec -eq 'CDB_STACK' -and $top.Count -lt 5 -and $ln -match '^[0-9a-f]{2} ') {
+            $f = @($ln -split '\s+' | Where-Object { $_ -match '!|\+0x' })
+            if ($f.Count -gt 0) { $top += $f[-1] }
+        }
+    }
+    return @{ sig = "$mod+$off"; code = $code; top = ($top -join '|') }
 }
 
 function Start-Test([string]$Out, [string]$Err) {
@@ -86,10 +143,12 @@ function Invoke-Once([string]$Tag, [int]$I, [hashtable]$Vars) {
     Remove-Item $outf -ErrorAction SilentlyContinue
     $env:ALICE_SDF_DIAG_OUT_FILE = $outf
     $log = Join-Path "logs" "d_${Tag}_$I.log"
+    $dbgf = Join-Path "logs" "d_${Tag}_$I.out"
     $t0 = Get-Date
-    $p = Start-Test (Join-Path "logs" "d_${Tag}_$I.out") $log
+    $p = Start-Debugged $dbgf $log
     if (-not $p.WaitForExit($Cap * 1000)) {
         Stop-Process -Id $p.Id -Force
+        Get-Process -Name 'cdb' -ErrorAction SilentlyContinue | Stop-Process -Force
         Get-Process -Name ([IO.Path]::GetFileNameWithoutExtension($Exe)) -ErrorAction SilentlyContinue | Stop-Process -Force
         $o = 'inconclusive'
         Write-Host "RUN $Tag $I outcome=$o s=$([int]((Get-Date) - $t0).TotalSeconds)"
@@ -97,30 +156,32 @@ function Invoke-Once([string]$Tag, [int]$I, [hashtable]$Vars) {
     }
     # WaitForExit with a timeout returns before the redirected output is flushed; the no-argument form waits for it
     $p.WaitForExit()
-    $code = '{0:X8}' -f $p.ExitCode
     $res = if (Test-Path $resf) { (Get-Content $resf -Raw).Trim() } else { '' }
-    $phase = (Select-String -Path $log -Pattern '^PHASE ' | Select-Object -Last 1).Line
+    # the debuggee's own output (PHASE / STEP lines) reaches the debugger's console, so both files are read
+    $Lines = @(); foreach ($lf in @($dbgf, $log)) { if (Test-Path $lf) { $Lines += @(Get-Content $lf) } }
+    $phase = ($Lines | Where-Object { $_ -match '^PHASE ' } | Select-Object -Last 1)
     if (-not $phase) { $phase = 'PHASE none' }
-    Start-Sleep -Seconds 3
-    $ev = Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Id = 1000; StartTime = $t0 } -ErrorAction SilentlyContinue |
-        Where-Object { $_.Properties[0].Value -like 'alice_sdf*' } | Select-Object -First 1
-    $fault = if ($ev) { "module=$($ev.Properties[3].Value) offset=$($ev.Properties[7].Value) exc=$($ev.Properties[6].Value)" } else { 'module=absent' }
+    $ft = Read-Fault $Lines
     if ($res -match 'CTRL_CMP compared=(\d+) mismatched=(\d+)') {
         $o = if ([int]$Matches[1] -gt 0 -and [int]$Matches[2] -eq 0) { 'correct' } elseif ([int]$Matches[1] -eq 0) { 'zero-compared' } else { 'wrong' }
+    } elseif ($ft) {
+        # the signature is the faulting module + offset only; code, phase and top frames are recorded beside it
+        $o = "crash fault=$($ft.sig)"
+        $script:Codes += $ft.code
     } elseif ($res -match 'BYTES_OUT') {
         $o = 'ran'
     } elseif ($res -match 'DispatchDidNotFinish') {
         $o = 'inconclusive'
     } elseif ($res -match '^ERR') {
         $o = 'error'
-    } elseif ($p.ExitCode -eq 0) {
-        $o = 'no-result'
     } else {
-        $o = "crash code=$code $fault $($phase -replace '^PHASE ', 'phase=' -replace ' ', '_')"
+        $o = 'no-result'
     }
+    $extra = if ($ft) { "code=$($ft.code) top=[$($ft.top)] " } else { '' }
+    $extra += ($phase -replace '^PHASE ', 'phase=' -replace ' ', '_')
     # a run that is not a crash keeps its output words (sha256 printed) for the comparison with lavapipe
     $osha = if (Test-Path $outf) { (Get-FileHash -Algorithm SHA256 $outf).Hash.ToLower().Substring(0, 16) } else { 'none' }
-    Write-Host "RUN $Tag $I outcome=$o out_sha=$osha s=$([int]((Get-Date) - $t0).TotalSeconds) result=[$res]"
+    Write-Host "RUN $Tag $I outcome=$o $extra out_sha=$osha s=$([int]((Get-Date) - $t0).TotalSeconds) result=[$res]"
     return $o
 }
 
@@ -135,15 +196,36 @@ function Invoke-Case([string]$Tag, [hashtable]$Vars, [int]$Runs = 3) {
 
 function Last-Outcome($r) { return ($r | Select-Object -Last 1) }
 
-# 1. the positive control (same pipeline, layout and dispatch size, every binding declared), then the baseline
+$script:Codes = @()
+function Set-PageHeap([bool]$On) {
+    $img = [IO.Path]::GetFileName($Exe)
+    $arg = if ($On) { "/p /enable $img /full" } else { "/p /disable $img" }
+    & $Gflags ($arg -split ' ') 2>&1 | ForEach-Object { "GFLAGS $_" }
+    $script:PageHeap = $On
+    Write-Host "PAGEHEAP $On image=$img rc=$LASTEXITCODE"
+}
+
+# 1. the positive control (same pipeline, layout and dispatch size, every binding declared), its mutant (one local
+# declared twice: naga refuses it, so the control's check must come out red), then the baseline
 $ctrl = Last-Outcome (Invoke-Case 'control' @{ ALICE_SDF_DIAG_MARCH = 'control' })
+$cmut = Last-Outcome (Invoke-Case 'control_mutant' @{ ALICE_SDF_DIAG_MARCH = 'control_broken' } 1)
+$script:Codes = @()
 $base = Last-Outcome (Invoke-Case 'base' @{})
 $a = Get-Content (Join-Path (Join-Path 'dump' 'control') 'resources.txt') -ErrorAction SilentlyContinue
 $b = Get-Content (Join-Path (Join-Path 'dump' 'base') 'resources.txt') -ErrorAction SilentlyContinue
 $eq = ($a -and $b -and (($a -join "`n") -eq ($b -join "`n")))
 Write-Host "RESOURCES_EQUAL $eq control_lines=$(@($a).Count) base_lines=$(@($b).Count)"
-if ($ctrl -ne 'correct') { Write-Host "STOP control outcome=$ctrl (the harness has not shown a non-crash)"; exit 0 }
-if ($base -notlike 'crash*') { Write-Host "STOP baseline outcome=$base (no crash to search)"; exit 0 }
+if ($cmut -ne 'zero-compared') { Write-Host "STOP control mutant outcome=$cmut (must be zero-compared: the control's check has no teeth)"; exit 1 }
+if ($ctrl -ne 'correct') { Write-Host "STOP control outcome=$ctrl (the harness has not shown a non-crash)"; exit 1 }
+Write-Host "CODES base=[$(($script:Codes | Sort-Object -Unique) -join ',')]"
+# a heap corruption names where it was detected: the baseline again under full page heap, so the fault is the writer
+if (($script:Codes -contains 'c0000374') -or ($script:Codes -contains '80000003')) {
+    Set-PageHeap $true
+    $base = Last-Outcome (Invoke-Case 'base_pageheap' @{})
+    Write-Host "SEARCH under page heap, baseline outcome=$base"
+}
+if ($base -eq 'flaky') { Write-Host "STOP baseline flaky (the fault is not one module+offset)"; if ($PageHeap) { Set-PageHeap $false }; exit 0 }
+if ($base -notlike 'crash*') { Write-Host "STOP baseline outcome=$base (no crash to search)"; if ($PageHeap) { Set-PageHeap $false }; exit 0 }
 
 # 2. one-at-a-time removal of the march's functions (each removal = that function's body stubbed), kept when the
 # crash signature is unchanged; repeated until a full pass removes nothing (1-minimal)
@@ -159,8 +241,8 @@ for ($pass = 1; $pass -le $feats.Count + 1; $pass++) {
         $cand = @($removed + $f)
         $tag = 'rm_' + ($cand -join '+')
         $o = Last-Outcome (Invoke-Case $tag @{ ALICE_SDF_DIAG_STUB = ($cand -join ',') })
-        if ($o -eq 'flaky') { Write-Host "STOP flaky at $tag"; exit 0 }
-        if ($o -eq 'inconclusive') { Write-Host "STOP inconclusive at $tag (kept apart, not read as a change)"; exit 0 }
+        if ($o -eq 'flaky') { Write-Host "STOP flaky at $tag"; if ($PageHeap) { Set-PageHeap $false }; exit 0 }
+        if ($o -eq 'inconclusive') { Write-Host "STOP inconclusive at $tag (kept apart, not read as a change)"; if ($PageHeap) { Set-PageHeap $false }; exit 0 }
         if ($o -eq $base) {
             $removed = $cand; $changed = $true
             Write-Host "STEP pass=$pass remove $f kept (same crash)"
@@ -174,7 +256,7 @@ for ($pass = 1; $pass -le $feats.Count + 1; $pass++) {
 $needed = @($feats | Where-Object { $removed -notcontains $_ })
 $crashTag = if ($removed.Count -eq 0) { 'base' } else { 'rm_' + ($removed -join '+') }
 Write-Host "END removed=[$($removed -join ',')] needed=[$($needed -join ',')] order=[$($feats -join ',')] crash_case=$crashTag"
-if ($needed.Count -eq 0) { Write-Host 'END every listed function removed and still the same crash: the march body itself is needed (next stage: the cut switches)'; exit 0 }
+if ($needed.Count -eq 0) { Write-Host 'END every listed function removed and still the same crash: the march body itself is needed (next stage: the cut switches)'; if ($PageHeap) { Set-PageHeap $false }; exit 0 }
 
 # 3. the end set: the crash case and, for each needed function, its partner (that function also removed); the mutant
 # is the crash case itself (the partner with that one removal reverted), measured again under FXC /Od, and once with
@@ -201,4 +283,5 @@ foreach ($f in $needed) {
 }
 $vv = $crashVars.Clone(); $vv['WGPU_VALIDATION'] = '1'; $vv['WGPU_GPU_BASED_VALIDATION'] = '1'
 $null = Invoke-Case 'validation_crash' $vv 1
+if ($PageHeap) { Set-PageHeap $false }
 exit 0

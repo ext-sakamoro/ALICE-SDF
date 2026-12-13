@@ -89,6 +89,12 @@
 #   signature stays the same, until a pass removes nothing; a mixed or inconclusive step stops the search
 # - every case: WGSL sha256, DXC's listing (validation on) and its declaration lines kept as an artifact
 # - the end set once under the D3D12 debug layer with GPU-based validation; FXC /Od of the end set is the next run
+# Run 22: run 21 stopped at the baseline (3/3 crashed in the first submit, but the exit status was access violation
+# twice and heap corruption once, and the Application log had no event 1000). Every run is now under cdb: the
+# signature is the faulting module + offset (instruction pointer against the module list), with the exception code,
+# top frames and phase recorded beside it. A heap corruption reruns the baseline under full page heap (gflags), and
+# the search runs there, so the fault is the writer. The control must compare rays and match (zero compared exits
+# non-zero), and its mutant (one local declared twice, refused by naga) must come out zero-compared.
 name: Shared device mutants
 on:
   push:
@@ -130,7 +136,9 @@ jobs:
         shell: pwsh
         run: |
           & ./.github/diag/warp_search.ps1 -Exe $env:TEST_EXE -Cap 300 *>&1 | Tee-Object -FilePath search.log
+          exit $LASTEXITCODE
       - name: Judge (the search ran and said where it ended)
+        if: always()
         run: |
           set -u
           bad=0
@@ -142,10 +150,16 @@ jobs:
           need '^RUN control [123] ' 3
           need '^RUN base [123] ' 3
           need '^(STOP|END) ' 1
-          # every crash names its phase and its module line ("absent" is a value, an empty field is not)
-          c=$(grep -E '^RUN .* outcome=crash' search.log | grep -cvE 'module=[^ ]+ .*phase=[^ ]+' || true)
-          echo "CHECK $c crash lines without module or phase"; [ "$c" = 0 ] || bad=1
-          grep -E '^(CASE|STOP|END|PAIR|DECLS_DIFF|WGSL_DIFF|FXC|RESOURCES|DUMP)' search.log
+          # the control compared rays and matched exactly; its mutant (refused by naga) came out zero-compared
+          need '^CASE control sha=[0-9a-f]{16} outcome=correct$' 1
+          need '^CASE control_mutant sha=[0-9a-f]{16} outcome=zero-compared$' 1
+          need '^RUN control [123] outcome=correct ' 3
+          # every crash names a module + offset from the debugger, its exception code and its phase
+          c=$(grep -E '^RUN .* outcome=crash' search.log | grep -cvE 'fault=[^ +]+\+0x[0-9a-f]+ code=[0-9a-f]{8} .*phase=[^ ]+' || true)
+          echo "CHECK $c crash lines without module+offset, code or phase"; [ "$c" = 0 ] || bad=1
+          c=$(grep -cE '^RUN .* outcome=crash fault=unknown' search.log || true)
+          echo "CHECK $c crash lines whose address fell in no listed module"; [ "$c" = 0 ] || bad=1
+          grep -E '^(CASE|STOP|END|PAIR|DECLS_DIFF|WGSL_DIFF|FXC|RESOURCES|DUMP|CODES|PAGEHEAP|SEARCH)' search.log
           exit $bad
       - uses: actions/upload-artifact@v6
         if: always()

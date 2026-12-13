@@ -4213,7 +4213,43 @@ mod tests {
         // run 21 positive control: ALICE_SDF_DIAG_MARCH=control writes a fixed value per ray right after the count
         // check, and reads every binding inside a branch on the ray's input that no ray takes (w = 12345; every input
         // here has w = 0), so the compilers keep every resource declaration of the real march
-        let control = mode == "control";
+        // run 22: ALICE_SDF_DIAG_MARCH=control_broken is the control's mutant: the same body with one local declared
+        // twice, which naga must refuse, so the control's own check has to come out red
+        let control_broken = mode == "control_broken";
+        let control = mode == "control" || control_broken;
+        // run 22: a control that does not reach its exact check (the build refused, an early return, a panic) still
+        // writes "compared=0" and exits non-zero, so it is a red result, never a missing one; the check itself sets
+        // the counts; an exit happens here only for a control that is not correct
+        struct CtrlGuard {
+            on: bool,
+            counts: std::cell::Cell<Option<(usize, usize)>>,
+        }
+        impl Drop for CtrlGuard {
+            fn drop(&mut self) {
+                if !self.on {
+                    return;
+                }
+                let (compared, bad) = self.counts.get().unwrap_or((0, 0));
+                if compared > 0 && bad == 0 {
+                    return;
+                }
+                if self.counts.get().is_none() {
+                    let line = "CTRL_CMP compared=0 mismatched=0 reason=check-not-reached";
+                    eprintln!("STEP {line}");
+                    if let Ok(p) = std::env::var("ALICE_SDF_DIAG_RESULT_FILE") {
+                        // an earlier result line (an error) is kept after the count
+                        let prev = std::fs::read_to_string(&p).unwrap_or_default();
+                        let _ = std::fs::write(&p, format!("ran {line} prev=[{}]\n", prev.trim()));
+                    }
+                }
+                eprintln!("STEP control not correct: compared={compared} mismatched={bad}, exit 3");
+                std::process::exit(3);
+            }
+        }
+        let ctrl_guard = CtrlGuard {
+            on: control,
+            counts: std::cell::Cell::new(None),
+        };
         let canary = mode == "canary";
         // the debug layer's messages reach the log crate (wgpu-hal's handler): print them
         struct ErrLog;
@@ -4350,6 +4386,11 @@ mod tests {
                      OUT[4u * i + 2u] = vec4<f32>(0.0);\n    \
                      OUT[4u * i + 3u] = ctl_b;\n    \
                      if (gid.x < 0xffffffffu) { return; }\n";
+                let body = if control_broken {
+                    format!("    let ctl_o = 0u;\n{body}")
+                } else {
+                    body.to_string()
+                };
                 let cut_at = at + head.len() + 1 + count_check.len();
                 format!("{}{body}{}", &src[..cut_at], &src[cut_at..])
             } else if empty || canary || canary_empty {
@@ -5008,6 +5049,7 @@ mod tests {
                             }
                             let c = format!("CTRL_CMP compared={compared} mismatched={bad}");
                             step(&c);
+                            ctrl_guard.counts.set(Some((compared, bad)));
                             result = format!("ran {c} {line}");
                         }
                     }
