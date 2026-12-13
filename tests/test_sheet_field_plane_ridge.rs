@@ -37,7 +37,9 @@
 //! Diagnostics printed with the result: records by depth and plane count, and the deepest record per root cell by the
 //! crease angle in that cell (the angle between the two sides' normals at the crease samples it holds).
 
-use alice_sdf::sheet_field::plane_cell::{build_cell, Built, Face, D_MAX, EPS_SEAM, MAX_PLANES};
+use alice_sdf::sheet_field::plane_cell::{
+    build_cell, build_cell_to, Built, Face, D_MAX, EPS_SEAM, MAX_PLANES,
+};
 use glam::DVec3;
 
 const R: f64 = 2.0;
@@ -172,6 +174,23 @@ struct Count {
     cell_depth: u32,
 }
 
+/// Count the Error leaves of a build by the reason's words (digits and signs dropped, so values do not split a kind).
+fn reasons(b: &Built, why: &mut std::collections::BTreeMap<String, u64>) {
+    match b {
+        Built::Error(s) => {
+            let k: String = s
+                .split_whitespace()
+                .filter(|w| !w.chars().any(|ch| ch.is_ascii_digit()))
+                .take(8)
+                .collect::<Vec<_>>()
+                .join(" ");
+            *why.entry(k).or_default() += 1;
+        }
+        Built::Split(ch) => ch.iter().for_each(|x| reasons(x, why)),
+        _ => {}
+    }
+}
+
 fn walk(b: &Built, depth: u32, d: u32, c: &mut Count) {
     c.depth = c.depth.max(depth);
     match b {
@@ -224,6 +243,7 @@ fn a_curved_60_degree_ridge_builds_without_errors_within_the_derived_bytes() {
     assert!(n0 > 0, "0 root cells compared");
 
     let mut c = Count::default();
+    let mut why: std::collections::BTreeMap<String, u64> = std::collections::BTreeMap::new();
     let mut by_angle: std::collections::BTreeMap<usize, [u64; 8]> =
         std::collections::BTreeMap::new();
     for g in &cells {
@@ -241,6 +261,8 @@ fn a_curved_60_degree_ridge_builds_without_errors_within_the_derived_bytes() {
             .collect();
         c.cell_depth = 0;
         walk(&build_cell(&near, &[], lo, hi, 0), 0, d, &mut c);
+        // the builder's own reason for each cell it cannot certify by depth d (diagnostic, the build at D_MAX gates)
+        reasons(&build_cell_to(&near, &[], lo, hi, 0, d), &mut why);
         // the largest crease angle among the samples in this cell
         let ang = e
             .crease_angle
@@ -267,6 +289,7 @@ fn a_curved_60_degree_ridge_builds_without_errors_within_the_derived_bytes() {
     }
     println!("[ridge] records by depth/planes:{depth_rows}");
     println!("[ridge] root cells by crease angle:{angle_rows}");
+    println!("[ridge] uncertified at depth {d} by reason: {why:?}");
     let bound = n0 * tree_bytes(d);
     let tight = n0 * tree_bytes(d - 1);
     println!(
