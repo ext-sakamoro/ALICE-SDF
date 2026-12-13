@@ -4291,6 +4291,10 @@ mod tests {
                 step(&format!("marched ok={}", r.is_ok()));
             }
         }
+        step(&diag_layer_state());
+        if !result.is_empty() {
+            result = format!("{result} {}", diag_layer_state());
+        }
         step("end");
         if let Ok(p) = std::env::var("ALICE_SDF_DIAG_RESULT_FILE") {
             if !result.is_empty() {
@@ -4665,6 +4669,33 @@ mod tests {
     /// (register pressure). 64 threads; every output is compared with the same structure run on the CPU, and the
     /// output is pre-filled so a word the shader never wrote counts as a mismatch. ALICE_SDF_DIAG_BIS_MUT=1 adds 1 to
     /// every output (the comparison must then count 64 mismatches). Not for main.
+    /// wip branch only, run 15: whether the D3D12 debug layer's module is loaded in this process, and the validation
+    /// flags requested through the environment, printed per case so each repeat records the layer state it ran under.
+    #[allow(clippy::disallowed_methods, reason = "wip diagnostic: reads the environment and the loaded modules")]
+    fn diag_layer_state() -> String {
+        #[cfg(windows)]
+        let loaded = {
+            #[link(name = "kernel32")]
+            extern "system" {
+                fn GetModuleHandleW(name: *const u16) -> *mut core::ffi::c_void;
+            }
+            let name: Vec<u16> = "D3D12SDKLayers.dll\0".encode_utf16().collect();
+            // SAFETY: a NUL-terminated UTF-16 name; the call only looks up an already loaded module
+            let h = unsafe { GetModuleHandleW(name.as_ptr()) };
+            if h.is_null() { "0" } else { "1" }
+        };
+        #[cfg(not(windows))]
+        let loaded = "n/a";
+        let env = |k: &str| std::env::var(k).unwrap_or_else(|_| "unset".to_string());
+        format!(
+            "LAYER sdk_layers_loaded={loaded} WGPU_VALIDATION={} WGPU_GPU_BASED_VALIDATION={} WGPU_DEBUG={} debug_assertions={}",
+            env("WGPU_VALIDATION"),
+            env("WGPU_GPU_BASED_VALIDATION"),
+            env("WGPU_DEBUG"),
+            cfg!(debug_assertions)
+        )
+    }
+
     #[test]
     #[allow(clippy::disallowed_methods, reason = "wip diagnostic: a module outside the sheet field's checks")]
     fn diag_warp_structure_bisect() {
@@ -4804,6 +4835,7 @@ mod tests {
             }
         };
         eprintln!("gpu-test: ran diag_warp_structure_bisect");
+        step(&diag_layer_state());
         let device = ctx.device();
         let queue = ctx.queue();
         step(&format!("bis adapter {:?} src {} chars", ctx.adapter_info().name, src.len()));
@@ -4863,10 +4895,11 @@ mod tests {
         let bad = got.iter().zip(&cpu).filter(|(a, b)| a != b).count();
         let distinct = got.iter().collect::<std::collections::BTreeSet<_>>().len();
         let line = format!(
-            "BIS_CMP spec={spec} compared={} mismatched={bad} distinct={distinct} out0={:08x} cpu0={:08x}",
+            "BIS_CMP spec={spec} compared={} mismatched={bad} distinct={distinct} out0={:08x} cpu0={:08x} {}",
             got.len(),
             got[0],
-            cpu[0]
+            cpu[0],
+            diag_layer_state()
         );
         step(&line);
         if let Ok(path) = std::env::var("ALICE_SDF_DIAG_RESULT_FILE") {
