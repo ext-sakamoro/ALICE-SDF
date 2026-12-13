@@ -49,8 +49,9 @@ pub const GROUP_TOL: f64 = EPS_SEAM / 4.0;
 pub const MAX_PLANES: usize = 3;
 /// The deepest split below a flagged cell.
 pub const D_MAX: u32 = 6;
-/// The most rim planes one record holds over all its surface planes (2 bits of the stored leaf header); a cell whose
-/// certified record needs more is not certified and splits like any other uncertified cell.
+/// The most rim planes one record holds over all its surface planes (2 bits of the stored leaf header).
+///
+/// A cell whose certified record needs more is not certified and splits like any other uncertified cell.
 pub const MAX_RIMS: usize = 3;
 
 /// `p(x) = n . x - d`, n unit, pointing to the sheet's positive side.
@@ -1060,8 +1061,11 @@ fn max_least(fs: &[(DVec3, f64)], lo: DVec3, hi: DVec3) -> f64 {
 #[derive(Debug, Clone, Default)]
 struct Orderings {
     held: Vec<Vec<u8>>,
-    near: Vec<(Vec<u8>, Vec<(DVec3, f64)>)>,
+    near: Vec<NearOrdering>,
 }
+
+/// A near ordering (ranks per plane) with the gaps that define it.
+type NearOrdering = (Vec<u8>, Vec<(DVec3, f64)>);
 
 /// The orderings of the planes' values (as ranks per plane) on the box `lo`..`hi`. The ordering p_s0 < p_s1 < ..
 /// holds on an open part of the box iff the largest over the box ([`max_least`]) of the least gap p_s(k+1) - p_s(k)
