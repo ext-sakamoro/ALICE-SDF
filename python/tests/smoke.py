@@ -52,6 +52,16 @@ def main() -> None:
         dist = None
     check(dist is None or dist == v, f"installed distribution {dist} is not version() {v}")
 
+    # build stamp (build.rs): the commit the extension was built from, compared with git's own HEAD of this checkout
+    commit, dirty = sdf.build_commit(), sdf.build_dirty()
+    check(isinstance(commit, str) and len(commit) == 40 and all(c in "0123456789abcdef" for c in commit), f"build_commit(): {commit!r}")
+    check(isinstance(dirty, bool), f"build_dirty(): {dirty!r}")
+    import subprocess
+
+    head = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True,
+                          cwd=os.path.dirname(os.path.abspath(__file__))).stdout.strip()
+    check(commit == head, f"build_commit() {commit} is not git HEAD {head}")
+
     # ── point evaluation: unit sphere ────────────────────────────────────
     s = sdf.SdfNode.sphere(1.0)
     check(abs(s.eval(0.5, 0.0, 0.0) - (-0.5)) < EPS, "sphere inside")

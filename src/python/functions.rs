@@ -184,6 +184,19 @@ pub const fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
+/// The git commit (40 hex) this extension was built from, stamped by build.rs (a python build without git fails there)
+#[pyfunction]
+pub const fn build_commit() -> &'static str {
+    env!("ALICE_SDF_BUILD_COMMIT")
+}
+
+/// Whether the tracked tree differed from `build_commit()` when the extension was built (`git status --porcelain`)
+#[pyfunction]
+pub fn build_dirty() -> bool {
+    // build.rs sets the cfg only for a dirty tree, so there is no string to parse and no invalid value
+    cfg!(alice_sdf_build_dirty)
+}
+
 /// Bake SDF to 3D volume texture (CPU, returns NumPy 3D array)
 #[cfg(feature = "volume")]
 #[pyfunction]

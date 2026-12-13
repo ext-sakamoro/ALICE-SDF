@@ -58,6 +58,8 @@ pub fn alice_sdf(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(functions::to_mesh_dual_contouring, m)?)?;
     m.add_function(wrap_pyfunction!(functions::decimate_mesh, m)?)?;
     m.add_function(wrap_pyfunction!(functions::version, m)?)?;
+    m.add_function(wrap_pyfunction!(functions::build_commit, m)?)?;
+    m.add_function(wrap_pyfunction!(functions::build_dirty, m)?)?;
     m.add_function(wrap_pyfunction!(sheet::sheet_nearest_faces, m)?)?;
     m.add_class::<functions::PyMeshCache>()?;
 
