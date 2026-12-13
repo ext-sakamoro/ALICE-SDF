@@ -262,6 +262,7 @@ fn grazing_rays_decide_at_the_cap_with_the_recorded_work_and_the_cpu_decision() 
     }
     let steps = decided_steps(30.0).unwrap();
     let (mut compared, mut max_dt) = (0, 0.0f32);
+    let mut off = Vec::new();
     for &i in &chosen {
         let (o, d) = RAYS[i];
         let (o, d) = (Vec3::from_array(o), Vec3::from_array(d));
@@ -289,10 +290,9 @@ fn grazing_rays_decide_at_the_cap_with_the_recorded_work_and_the_cpu_decision() 
             r[0],
             cpu
         );
-        assert_eq!(
-            work, T_TABLE[i],
-            "ray {i} at {o}: the work differs from the recorded table"
-        );
+        if work != T_TABLE[i] {
+            off.push(format!("ray {i} at {o}: work {work}, table {}", T_TABLE[i]));
+        }
         assert!(
             work > MARCH_WORK_BUDGET,
             "ray {i}: work {work} is within the default budget"
@@ -302,6 +302,13 @@ fn grazing_rays_decide_at_the_cap_with_the_recorded_work_and_the_cpu_decision() 
     eprintln!(
         "compared {compared} rays of {}, max |t gpu - t cpu| {max_dt:e}, {ns} ns per tick",
         RAYS.len()
+    );
+    // every ray is compared before the table assert, so a red names all rays whose work differs
+    assert!(
+        off.is_empty(),
+        "{} of {compared} rays differ from the recorded work table:\n{}",
+        off.len(),
+        off.join("\n")
     );
     assert_eq!(compared, chosen.len());
     assert!(compared > 0);
@@ -315,6 +322,7 @@ fn grazing_rays_decide_at_the_default_budget_as_on_the_cpu() {
     let Some(g) = gpu(&f) else { return };
     let steps = decided_steps(30.0).unwrap();
     let mut compared = 0;
+    let mut off = Vec::new();
     for (i, (o, d)) in RAYS.iter().enumerate() {
         let (o, d) = (Vec3::from_array(*o), Vec3::from_array(*d));
         let r = g.march_batch(&[o], d, 30.0, steps).unwrap();
@@ -330,15 +338,22 @@ fn grazing_rays_decide_at_the_default_budget_as_on_the_cpu() {
             r[0],
             cpu
         );
-        assert_eq!(
-            st.ray_work[0],
-            u64::from(T_TABLE[i]),
-            "ray {i}: summed slice work differs from the table"
-        );
+        if st.ray_work[0] != u64::from(T_TABLE[i]) {
+            off.push(format!(
+                "ray {i}: summed slice work {}, table {}",
+                st.ray_work[0], T_TABLE[i]
+            ));
+        }
         assert!(st.ray_slices[0] > 1, "ray {i}: decided in one slice");
         assert!(st.ray_slices[0] <= MAX_MARCH_SLICES, "ray {i}");
         compared += 1;
     }
     eprintln!("decided {compared} grazing rays at the default budget");
+    assert!(
+        off.is_empty(),
+        "{} of {compared} rays: summed slice work differs from the table:\n{}",
+        off.len(),
+        off.join("\n")
+    );
     assert_eq!(compared, RAYS.len());
 }
