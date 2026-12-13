@@ -150,7 +150,9 @@ if ($base -notlike 'crash*') { Write-Host "STOP baseline outcome=$base (no crash
 $feats = @('kink_exact', 'walk_first_root', 'crossing_inside', 'k_closest', 'sample_sheet')
 $removed = @()
 $pairs = @{}
-for ($pass = 1; $pass -le 3; $pass++) {
+# until a pass removes nothing (then the set is 1-minimal); each pass that continues removed one, so at most
+# one more pass than there are functions
+for ($pass = 1; $pass -le $feats.Count + 1; $pass++) {
     $changed = $false
     foreach ($f in $feats) {
         if ($removed -contains $f) { continue }
@@ -167,7 +169,7 @@ for ($pass = 1; $pass -le 3; $pass++) {
             Write-Host "STEP pass=$pass remove $f needed (outcome $o)"
         }
     }
-    if (-not $changed) { break }
+    if (-not $changed) { Write-Host "MINIMAL pass=$pass removed nothing (1-minimal over the listed functions)"; break }
 }
 $needed = @($feats | Where-Object { $removed -notcontains $_ })
 $crashTag = if ($removed.Count -eq 0) { 'base' } else { 'rm_' + ($removed -join '+') }
