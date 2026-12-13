@@ -1,19 +1,17 @@
-# Diagnostics (wip branch only): one-at-a-time delta debugging of the WARP first-dispatch crash of the march program.
-# Every case is the march diagnostic test in its bytes case (one march dispatch, the same rays), built with DXC.
-# A case is named by the sha256 of its WGSL and runs three times; three equal outcomes make its outcome, anything
-# else is "flaky" and stops the search. Every run is under the console debugger (cdb); a crash outcome is its
-# signature: the faulting module and the offset into it, read from the debugger's instruction pointer and module list
-# (run 21 showed the exit status is not stable for one shader: access violation and heap corruption). The exception
-# code, the top frames and the last phase marker (module / pipeline / submit / scope / poll, with the dispatch index)
-# are recorded on the run line, outside the signature. A heap corruption (c0000374) names where it was detected, not
-# where it was written: when one shows, the baseline runs again under full page heap, and the search runs there.
+# Diagnostics (wip branch only): a removal search over the declarations of the march program behind the WARP
+# first-dispatch crash (run 22: d3d10warp!IsSubroutineCall <- ShaderJIT::ParseDclsDXIL, at the same module + offset for
+# the march and for the control, which runs none of the march's code). Every case is the march diagnostic test in
+# its bytes case built with DXC, with the control's body; a unit takes one declaration source out of the never-run
+# code (see $Units). A case's WGSL is dumped first and must pass naga (all flags), the crate's loop check and the dxc
+# validator before it is dispatched. A case runs three times under the console debugger (cdb); three equal outcomes
+# make its outcome, anything else is "flaky" and stops the search. A crash outcome is the faulting module + offset
+# (cdb_fault.ps1); the exception code, top frames and phase marker are recorded beside it. A heap corruption
+# (c0000374) names where it was detected, so the base then runs again under full page heap and the search runs there.
 param(
     [Parameter(Mandatory = $true)][string]$Exe,
     [int]$Cap = 600,
     # for a dry run off Windows: a directory holding dxc (the SDK's is found otherwise)
     [string]$DxcDir = '',
-    # FXC /Od confirmation of the end set (each FXC /Od case takes up to 25 min, so it is its own run)
-    [switch]$Fxc,
     # for a dry run off Windows: the debugger to run each case under (the SDK's cdb is found otherwise)
     [string]$Cdb = '',
     [string]$Gflags = ''
@@ -22,7 +20,8 @@ $ErrorActionPreference = 'Continue'
 $T = 'sheet_field::gpu::tests::diag_warp_first_march'
 $Work = (Get-Location).Path
 $Managed = @('ALICE_SDF_DIAG_STUB', 'ALICE_SDF_DIAG_MARCH', 'WGPU_DX12_COMPILER', 'WGPU_VALIDATION',
-    'WGPU_GPU_BASED_VALIDATION', 'ALICE_SDF_DIAG_DUMP_ONLY', 'ALICE_SDF_DIAG_DUMP_DIR', 'ALICE_SDF_DIAG_RESULT_FILE')
+    'WGPU_GPU_BASED_VALIDATION', 'ALICE_SDF_DIAG_DUMP_ONLY', 'ALICE_SDF_DIAG_DUMP_DIR', 'ALICE_SDF_DIAG_RESULT_FILE',
+    'ALICE_SDF_DIAG_LV_PTR', 'ALICE_SDF_DIAG_DECL_OUT', 'ALICE_SDF_DIAG_LIST')
 $Kits = if ($DxcDir) { Get-Item (Join-Path $DxcDir 'dxcompiler.dll') } else { Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\10.*\x64\dxcompiler.dll' -ErrorAction SilentlyContinue |
     Sort-Object { [version]($_.Directory.Parent.Name) } | Select-Object -Last 1 }
 if (-not $Kits) { Write-Output 'STOP no dxcompiler.dll in the Windows SDK'; exit 1 }
@@ -63,38 +62,8 @@ function Start-Debugged([string]$Out, [string]$Err) {
     return $p
 }
 
-# the fault from a cdb log: exception code, instruction pointer -> module + offset (from lm), top frames
-function Read-Fault([string[]]$Lines) {
-    if (-not ($Lines | Where-Object { $_ -match '^CDB_BREAK' })) { return $null }
-    $code = 'none'
-    foreach ($ln in $Lines) { $m = [regex]::Match($ln, 'Last event: .*code ([0-9a-fA-F]{8})'); if ($m.Success) { $code = $m.Groups[1].Value.ToLower(); break } }
-    # no exception (the process exited, or the debugger never broke): not a crash
-    if ($code -eq 'none') { return $null }
-    $ip = $null
-    foreach ($ln in $Lines) { $m = [regex]::Match($ln, '^Evaluate expression: .* = ([0-9a-fA-F`]+)\s*$'); if ($m.Success) { $ip = [Convert]::ToUInt64(($m.Groups[1].Value -replace '`', ''), 16); break } }
-    $mod = 'unknown'; $off = 'none'; $sec = ''
-    foreach ($ln in $Lines) {
-        if ($ln -match '^CDB_(MODULES|STACK|END|IP)') { $sec = $ln; continue }
-        if ($sec -eq 'CDB_MODULES' -and $null -ne $ip) {
-            $m = [regex]::Match($ln, '^([0-9a-fA-F`]+)\s+([0-9a-fA-F`]+)\s+(\S+)')
-            if ($m.Success) {
-                $lo = [Convert]::ToUInt64(($m.Groups[1].Value -replace '`', ''), 16)
-                $hi = [Convert]::ToUInt64(($m.Groups[2].Value -replace '`', ''), 16)
-                if ($ip -ge $lo -and $ip -lt $hi) { $mod = $m.Groups[3].Value; $off = '0x{0:x}' -f ($ip - $lo) }
-            }
-        }
-    }
-    # top frames: the call-site column of kb (the last field holding module!symbol or +0x)
-    $top = @(); $sec = ''
-    foreach ($ln in $Lines) {
-        if ($ln -match '^CDB_') { $sec = $ln; continue }
-        if ($sec -eq 'CDB_STACK' -and $top.Count -lt 5 -and $ln -match '^[0-9a-f]{2} ') {
-            $f = @($ln -split '\s+' | Where-Object { $_ -match '!|\+0x' })
-            if ($f.Count -gt 0) { $top += $f[-1] }
-        }
-    }
-    return @{ sig = "$mod+$off"; code = $code; top = ($top -join '|') }
-}
+# the fault reader (module + offset, code, top frames) is its own file so a check can run it on a real cdb log
+. (Join-Path $PSScriptRoot 'cdb_fault.ps1')
 
 function Start-Test([string]$Out, [string]$Err) {
     $p = Start-Process -FilePath $Exe -ArgumentList "$T --exact --nocapture" -NoNewWindow -PassThru `
@@ -130,7 +99,15 @@ function Invoke-Dump([string]$Tag, [hashtable]$Vars) {
     $res | Set-Content (Join-Path $dir "resources.txt")
     @($res + ($asm | Where-Object { $_ -match '\balloca\b|addrspace\(3\)' })) | Set-Content (Join-Path $dir "decls.txt")
     $loop = (Select-String -Path (Join-Path "logs" "dump_$Tag.log") -Pattern '^STEP loop check' | Select-Object -Last 1).Line
-    Write-Host "DUMP $Tag sha=$sha dxc_validate_rc=$vrc resource_lines=$($res.Count) allocas=$(($asm | Where-Object { $_ -match '\balloca\b' }).Count) $loop"
+    # naga's own validation (all flags) runs in the dump on Windows; the dry run off Windows has no such line
+    $naga = [bool](Select-String -Path (Join-Path "logs" "dump_$Tag.log") -Pattern '^STEP naga validate ok' -Quiet)
+    $nalloc = ($asm | Where-Object { $_ -match '\balloca\b' }).Count
+    # the alloca shapes, counted (the declaration units are judged by what they took out of this list)
+    $shapes = ($asm | ForEach-Object { $m = [regex]::Match($_, '\balloca (\[[^\]]*\]|[^,]+)'); if ($m.Success) { $m.Groups[1].Value } } |
+        Group-Object | Sort-Object Name | ForEach-Object { "$($_.Count)x$($_.Name -replace ' ', '')" }) -join ','
+    $script:DumpOk = ($vrc -eq 0) -and ($loop -match 'loop check ok') -and ($naga -or -not $IsWindows)
+    $script:DumpAllocas = $nalloc
+    Write-Host "DUMP $Tag sha=$sha dxc_validate_rc=$vrc naga=$naga valid=$($script:DumpOk) resource_lines=$($res.Count) allocas=$nalloc shapes=[$shapes] $loop"
     return $sha
 }
 
@@ -185,8 +162,12 @@ function Invoke-Once([string]$Tag, [int]$I, [hashtable]$Vars) {
     return $o
 }
 
-function Invoke-Case([string]$Tag, [hashtable]$Vars, [int]$Runs = 3) {
+function Invoke-Case([string]$Tag, [hashtable]$Vars, [int]$Runs = 3, [switch]$AllowInvalid) {
+    $script:DumpOk = $false
     $sha = Invoke-Dump $Tag $Vars
+    # every variant is parsed (naga), loop-checked and validated by dxc before it reaches the device; one that is not
+    # valid is not dispatched (the control's mutant is the one case run anyway: its refusal is what it tests)
+    if (-not $script:DumpOk -and -not $AllowInvalid) { Write-Host "CASE $Tag sha=$sha outcome=invalid"; return 'invalid' }
     $outs = @(); for ($i = 1; $i -le $Runs; $i++) { $outs += (Invoke-Once $Tag $i $Vars) }
     $u = @($outs | Sort-Object -Unique)
     $o = if ($u.Count -eq 1) { $u[0] } else { 'flaky' }
@@ -204,84 +185,129 @@ function Set-PageHeap([bool]$On) {
     $script:PageHeap = $On
     Write-Host "PAGEHEAP $On image=$img rc=$LASTEXITCODE"
 }
+function End-Search([int]$Rc) { if ($PageHeap) { Set-PageHeap $false }; exit $Rc }
 
-# 1. the positive control (same pipeline, layout and dispatch size, every binding declared), its mutant (one local
-# declared twice: naga refuses it, so the control's check must come out red), then the baseline
-$ctrl = Last-Outcome (Invoke-Case 'control' @{ ALICE_SDF_DIAG_MARCH = 'control' })
-$cmut = Last-Outcome (Invoke-Case 'control_mutant' @{ ALICE_SDF_DIAG_MARCH = 'control_broken' } 1)
-$script:Codes = @()
-$base = Last-Outcome (Invoke-Case 'base' @{})
-$a = Get-Content (Join-Path (Join-Path 'dump' 'control') 'resources.txt') -ErrorAction SilentlyContinue
-$b = Get-Content (Join-Path (Join-Path 'dump' 'base') 'resources.txt') -ErrorAction SilentlyContinue
-$eq = ($a -and $b -and (($a -join "`n") -eq ($b -join "`n")))
-Write-Host "RESOURCES_EQUAL $eq control_lines=$(@($a).Count) base_lines=$(@($b).Count)"
+# run 23: a removal search over the march's declarations, with the control as the base. The control runs none of
+# the march's code yet crashed at the same module + offset as the march (run 22), so what is searched is which
+# declarations ParseDclsDXIL needs to see. Each unit takes one declaration source out of the never-run code:
+$Units = [ordered]@{
+    # class arrays: the live lists (into the storage scratch), the level-record copies (through a pointer, one per
+    # function), two 8-element local arrays (to module scope)
+    'list' = @{ cls = 'arrays'; env = 'ALICE_SDF_DIAG_LIST'; val = 'scratch' }
+    'lv_exact' = @{ cls = 'arrays'; env = 'ALICE_SDF_DIAG_LV_PTR'; val = 'exact_s_here' }
+    'lv_sample' = @{ cls = 'arrays'; env = 'ALICE_SDF_DIAG_LV_PTR'; val = 'sample_sheet' }
+    'lv_scell' = @{ cls = 'arrays'; env = 'ALICE_SDF_DIAG_LV_PTR'; val = 's_cell' }
+    'arr_vals' = @{ cls = 'arrays'; env = 'ALICE_SDF_DIAG_DECL_OUT'; val = 'arr_vals' }
+    'arr_cc' = @{ cls = 'arrays'; env = 'ALICE_SDF_DIAG_DECL_OUT'; val = 'arr_cc' }
+    # class functions: each function body stubbed (its calls stay)
+    'fn_kink' = @{ cls = 'functions'; env = 'ALICE_SDF_DIAG_STUB'; val = 'kink_exact' }
+    'fn_walk' = @{ cls = 'functions'; env = 'ALICE_SDF_DIAG_STUB'; val = 'walk_first_root' }
+    'fn_cross' = @{ cls = 'functions'; env = 'ALICE_SDF_DIAG_STUB'; val = 'crossing_inside' }
+    'fn_kclose' = @{ cls = 'functions'; env = 'ALICE_SDF_DIAG_STUB'; val = 'k_closest' }
+    'fn_sample' = @{ cls = 'functions'; env = 'ALICE_SDF_DIAG_STUB'; val = 'sample_sheet' }
+    # class tail: march_main's code after the control's return deleted (every declaration the march brings)
+    'tail' = @{ cls = 'tail'; env = 'ALICE_SDF_DIAG_DECL_OUT'; val = 'tail' }
+}
+$Order = @($Units.Keys)
+function Get-Vars([string[]]$Removed) {
+    $v = @{ ALICE_SDF_DIAG_MARCH = 'control' }
+    foreach ($u in ($Order | Where-Object { $Removed -contains $_ })) {
+        $e = $Units[$u].env; $x = $Units[$u].val
+        if ($e -eq 'ALICE_SDF_DIAG_LIST') { $v[$e] = $x } elseif ($v.ContainsKey($e)) { $v[$e] = "$($v[$e]),$x" } else { $v[$e] = $x }
+    }
+    return $v
+}
+function Get-Tag([string[]]$Removed) {
+    $r = @($Order | Where-Object { $Removed -contains $_ })
+    if ($r.Count -eq 0) { return 'control' } else { return 'ctl-' + ($r -join '+') }
+}
+$Seen = @{}
+function Test-Removed([string[]]$Removed) {
+    $tag = Get-Tag $Removed
+    if ($Seen.ContainsKey($tag)) { return $Seen[$tag] }
+    $o = Last-Outcome (Invoke-Case $tag (Get-Vars $Removed))
+    $Seen[$tag] = $o
+    if ($o -eq 'flaky') { Write-Host "STOP flaky at $tag"; End-Search 0 }
+    if ($o -eq 'inconclusive') { Write-Host "STOP inconclusive at $tag (kept apart, not read as a change)"; End-Search 0 }
+    return $o
+}
+
+# 1. the control's mutant (one local declared twice: naga refuses it, so the control's check must come out red),
+# then the control itself, which is the search's base: it must crash, and its signature is what every step compares
+$cmut = Last-Outcome (Invoke-Case 'control_mutant' @{ ALICE_SDF_DIAG_MARCH = 'control_broken' } 1 -AllowInvalid)
 if ($cmut -ne 'zero-compared') { Write-Host "STOP control mutant outcome=$cmut (must be zero-compared: the control's check has no teeth)"; exit 1 }
-if ($ctrl -ne 'correct') { Write-Host "STOP control outcome=$ctrl (the harness has not shown a non-crash)"; exit 1 }
-Write-Host "CODES base=[$(($script:Codes | Sort-Object -Unique) -join ',')]"
-# a heap corruption names where it was detected: the baseline again under full page heap, so the fault is the writer
+$base = Test-Removed @()
+Write-Host "CODES control=[$(($script:Codes | Sort-Object -Unique) -join ',')]"
 if (($script:Codes -contains 'c0000374') -or ($script:Codes -contains '80000003')) {
     Set-PageHeap $true
-    $base = Last-Outcome (Invoke-Case 'base_pageheap' @{})
-    Write-Host "SEARCH under page heap, baseline outcome=$base"
+    $Seen.Remove('control')
+    $base = Test-Removed @()
+    Write-Host "SEARCH under page heap, base outcome=$base"
 }
-if ($base -eq 'flaky') { Write-Host "STOP baseline flaky (the fault is not one module+offset)"; if ($PageHeap) { Set-PageHeap $false }; exit 0 }
-if ($base -notlike 'crash*') { Write-Host "STOP baseline outcome=$base (no crash to search)"; if ($PageHeap) { Set-PageHeap $false }; exit 0 }
+if ($base -notlike 'crash fault=*') { Write-Host "STOP base (control) outcome=$base (no crash to search)"; End-Search 0 }
+Write-Host "BASE signature=[$base]"
 
-# 2. one-at-a-time removal of the march's functions (each removal = that function's body stubbed), kept when the
-# crash signature is unchanged; repeated until a full pass removes nothing (1-minimal)
-$feats = @('kink_exact', 'walk_first_root', 'crossing_inside', 'k_closest', 'sample_sheet')
+# 2. the validity legs on the base: the debug test build already runs with the D3D12 debug layer (run 22: the layer is
+# on the crashing stack, no error, one write-combine warning); this case adds GPU-based validation, one run (naga and
+# dxc run in every dump above)
+$vv = Get-Vars @(); $vv['WGPU_VALIDATION'] = '1'; $vv['WGPU_GPU_BASED_VALIDATION'] = '1'
+$null = Invoke-Case 'control_layer' $vv 1
+$ll = @(Get-Content (Join-Path 'logs' 'd_control_layer_1.out') -ErrorAction SilentlyContinue) + @(Get-Content (Join-Path 'logs' 'd_control_layer_1.log') -ErrorAction SilentlyContinue)
+# the layer leg says nothing unless the layer was loaded: the debugger's module list at the break names it
+$sdk = [bool]($ll | Where-Object { $_ -match '\bd3d12SDKLayers\b' })
+Write-Host "LAYER sdklayers_loaded=$sdk errors=$(@($ll | Where-Object { $_ -match 'D3D12 ERROR' }).Count) corruption=$(@($ll | Where-Object { $_ -match 'D3D12 CORRUPTION' }).Count) gbv=$(@($ll | Where-Object { $_ -match 'GPU-BASED VALIDATION' }).Count) warnings=$(@($ll | Where-Object { $_ -match 'D3D12 WARNING' }).Count)"
+
+# 3. coarse to fine: each class out whole (arrays, then functions, then the tail), kept when the signature stays
 $removed = @()
-$pairs = @{}
-# until a pass removes nothing (then the set is 1-minimal); each pass that continues removed one, so at most
-# one more pass than there are functions
-for ($pass = 1; $pass -le $feats.Count + 1; $pass++) {
-    $changed = $false
-    foreach ($f in $feats) {
-        if ($removed -contains $f) { continue }
-        $cand = @($removed + $f)
-        $tag = 'rm_' + ($cand -join '+')
-        $o = Last-Outcome (Invoke-Case $tag @{ ALICE_SDF_DIAG_STUB = ($cand -join ',') })
-        if ($o -eq 'flaky') { Write-Host "STOP flaky at $tag"; if ($PageHeap) { Set-PageHeap $false }; exit 0 }
-        if ($o -eq 'inconclusive') { Write-Host "STOP inconclusive at $tag (kept apart, not read as a change)"; if ($PageHeap) { Set-PageHeap $false }; exit 0 }
+foreach ($cls in @('arrays', 'functions', 'tail')) {
+    $cand = @($removed + @($Order | Where-Object { $Units[$_].cls -eq $cls -and $removed -notcontains $_ }))
+    $o = Test-Removed $cand
+    if ($o -eq $base) { $removed = $cand; Write-Host "STEP coarse class $cls out: kept (same signature)" }
+    else { Write-Host "STEP coarse class $cls out: needed (outcome $o)" }
+}
+# then halving (ddmin over the units still in), down to single units, until a full single pass removes nothing
+$present = @($Order | Where-Object { $removed -notcontains $_ })
+$n = 2
+while ($present.Count -ge 2) {
+    $size = [math]::Ceiling($present.Count / $n)
+    $reduced = $false
+    for ($c = 0; $c -lt $present.Count; $c += $size) {
+        $chunk = @($present[$c..([math]::Min($c + $size, $present.Count) - 1)])
+        $o = Test-Removed @($removed + $chunk)
         if ($o -eq $base) {
-            $removed = $cand; $changed = $true
-            Write-Host "STEP pass=$pass remove $f kept (same crash)"
-        } else {
-            $pairs[$f] = @{ tag = $tag; outcome = $o }
-            Write-Host "STEP pass=$pass remove $f needed (outcome $o)"
-        }
+            $removed = @($removed + $chunk); $present = @($present | Where-Object { $chunk -notcontains $_ })
+            Write-Host "STEP halving n=$n out [$($chunk -join ',')]: kept"
+            $n = [math]::Max($n - 1, 2); $reduced = $true; break
+        } else { Write-Host "STEP halving n=$n out [$($chunk -join ',')]: needed (outcome $o)" }
     }
-    if (-not $changed) { Write-Host "MINIMAL pass=$pass removed nothing (1-minimal over the listed functions)"; break }
+    if (-not $reduced) { if ($n -ge $present.Count) { break }; $n = [math]::Min($n * 2, $present.Count) }
 }
-$needed = @($feats | Where-Object { $removed -notcontains $_ })
-$crashTag = if ($removed.Count -eq 0) { 'base' } else { 'rm_' + ($removed -join '+') }
-Write-Host "END removed=[$($removed -join ',')] needed=[$($needed -join ',')] order=[$($feats -join ',')] crash_case=$crashTag"
-if ($needed.Count -eq 0) { Write-Host 'END every listed function removed and still the same crash: the march body itself is needed (next stage: the cut switches)'; if ($PageHeap) { Set-PageHeap $false }; exit 0 }
+for ($pass = 1; $pass -le $Order.Count + 1; $pass++) {
+    $changed = $false
+    foreach ($u in @($present)) {
+        $o = Test-Removed @($removed + $u)
+        if ($o -eq $base) { $removed = @($removed + $u); $present = @($present | Where-Object { $_ -ne $u }); $changed = $true; Write-Host "STEP single pass=$pass out $u kept" }
+    }
+    if (-not $changed) { Write-Host "MINIMAL pass=$pass removed nothing (1-minimal over the units)"; break }
+}
 
-# 3. the end set: the crash case and, for each needed function, its partner (that function also removed); the mutant
-# is the crash case itself (the partner with that one removal reverted), measured again under FXC /Od, and once with
-# the D3D12 debug layer and GPU-based validation
-$crashVars = @{ ALICE_SDF_DIAG_STUB = ($removed -join ',') }
-foreach ($f in $needed) {
-    $pt = $pairs[$f].tag
-    Write-Host "PAIR needed=$f crash=$crashTag partner=$pt partner_outcome=$($pairs[$f].outcome)"
-    $cw = Join-Path (Join-Path 'dump' $crashTag) 'march.wgsl'; $pw = Join-Path (Join-Path 'dump' $pt) 'march.wgsl'
+# 4. the end set: the smallest still-crashing set (the units still in), and for each unit its partner with that unit
+# also out (a different outcome); the DXIL declarations (resource table, allocas) and the WGSL diffed per pair
+$crashTag = Get-Tag $removed
+Write-Host "END present=[$($present -join ',')] removed=[$($removed -join ',')] order=[$($Order -join ',')] crash_case=$crashTag allocas=$(@(Get-Content (Join-Path (Join-Path 'dump' $crashTag) 'decls.txt') -ErrorAction SilentlyContinue | Where-Object { $_ -match '\balloca\b' }).Count)"
+if ($present.Count -eq 0) { Write-Host 'END every unit out and still the same signature: the trigger is outside the listed declarations (resources or the control itself)'; End-Search 0 }
+foreach ($u in $present) {
+    $pt = Get-Tag @($removed + $u)
+    Write-Host "PAIR needed=$u crash=$crashTag partner=$pt partner_outcome=$($Seen[$pt])"
     $cd = Join-Path (Join-Path 'dump' $crashTag) 'decls.txt'; $pd = Join-Path (Join-Path 'dump' $pt) 'decls.txt'
-    if ((Test-Path $cw) -and (Test-Path $pw)) {
-        git diff --no-index --stat $cw $pw | ForEach-Object { "WGSL_DIFF $_" }
-        git diff --no-index $cd $pd | Set-Content (Join-Path 'dump' "decls_$f.diff")
-        git diff --no-index $cw $pw | Set-Content (Join-Path 'dump' "wgsl_$f.diff")
-        Write-Host "DECLS_DIFF $f lines=$(@(Get-Content (Join-Path 'dump' "decls_$f.diff")).Count)"
-    } else { Write-Host "DIFF $f missing dump" }
-    $pv = @{ ALICE_SDF_DIAG_STUB = ((@($removed + $f)) -join ',') }
-    if ($Fxc) {
-        $fx = $crashVars.Clone(); $fx['WGPU_DX12_COMPILER'] = 'fxc'
-        $px = $pv.Clone(); $px['WGPU_DX12_COMPILER'] = 'fxc'
-        $null = Invoke-Case "fxc_crash_$f" $fx
-        $null = Invoke-Case "fxc_partner_$f" $px
-    } else { Write-Host "FXC deferred needed=$f" }
+    $cw = Join-Path (Join-Path 'dump' $crashTag) 'march.wgsl'; $pw = Join-Path (Join-Path 'dump' $pt) 'march.wgsl'
+    if ((Test-Path $cd) -and (Test-Path $pd)) {
+        git diff --no-index $cd $pd | Set-Content (Join-Path 'dump' "decls_$u.diff")
+        git diff --no-index $cw $pw | Set-Content (Join-Path 'dump' "wgsl_$u.diff")
+        git diff --no-index --stat $cw $pw | ForEach-Object { "WGSL_DIFF $u $_" }
+        $dl = @(Get-Content (Join-Path 'dump' "decls_$u.diff") | Where-Object { $_ -match '^[-+][^-+]' })
+        Write-Host "DECLS_DIFF $u lines=$($dl.Count)"
+        $dl | Select-Object -First 40 | ForEach-Object { "DECLS_LINE $u $_" }
+    } else { Write-Host "DIFF $u missing dump" }
 }
-$vv = $crashVars.Clone(); $vv['WGPU_VALIDATION'] = '1'; $vv['WGPU_GPU_BASED_VALIDATION'] = '1'
-$null = Invoke-Case 'validation_crash' $vv 1
-if ($PageHeap) { Set-PageHeap $false }
-exit 0
+End-Search 0

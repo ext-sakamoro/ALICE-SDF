@@ -4541,33 +4541,145 @@ mod tests {
                 );
                 eprintln!("STEP out mutant applied");
             }
-            // run 10 (b): ALICE_SDF_DIAG_LV_PTR=1 takes the three LEVELS[i] loads through a pointer, so the
-            // whole 208-byte level record is not copied into a local (naga 24 needs (*lv).field on a let pointer;
-            // march_main's own `lv` array is only used as lv[..] and &lv, so \blv\. names only these three)
-            if std::env::var_os("ALICE_SDF_DIAG_LV_PTR").is_some() {
-                let load = "let lv = LEVELS[sh.level_start + li];";
-                assert_eq!(out.matches(load).count(), 3, "LEVELS loads");
-                out = out.replace(load, "let lv = &LEVELS[sh.level_start + li];");
-                let mut uses = 0usize;
-                let mut s2 = String::with_capacity(out.len() + 256);
-                let b = out.as_bytes();
-                let mut i = 0usize;
-                while i < b.len() {
-                    let word_start =
-                        i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_');
-                    if word_start && out[i..].starts_with("lv.") {
-                        s2.push_str("(*lv).");
-                        i += 3;
-                        uses += 1;
+            // run 23: the function's body as (open brace, close brace) byte offsets, and an identifier replaced
+            // as a whole word inside a range (the declaration removal units below work on one function each)
+            fn fn_body(src: &str, name: &str) -> (usize, usize) {
+                let sig = format!("\nfn {name}(");
+                assert_eq!(src.matches(&sig).count(), 1, "fn {name} not once");
+                let at = src.find(&sig).unwrap();
+                let open = at + src[at..].find('{').unwrap();
+                let mut depth = 0usize;
+                for (i, ch) in src[open..].char_indices() {
+                    match ch {
+                        '{' => depth += 1,
+                        '}' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                return (open, open + i);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                panic!("fn {name}: no closing brace");
+            }
+            fn ident_in(src: &str, lo: usize, hi: usize, from: &str, to: &str) -> (String, usize) {
+                let word =
+                    |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+                let mut outs = String::with_capacity(src.len() + 64);
+                outs.push_str(&src[..lo]);
+                let mut n = 0usize;
+                let mut i = lo;
+                while i < hi {
+                    if src[i..].starts_with(from)
+                        && !word(src[..i].chars().next_back())
+                        && !word(src[i + from.len()..].chars().next())
+                    {
+                        outs.push_str(to);
+                        i += from.len();
+                        n += 1;
                     } else {
-                        let c = out[i..].chars().next().unwrap();
-                        s2.push(c);
+                        let c = src[i..].chars().next().unwrap();
+                        outs.push(c);
                         i += c.len_utf8();
                     }
                 }
-                out = s2;
-                eprintln!("STEP lv_ptr 3 loads, {uses} member uses");
-                assert!(uses >= 30, "lv member uses {uses}");
+                outs.push_str(&src[hi..]);
+                (outs, n)
+            }
+            // run 23: ALICE_SDF_DIAG_DECL_OUT=<unit>[,<unit>] takes one local array declaration of the march out of
+            // function scope (a module-scope private array, the same element type and length), so its alloca is
+            // gone from the DXIL while the code keeps its shape; only the control's never-run code is changed, so
+            // only the declarations matter (tail is applied last, below)
+            let decl_out: Vec<String> = std::env::var("ALICE_SDF_DIAG_DECL_OUT")
+                .unwrap_or_default()
+                .split(',')
+                .filter(|x| !x.is_empty())
+                .map(str::to_string)
+                .collect();
+            for unit in &decl_out {
+                let (func, decl, name) = match unit.as_str() {
+                    "arr_vals" => (
+                        "sample_sheet",
+                        "        var vals = array<f32, 8>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);\n",
+                        "vals",
+                    ),
+                    "arr_cc" => ("s_cell", "    var cc: array<f32, 8>;\n", "cc"),
+                    "tail" => continue,
+                    other => panic!("ALICE_SDF_DIAG_DECL_OUT={other}: unknown unit"),
+                };
+                let (lo, hi) = fn_body(&out, func);
+                assert_eq!(
+                    out[lo..hi].matches(decl).count(),
+                    1,
+                    "{unit}: declaration not once in {func}"
+                );
+                let at = lo + out[lo..hi].find(decl).unwrap();
+                let indent = &decl[..decl.len() - decl.trim_start().len()];
+                let init = format!("{indent}dcl_{name} = array<f32, 8>();\n");
+                let grow = init.len() as isize - decl.len() as isize;
+                out = format!("{}{init}{}", &out[..at], &out[at + decl.len()..]);
+                let hi = (hi as isize + grow) as usize;
+                let (o2, n) = ident_in(&out, lo, hi, name, &format!("dcl_{name}"));
+                assert!(n >= 2, "{unit}: {n} uses of {name}");
+                let sig = format!("\nfn {func}(");
+                out = o2.replacen(
+                    &sig,
+                    &format!("\nvar<private> dcl_{name}: array<f32, 8>;\n{sig}"),
+                    1,
+                );
+                eprintln!("STEP decl_out {unit}: {name} -> module private, {n} uses");
+            }
+            // run 10 (b): ALICE_SDF_DIAG_LV_PTR=1 takes the three LEVELS[i] loads through a pointer, so the
+            // whole 208-byte level record is not copied into a local (naga 24 needs (*lv).field on a let pointer;
+            // march_main's own `lv` array is only used as lv[..] and &lv, so \blv\. names only these three)
+            // run 23: or a comma list of the functions whose load goes through the pointer (exact_s_here,
+            // sample_sheet, s_cell), so the three copies are separate declaration units
+            if let Ok(v) = std::env::var("ALICE_SDF_DIAG_LV_PTR") {
+                let load = "let lv = LEVELS[sh.level_start + li];";
+                assert_eq!(out.matches(load).count(), 3, "LEVELS loads");
+                let funcs: Vec<&str> = if v == "1" {
+                    vec!["exact_s_here", "sample_sheet", "s_cell"]
+                } else {
+                    v.split(',').filter(|x| !x.is_empty()).collect()
+                };
+                let mut uses = 0usize;
+                for func in &funcs {
+                    let (lo, hi) = fn_body(&out, func);
+                    assert_eq!(
+                        out[lo..hi].matches(load).count(),
+                        1,
+                        "LEVELS load not once in {func}"
+                    );
+                    let at = lo + out[lo..hi].find(load).unwrap();
+                    let ptr = "let lv = &LEVELS[sh.level_start + li];";
+                    out = format!("{}{ptr}{}", &out[..at], &out[at + load.len()..]);
+                    let hi = hi + 1;
+                    // `lv.` as a whole word: march_main's own lv is never followed by a dot
+                    let mut s2 = String::with_capacity(out.len() + 256);
+                    s2.push_str(&out[..lo]);
+                    let b = out.as_bytes();
+                    let mut i = lo;
+                    let mut n = 0usize;
+                    while i < hi {
+                        let word_start = !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_');
+                        if word_start && out[i..].starts_with("lv.") {
+                            s2.push_str("(*lv).");
+                            i += 3;
+                            n += 1;
+                        } else {
+                            let c = out[i..].chars().next().unwrap();
+                            s2.push(c);
+                            i += c.len_utf8();
+                        }
+                    }
+                    s2.push_str(&out[hi..]);
+                    out = s2;
+                    assert!(n >= 5, "lv member uses in {func}: {n}");
+                    uses += n;
+                    eprintln!("STEP lv_ptr {func}: {n} member uses");
+                }
+                eprintln!("STEP lv_ptr {} loads, {uses} member uses", funcs.len());
             }
             // case 3: ALICE_SDF_DIAG_STUB=<fn>[,<fn>] replaces whole function bodies (the call sites stay), so the
             // compiled program loses that function's code; the stubs return a value of the right type
@@ -4762,6 +4874,24 @@ mod tests {
                     eprintln!("STEP list mutant applied");
                 }
             }
+            // run 23: DECL_OUT unit tail (control only) deletes march_main's code after the control's return, so
+            // every declaration the march's own code brings goes (the helper functions are then never called)
+            if decl_out.iter().any(|u| u == "tail") {
+                assert!(control, "decl_out tail needs ALICE_SDF_DIAG_MARCH=control");
+                let end = "    if (gid.x < 0xffffffffu) { return; }\n";
+                let at = out.find(head).expect("march_main head");
+                let from = at + out[at..].find(end).expect("control return") + end.len();
+                let (open, close) = fn_body(&out, "march_main");
+                assert!(
+                    open < from && from <= close,
+                    "control return outside march_main"
+                );
+                eprintln!(
+                    "STEP decl_out tail: {} chars of march_main removed",
+                    close - from
+                );
+                out = format!("{}{}", &out[..from], &out[close..]);
+            }
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
             out.hash(&mut h);
@@ -4778,6 +4908,7 @@ mod tests {
                     )
                     .validate(&module)
                     .expect("dump: validate");
+                    eprintln!("STEP naga validate ok (all flags, all capabilities)");
                     // SM 5.1 for FXC (the default compiler); run 20 arm a: SM 6.0 for DXC, timed on its own
                     for (sm, file) in [
                         (naga::back::hlsl::ShaderModel::V5_1, "march.hlsl"),

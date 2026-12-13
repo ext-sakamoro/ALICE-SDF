@@ -1,0 +1,83 @@
+CDB_BREAK
+Last event: e3c.1c2c: Access violation - code c0000005 (!!! second chance !!!)
+  debugger time: Sun Dec 13 22:29:02.834 2026 (UTC + 0:00)
+Unable to get exception context, HRESULT 0x8000FFFF
+CDB_IP
+Evaluate expression: 140730715728374 = 00007ffe`6c51e9f6
+CDB_STACK
+RetAddr               : Args to Child                                                           : Call Site
+00007ffe`6c51ff39     : 000001ae`2ed160c8 000001ae`2ed160c8 000001ae`2ed160c8 00000058`106f4140 : d3d10warp!IsSubroutineCall+0x6
+00007ffe`6c47e22e     : 000001ae`0000001f 000001ae`389bf8f0 00000000`00000000 00007ffe`6c455cd5 : d3d10warp!ShaderJIT::ParseDclsDXIL+0x1119
+00007ffe`6c530029     : 000001ae`2e89fef0 000001ae`0defa260 000001ae`00000001 00000000`00000005 : d3d10warp!ShaderJIT::TranslateShader+0x25a
+00007ffe`6c32e26d     : 00000000`00000005 000001ae`0d9f4d60 00000058`106f45d9 000001ae`0d9f4d60 : d3d10warp!ComputePipelineShaderJIT::TranslateComputePipelineShader+0x61
+00007ffe`6c5158fd     : 000001ae`0df01340 000001ae`0def6c20 00009b22`00000005 000001ae`0df01380 : d3d10warp!JITRenderContext::CompileShaderInternal+0x40d
+00007ffe`6c4d9e8a     : 000001ae`0df017c0 000001ae`0def6c20 00000000`00000005 00000000`00000000 : d3d10warp!JITRenderContext::CompileComputePipeline+0x61
+00007ffe`6c4e5e22     : 000001ae`0def6c20 000001ae`0def6c20 000001ae`0def6c20 00000000`00000005 : d3d10warp!UMContext::CompileComputePipeline+0xbe
+00007ffe`6c4ea7c7     : 000001ae`0def6c20 00000058`106f4860 000001ae`0def6c20 000001ae`0e9a4948 : d3d10warp!UMContext::DispatchMain+0x196
+00007ffe`6c45fd4f     : 00000000`00000000 00000058`106f4860 000001ae`0def6c20 000001ae`0e9a47b4 : d3d10warp!UMContext::Dispatch+0x4f
+00007ffe`6c45f988     : 00000000`00000000 000001ae`30eb9540 000001ae`0def6738 000001ae`0def6750 : d3d10warp!UMCommandQueue::ExecuteCommandList+0x3af
+00007ffe`51a79408     : 000001ae`30eb9430 000001ae`0def6570 000001ae`0def6570 000001ae`0def6570 : d3d10warp!UMCommandQueue::ExecuteCommandLists+0x68
+00007ffe`51a78eed     : 000001ae`0def6570 000001ae`00000005 000001ae`2e81c330 00000058`106f4f00 : D3D12Core!CCommandQueue<0>::ExecuteCommandListsImpl+0x4e8
+00007ffe`483af754     : 000001ae`0b97d550 00000058`106f4cb0 00000000`00000000 00000000`00000000 : D3D12Core!CCommandQueue<0>::ExecuteCommandLists+0x3d
+00007ffe`483af282     : 000001ae`0def6380 000001ae`0def6250 000001ae`0def6300 000001ae`0def6250 : D3D12SDKLayers!NDebug::CCommandQueue::ExecuteCommandListsImpl+0x4ac
+*** WARNING: Unable to verify checksum for alice_sdf-3594fee2b85970b1.exe
+00007ff6`773165e9     : 00000000`00000004 00000058`106fcbe8 00000000`00000001 00000000`00000080 : D3D12SDKLayers!NDebug::CCommandQueue::ExecuteCommandLists+0x182
+00007ff6`76db9d21     : 00000000`00000008 00000000`00000000 00000000`00000000 00000000`00000001 : alice_sdf_3594fee2b85970b1!windows::Win32::Graphics::Direct3D12::ID3D12CommandQueue::ExecuteCommandLists+0x189 [C:\Users\runneradmin\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\windows-0.58.0\src\Windows\Win32\Graphics\Direct3D12\mod.rs @ 130]
+00007ff6`76aa2cc5     : 00000058`106f79e8 00007ff6`76bbd836 00000000`00000000 00000000`00000008 : alice_sdf_3594fee2b85970b1!wgpu_hal::dx12::impl$73::submit+0x151 [C:\Users\runneradmin\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\wgpu-hal-24.0.4\src\dx12\mod.rs @ 1321]
+00007ff6`76a79e0f     : 00000000`00000000 00000058`106f5440 00000001`00000001 000001ae`00000001 : alice_sdf_3594fee2b85970b1!wgpu_hal::dynamic::queue::impl$0::submit<wgpu_hal::dx12::Queue>+0x175 [C:\Users\runneradmin\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\wgpu-hal-24.0.4\src\dynamic\queue.rs @ 39]
+CDB_MODULES
+start             end                 module name
+00007ff6`75740000 00007ff6`77ce1000   alice_sdf_3594fee2b85970b1 C (private pdb symbols)  d:\a\alice-sdf\alice-sdf\sym\alice_sdf-3594fee2b85970b1.pdb\73D1AD79167442EF8DAB4CA29415C1761\alice_sdf-3594fee2b85970b1.pdb
+00007ffe`48330000 00007ffe`487d1000   D3D12SDKLayers   (pdb symbols)          d:\a\alice-sdf\alice-sdf\sym\d3d12SDKLayers.pdb\F70B42F47721F3C5818FAF9848CCD4B01\d3d12SDKLayers.pdb
+00007ffe`487e0000 00007ffe`4957e000   dxcompiler   (deferred)             
+00007ffe`518f0000 00007ffe`51a62000   dxil       (deferred)             
+00007ffe`51a70000 00007ffe`51dc8000   D3D12Core   (pdb symbols)          d:\a\alice-sdf\alice-sdf\sym\d3d12core.pdb\CDB6697A0791A3B20F6CE8230D92A9F31\d3d12core.pdb
+00007ffe`5b8a0000 00007ffe`5b985000   D3DSCache   (deferred)             
+00007ffe`5c060000 00007ffe`5c170000   OPENGL32   (deferred)             
+00007ffe`61ae0000 00007ffe`61b05000   DXGIDebug   (deferred)             
+00007ffe`62c90000 00007ffe`62cbd000   GLU32      (deferred)             
+00007ffe`636f0000 00007ffe`63713000   d3d12      (deferred)             
+00007ffe`6c2f0000 00007ffe`6c89f000   d3d10warp   (pdb symbols)          d:\a\alice-sdf\alice-sdf\sym\d3d10warp.pdb\49226D5C7C72A86B83498BF843FA32211\d3d10warp.pdb
+00007ffe`78e20000 00007ffe`78e3a000   windows_staterepositorycore   (deferred)             
+00007ffe`7bbf0000 00007ffe`7bc1b000   VCRUNTIME140   (deferred)             
+00007ffe`7f4f0000 00007ffe`7fd51000   windows_storage   (deferred)             
+00007ffe`82310000 00007ffe`8278f000   d3dcompiler_47   (deferred)             
+00007ffe`83460000 00007ffe`834c2000   directxdatabasehelper   (deferred)             
+00007ffe`84d40000 00007ffe`84deb000   uxtheme    (deferred)             
+00007ffe`85020000 00007ffe`85064000   dxcore     (deferred)             
+00007ffe`85070000 00007ffe`851ab000   dxgi       (deferred)             
+00007ffe`85380000 00007ffe`8539b000   kernel_appcore   (deferred)             
+00007ffe`86490000 00007ffe`864bb000   userenv    (deferred)             
+00007ffe`867f0000 00007ffe`8680b000   cryptsp    (deferred)             
+00007ffe`86ca0000 00007ffe`86cf7000   CFGMGR32   (deferred)             
+00007ffe`86fd0000 00007ffe`86fe4000   UMPDC      (deferred)             
+00007ffe`86ff0000 00007ffe`8704e000   powrprof   (deferred)             
+00007ffe`873a0000 00007ffe`87443000   msvcp_win   (deferred)             
+00007ffe`87450000 00007ffe`8759b000   ucrtbase   (deferred)             
+00007ffe`875a0000 00007ffe`8798c000   KERNELBASE   (deferred)             
+00007ffe`87a60000 00007ffe`87b0c000   bcryptprimitives   (deferred)             
+00007ffe`87c90000 00007ffe`87dbd000   gdi32full   (deferred)             
+00007ffe`87dd0000 00007ffe`87df7000   win32u     (deferred)             
+00007ffe`87e00000 00007ffe`87ec9000   KERNEL32   (deferred)             
+00007ffe`87f20000 00007ffe`880e5000   user32     (deferred)             
+00007ffe`880f0000 00007ffe`881a5000   ADVAPI32   (deferred)             
+00007ffe`88920000 00007ffe`88a38000   RPCRT4     (deferred)             
+00007ffe`88a40000 00007ffe`88a6b000   GDI32      (deferred)             
+00007ffe`88a70000 00007ffe`88df7000   combase    (deferred)             
+00007ffe`88e00000 00007ffe`88e31000   IMM32      (deferred)             
+00007ffe`88eb0000 00007ffe`88f89000   oleaut32   (deferred)             
+00007ffe`88f90000 00007ffe`89127000   ole32      (deferred)             
+00007ffe`89130000 00007ffe`89197000   shlwapi    (deferred)             
+00007ffe`891a0000 00007ffe`89293000   SHCORE     (deferred)             
+00007ffe`89340000 00007ffe`8949f000   MSCTF      (deferred)             
+00007ffe`89e70000 00007ffe`89f17000   sechost    (deferred)             
+00007ffe`89f80000 00007ffe`8a029000   msvcrt     (deferred)             
+00007ffe`8a080000 00007ffe`8a2e4000   ntdll      (pdb symbols)          d:\a\alice-sdf\alice-sdf\sym\ntdll.pdb\BB58288F140C41278363537A4A2515381\ntdll.pdb
+
+Unloaded modules:
+00007ffe`85250000 00007ffe`85264000   resourcepolicyclient.dll
+00007ffe`51c70000 00007ffe`51dcf000   vulkan-1.dll
+00007ffe`490d0000 00007ffe`49571000   D3D12SDKLayers.dll
+00007ffe`61ae0000 00007ffe`61b05000   DXGIDebug.dll
+00007ffe`481c0000 00007ffe`48324000   dxilconv.dll
+CDB_END

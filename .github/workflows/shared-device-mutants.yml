@@ -95,6 +95,13 @@
 # top frames and phase recorded beside it. A heap corruption reruns the baseline under full page heap (gflags), and
 # the search runs there, so the fault is the writer. The control must compare rays and match (zero compared exits
 # non-zero), and its mutant (one local declared twice, refused by naga) must come out zero-compared.
+# Run 23: the previous run found the signature (d3d10warp+0x22e9f6, IsSubroutineCall <- ShaderJIT::ParseDclsDXIL, WARP's JIT at
+# the first Dispatch) and the control crashed there too, with the same declarations, while running none of the
+# march. So the search is now over declarations with the control as base: classes of units (local arrays, function
+# bodies, the tail of march_main) out whole, then halving, then single units until a pass removes nothing; each
+# variant dumped and passed through naga, the loop check and dxc before it runs. The end set is named with, for each
+# needed unit, its partner and the DXIL declaration diff. The D3D12 debug layer with GPU-based validation runs on the
+# base once. The fault reader is checked first against a real cdb log of run 22.
 name: Shared device mutants
 on:
   push:
@@ -132,34 +139,41 @@ jobs:
           exe=$(sed -n 's/.*Executable unittests src[\\/]lib.rs (\(.*\))/\1/p' build.log | tail -1)
           [ -n "$exe" ] && [ -f "$exe" ] || { echo "test binary not found" >&2; exit 1; }
           echo "TEST_EXE=$(cygpath -w "$(realpath "$exe")")" >> "$GITHUB_ENV"
+      - name: Fault reader against a real cdb log (run 22) and its two mutants
+        shell: pwsh
+        run: |
+          & ./.github/diag/cdb_fault_check.ps1 *>&1 | Tee-Object -FilePath faultcheck.log
+          exit $LASTEXITCODE
       - name: Search
         shell: pwsh
         run: |
           & ./.github/diag/warp_search.ps1 -Exe $env:TEST_EXE -Cap 300 *>&1 | Tee-Object -FilePath search.log
           exit $LASTEXITCODE
-      - name: Judge (the search ran and said where it ended)
+      - name: Judge (the search ran on valid variants, compared signatures and said where it ended)
         if: always()
         run: |
           set -u
           bad=0
-          need() { c=$(grep -cE "$1" search.log || true); echo "CHECK $c x $1"; [ "$c" -ge "$2" ] || bad=1; }
+          need() { c=$(grep -cE "$1" "${3:-search.log}" || true); echo "CHECK $c x $1"; [ "$c" -ge "$2" ] || bad=1; }
+          none() { c=$(grep -cE "$1" search.log || true); echo "CHECK $c (want 0) x $1"; [ "$c" = 0 ] || bad=1; }
+          need '^FAULTCHECK compared=7 bad=0$' 1 faultcheck.log
           need '^DXC_VERSION ' 1
-          need '^CASE control sha=[0-9a-f]{16} ' 1
-          need '^CASE base sha=[0-9a-f]{16} ' 1
-          need '^RESOURCES_EQUAL (True|False) control_lines=[1-9]' 1
-          need '^RUN control [123] ' 3
-          need '^RUN base [123] ' 3
-          need '^(STOP|END) ' 1
-          # the control compared rays and matched exactly; its mutant (refused by naga) came out zero-compared
-          need '^CASE control sha=[0-9a-f]{16} outcome=correct$' 1
+          # the control's mutant is refused at parse and its check comes out red
           need '^CASE control_mutant sha=[0-9a-f]{16} outcome=zero-compared$' 1
-          need '^RUN control [123] outcome=correct ' 3
-          # every crash names a module + offset from the debugger, its exception code and its phase
-          c=$(grep -E '^RUN .* outcome=crash' search.log | grep -cvE 'fault=[^ +]+\+0x[0-9a-f]+ code=[0-9a-f]{8} .*phase=[^ ]+' || true)
-          echo "CHECK $c crash lines without module+offset, code or phase"; [ "$c" = 0 ] || bad=1
-          c=$(grep -cE '^RUN .* outcome=crash fault=unknown' search.log || true)
-          echo "CHECK $c crash lines whose address fell in no listed module"; [ "$c" = 0 ] || bad=1
-          grep -E '^(CASE|STOP|END|PAIR|DECLS_DIFF|WGSL_DIFF|FXC|RESOURCES|DUMP|CODES|PAGEHEAP|SEARCH)' search.log
+          # the base is the control, it crashed with a module + offset signature, three runs
+          need '^BASE signature=\[crash fault=[^ +]+\+0x[0-9a-f]+\]$' 1
+          need '^RUN control [123] outcome=crash ' 3
+          need '^LAYER sdklayers_loaded=(True|False) errors=[0-9]+ corruption=[0-9]+ gbv=[0-9]+ ' 1
+          need '^(STOP|END) ' 1
+          # every dispatched variant passed naga, the loop check and dxc (only the control's mutant is exempt)
+          none '^CASE .* outcome=invalid$'
+          c=$(grep -E '^DUMP ' search.log | grep -v '^DUMP control_mutant ' | grep -cv ' naga=True valid=True ' || true)
+          echo "CHECK $c (want 0) dumps not valid"; [ "$c" = 0 ] || bad=1
+          # every crash names a module + offset, its exception code, its top frames (not empty) and its phase
+          c=$(grep -E '^RUN .* outcome=crash' search.log | grep -cvE 'fault=[^ +]+\+0x[0-9a-f]+ code=[0-9a-f]{8} top=\[[^]]+\] .*phase=[^ ]+' || true)
+          echo "CHECK $c (want 0) crash lines without module+offset, code, frames or phase"; [ "$c" = 0 ] || bad=1
+          none '^RUN .* outcome=crash fault=unknown'
+          grep -E '^(CASE|STOP|END|BASE|LAYER|PAIR|DECLS_DIFF|DECLS_LINE|WGSL_DIFF|MINIMAL|CODES|PAGEHEAP|SEARCH)' search.log
           exit $bad
       - uses: actions/upload-artifact@v6
         if: always()
@@ -167,5 +181,6 @@ jobs:
           name: search
           path: |
             search.log
+            faultcheck.log
             dump/
             logs/
