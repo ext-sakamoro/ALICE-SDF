@@ -175,7 +175,8 @@ fn crease_cells_sampled(crease: &[DVec3]) -> Vec<[i64; 3]> {
 
 // oracle: a hand-built segment that cuts the corner of cell (0, 0, 0) over a length (1/10 of a sample step) times
 // sqrt(2), with its 4 sample points (spacing just under 3/64 of a cell over the whole length) all outside that cell:
-// the cell is in the exact set, and the 1/64 sampler misses it
+// the cell is in the exact set, and the 1/64 sampler misses it. This is the only test that catches a sampled root set:
+// on the ridge scene the sampled and exact sets are equal (82 cells), so the rule-twin comparison does not cover it
 #[test]
 fn a_crease_edge_clipping_a_cell_corner_under_one_sample_step_keeps_the_cell() {
     let s = H0 / 64.0;
