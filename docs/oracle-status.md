@@ -6,12 +6,12 @@ _Generated from `tests/*.rs` (no timestamp: the file changes only when its conte
 
 | Category | Count |
 |----------|-------|
-| 🟢 Not ignored | 1602 |
+| 🟢 Not ignored | 1623 |
 | 🔴 Red by design | 7 |
 | ⏱ Gated (runtime / diagnostic / manual) | 10 |
 | ⚪ Pending (bare `#[ignore]`) | 0 |
 | 🟠 Known defect in one arm (the test runs) | 2 |
-| **Total** | **1619** |
+| **Total** | **1640** |
 
 `Not ignored` means only that the test carries no `#[ignore]`: this report does not run it.
 CI's `cargo test` is what says whether it passes.
@@ -55,7 +55,7 @@ Run them with `python3 scripts/run_ignored.py` or `cargo test --release -- --ign
 - `this_crate_writes_what_the_alembic_library_writes_for_the_same_mesh` (test_alembic_oracle.rs) — needs the Alembic library programs of tests/oracle (the alembic-oracle CI job)
 - `write_bincode1_fixtures` (test_bincode1_fixtures.rs) — writes tests/fixtures/bincode1; run only to capture
 
-## 🟢 Not ignored (1602)
+## 🟢 Not ignored (1623)
 
 Per-file counts (the test names are in `tests/`):
 
@@ -103,6 +103,7 @@ Per-file counts (the test names are in `tests/`):
 | `test_rendering_pipeline.rs` | 11 |
 | `test_repeat_finite_copies.rs` | 11 |
 | `test_sheet_field_dispatch.rs` | 11 |
+| `test_sheet_field_kink.rs` | 11 |
 | `test_tight_aabb_levelset_oracle.rs` | 11 |
 | `test_domain_modifier_oracle.rs` | 10 |
 | `test_metric_field_oracle.rs` | 10 |
@@ -133,7 +134,7 @@ Per-file counts (the test names are in `tests/`):
 | `test_npr_analytic.rs` | 8 |
 | `test_point_transform_oracle.rs` | 8 |
 | `test_shader_data_bounds.rs` | 8 |
-| `test_sheet_field_kink.rs` | 8 |
+| `test_sheet_field_plane_rim.rs` | 8 |
 | `test_tight_aabb_elongate_oracle.rs` | 8 |
 | `test_validity_distance_bound.rs` | 8 |
 | `test_volume_api_oracle.rs` | 8 |
@@ -216,6 +217,7 @@ Per-file counts (the test names are in `tests/`):
 | `test_sheet_field_decided.rs` | 4 |
 | `test_sheet_field_gpu_parity.rs` | 4 |
 | `test_sheet_field_rim.rs` | 4 |
+| `test_sheet_field_window_end.rs` | 4 |
 | `test_smooth_stack_shader.rs` | 4 |
 | `test_soa_oracle.rs` | 4 |
 | `test_soft_shadow_glsl_parity.rs` | 4 |
@@ -245,6 +247,8 @@ Per-file counts (the test names are in `tests/`):
 | `test_sheet_field_attr_normal.rs` | 3 |
 | `test_sheet_field_bvh_oracle.rs` | 3 |
 | `test_sheet_field_live_bound.rs` | 3 |
+| `test_sheet_field_plane_certificate.rs` | 3 |
+| `test_sheet_field_plane_ridge.rs` | 3 |
 | `test_validity_small_features.rs` | 3 |
 | `float_environment.rs` | 2 |
 | `noise_shader_validate.rs` | 2 |

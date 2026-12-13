@@ -25,7 +25,7 @@
 //! crease angle in that cell (the angle between the two sides' normals at the crease samples it holds).
 
 use alice_sdf::sheet_field::plane_cell::{
-    build_cell, build_cell_to, Built, Face, D_MAX, EPS_SEAM, MAX_PLANES,
+    build_cell, build_cell_to, position_bound, Built, Face, D_MAX, EPS_SEAM, MAX_PLANES,
 };
 use glam::DVec3;
 
@@ -52,6 +52,10 @@ struct Elbow {
 }
 
 /// The two arms, each meshed only on its side of the mitre plane, sharing the crease vertices.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the scene mesh is the input: built with the platform libm as the rule twin builds it (Python math)"
+)]
 fn elbow() -> Elbow {
     let a = DVec3::X;
     let d = DVec3::new(BEND.cos(), BEND.sin(), 0.0);
@@ -206,11 +210,9 @@ fn a_crease_edge_clipping_a_cell_corner_under_one_sample_step_keeps_the_cell() {
 /// The deepest split the curvature alone asks for (doc step 1).
 fn curvature_depth() -> u32 {
     let s_max = (8.0 * R * (EPS_SEAM / 4.0) / 3.0).sqrt();
-    let mut d = 0;
-    while H0 / f64::from(1u32 << d) > s_max {
-        d += 1;
-    }
-    d
+    (0..32)
+        .find(|&d| H0 / f64::from(1u32 << d) <= s_max)
+        .expect("a depth within 32 halvings")
 }
 
 /// Bytes of the full tree of depth `d` with 3-plane leaves (doc step 2).
@@ -256,6 +258,10 @@ fn reasons(b: &Built, why: &mut std::collections::BTreeMap<String, u64>) {
     }
 }
 
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the crease angle is a diagnostic, printed and gated against 50 deg, never compared bit for bit"
+)]
 fn walk(b: &Built, depth: u32, d: u32, c: &mut Count) {
     c.depth = c.depth.max(depth);
     match b {
@@ -281,7 +287,9 @@ fn walk(b: &Built, depth: u32, d: u32, c: &mut Count) {
         }
         Built::Split(ch) => {
             c.bytes += 2;
-            ch.iter().for_each(|x| walk(x, depth + 1, d, c));
+            for x in ch {
+                walk(x, depth + 1, d, c);
+            }
         }
         Built::Error(_) => c.errors += 1,
     }
@@ -363,6 +371,7 @@ fn a_curved_60_degree_ridge_splits_where_the_certificate_rule_says() {
         std::collections::BTreeMap::new();
     let mut by_angle: std::collections::BTreeMap<usize, [u64; 8]> =
         std::collections::BTreeMap::new();
+    let mut sampled_bound = Dense::default();
     for g in &cells {
         let lo = GRID_O + DVec3::new(g[0] as f64, g[1] as f64, g[2] as f64) * H0;
         let hi = lo + DVec3::splat(H0);
@@ -384,7 +393,9 @@ fn a_curved_60_degree_ridge_splits_where_the_certificate_rule_says() {
         }
         c.cell_depth = 0;
         let bytes_before = c.bytes;
-        walk(&build_cell(&near, &[], lo, hi, 0), 0, d, &mut c);
+        let built = build_cell(&near, &[], lo, hi, 0);
+        walk(&built, 0, d, &mut c);
+        dense(&built, &near, lo, hi, &mut sampled_bound);
         per_root.push((*g, c.cell_depth, c.bytes - bytes_before));
         // the builder's own reason for each cell it cannot certify by depth d (diagnostic, the build at D_MAX gates)
         reasons(&build_cell_to(&near, &[], lo, hi, 0, d), &mut why);
@@ -457,6 +468,22 @@ fn a_curved_60_degree_ridge_splits_where_the_certificate_rule_says() {
         c.max_angle.to_degrees()
     );
     assert_eq!(c.errors, 0, "build errors on the ridge (OVER)");
+    // m bounds the value |s|; near a convex edge of angle theta the distance to the surface is up to |s| / cos(theta / 2)
+    println!(
+        "[ridge-dense] {} points on {} certified facets, max |s| / (m + pb + f32) {:.6}; theta_max {:.3} deg, distance \
+         factor 1 / cos(theta_max / 2) {:.4}",
+        sampled_bound.points,
+        sampled_bound.facets,
+        sampled_bound.max_ratio,
+        c.max_angle.to_degrees(),
+        distance_factor(c.max_angle)
+    );
+    assert!(sampled_bound.points > 0, "0 facet points compared");
+    assert!(
+        sampled_bound.max_ratio <= 1.0,
+        "a certified facet point is past m + pb + f32: ratio {}",
+        sampled_bound.max_ratio
+    );
     assert!(c.depth <= D_MAX, "depth {} over D_MAX", c.depth);
     // the rule twin: the same root set, and per root the same depth and bytes
     let want: Vec<([i64; 3], u32, u64)> = PRED_ROOTS
@@ -487,5 +514,211 @@ fn a_curved_60_degree_ridge_splits_where_the_certificate_rule_says() {
         off.is_empty(),
         "{} roots differ from the rule twin",
         off.len()
+    );
+}
+
+/// The sampled bound check (rule: on a certified record, every facet point has |s| <= max(dev, m) and dev <= m + pb).
+#[derive(Default)]
+struct Dense {
+    points: u64,
+    facets: u64,
+    max_ratio: f64,
+}
+
+/// The convex polygon `p` clipped to the box [lo, hi].
+fn clip_to_box(p: &[DVec3], lo: DVec3, hi: DVec3) -> Vec<DVec3> {
+    let mut q = p.to_vec();
+    for axis in 0..3 {
+        for (bound, keep_below) in [(lo[axis], false), (hi[axis], true)] {
+            let side = |v: DVec3| {
+                if keep_below {
+                    bound - v[axis]
+                } else {
+                    v[axis] - bound
+                }
+            };
+            let mut out = Vec::new();
+            for k in 0..q.len() {
+                let (a, b) = (q[k], q[(k + 1) % q.len()]);
+                let (sa, sb) = (side(a), side(b));
+                if sa >= 0.0 {
+                    out.push(a);
+                }
+                if (sa < 0.0 && sb > 0.0) || (sb < 0.0 && sa > 0.0) {
+                    out.push(a + (b - a) * (sa / (sa - sb)));
+                }
+            }
+            q = out;
+            if q.len() < 3 {
+                return Vec::new();
+            }
+        }
+    }
+    q
+}
+
+/// Vertices, edge midpoints and an interior grid (4 per side of each fan triangle) of a convex polygon.
+fn samples(q: &[DVec3]) -> Vec<DVec3> {
+    let mut s: Vec<DVec3> = q.to_vec();
+    for k in 0..q.len() {
+        s.push((q[k] + q[(k + 1) % q.len()]) / 2.0);
+    }
+    for j in 1..q.len() - 1 {
+        let (a, b, c) = (q[0], q[j], q[j + 1]);
+        for i in 1..4 {
+            for r in 1..4 - i {
+                s.push(a + (b - a) * (f64::from(i) / 4.0) + (c - a) * (f64::from(r) / 4.0));
+            }
+        }
+    }
+    s
+}
+
+/// For every record of `b` (box [lo, hi]), every face clipped to its box, sampled: |s| against m + pb(h) plus the f32
+/// evaluation error of n.x - d (gamma_5 (sum |n_k x_k| + |d|), u = 2^-24, the largest over the record's planes).
+fn dense(b: &Built, faces: &[Face], lo: DVec3, hi: DVec3, acc: &mut Dense) {
+    match b {
+        Built::Record(r) => {
+            let m = EPS_SEAM / 4.0;
+            let pb = position_bound((hi - lo).max_element());
+            let u = 1.0 / 16_777_216.0; // 2^-24, f32 unit roundoff
+            let g5 = 5.0 * u / (1.0 - 5.0 * u);
+            for f in faces {
+                let q = clip_to_box(&f.v, lo, hi);
+                if q.is_empty() {
+                    continue;
+                }
+                acc.facets += 1;
+                for x in samples(&q) {
+                    let err = r
+                        .planes
+                        .iter()
+                        .map(|p| g5 * ((p.n * x).abs().element_sum() + p.d.abs()))
+                        .fold(0.0, f64::max);
+                    acc.points += 1;
+                    acc.max_ratio = acc.max_ratio.max(r.s(x).abs() / (m + pb + err));
+                }
+            }
+        }
+        Built::Split(ch) => {
+            let h = (hi - lo) / 2.0;
+            for (i, c) in ch.iter().enumerate() {
+                let i = i as u32;
+                let o = DVec3::new(
+                    f64::from(i >> 2 & 1),
+                    f64::from(i >> 1 & 1),
+                    f64::from(i & 1),
+                ) * h;
+                dense(c, faces, lo + o, lo + o + h, acc);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// 1 / cos(theta / 2): how much farther than |s| a facet point can be from the zero set near an edge of angle theta.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "a printed diagnostic of the value-to-distance factor, never compared bit for bit"
+)]
+fn distance_factor(theta: f64) -> f64 {
+    1.0 / (theta / 2.0).cos()
+}
+
+/// A quad as two faces, wound a b c / a c d.
+fn quad(a: DVec3, b: DVec3, c: DVec3, d: DVec3, out: &mut Vec<Face>) {
+    out.push(Face::new(a, b, c));
+    out.push(Face::new(a, c, d));
+}
+
+// oracle: the rule twin (shinano-sdf-gates law/ridge/coverage_cells.py, the certificate's coverage rule read as the
+// other planes' signs on a facet) on these four cells: max2_099 (0, 14), max2_101 (2, 142), min2_099 (0, 14),
+// min2_101 (1, 46); the 1.01 m cells refused by coverage at depth 0, the 0.99 m cells one record.
+#[test]
+fn coverage_cells_inside_the_quantisation_band() {
+    // a top plane z = Z0 meets a side plane n = unit(1, TY, TZ) through (X0, 0, Z0) in a convex edge; the top's last
+    // strip runs from W before the crease down to Z0 - DZ, its outer edge at side value E. E puts the quantised side
+    // plane at 0.99 m or 1.01 m at the strip's critical outer vertex while the fitted value stays below m, so only
+    // coverage can decide. Min2 is the same mesh wound the other way.
+    const TY: f64 = 0.0196;
+    const TZ: f64 = 0.0245;
+    const X0: f64 = 0.0739;
+    const Z0: f64 = 0.2263;
+    const W: f64 = 0.05;
+    const DZ: f64 = 0.0024;
+    let (y0, y1, xl, zb) = (-0.1, 0.35, -0.1, -0.1);
+    let n = DVec3::new(1.0, TY, TZ).normalize();
+    let d = n.dot(DVec3::new(X0, 0.0, Z0));
+    let xon = |y: f64, z: f64, e: f64| (d + e - n.y * y - n.z * z) / n.x;
+    let v = DVec3::new;
+    let cells: [(&str, f64, bool, (u32, u64)); 4] = [
+        ("max2_099", 0.002_444_155_235_269_232_4, false, (0, 14)),
+        ("max2_101", 0.002_494_155_565_761_438_6, false, (2, 142)),
+        ("min2_099", 0.002_422_008_232_587_918_8, true, (0, 14)),
+        ("min2_101", 0.002_472_008_301_955_378, true, (1, 46)),
+    ];
+    let mut acc = Dense::default();
+    let mut off = Vec::new();
+    for (name, e, flip, want) in cells {
+        let xs = xon(0.0, Z0, 0.0);
+        let mut faces = Vec::new();
+        quad(
+            v(xl, y0, Z0),
+            v(xs - W, y0, Z0),
+            v(xs - W, y1, Z0),
+            v(xl, y1, Z0),
+            &mut faces,
+        );
+        quad(
+            v(xs - W, y0, Z0),
+            v(xon(y0, Z0 - DZ, e), y0, Z0 - DZ),
+            v(xon(y1, Z0 - DZ, e), y1, Z0 - DZ),
+            v(xs - W, y1, Z0),
+            &mut faces,
+        );
+        quad(
+            v(xon(y0, zb, 0.0), y0, zb),
+            v(xon(y1, zb, 0.0), y1, zb),
+            v(xon(y1, Z0, 0.0), y1, Z0),
+            v(xon(y0, Z0, 0.0), y0, Z0),
+            &mut faces,
+        );
+        if flip {
+            faces = faces
+                .iter()
+                .map(|f| Face::new(f.v[2], f.v[1], f.v[0]))
+                .collect();
+        }
+        let (lo, hi) = (DVec3::ZERO, DVec3::splat(H0));
+        let root = build_cell_to(&faces, &[], lo, hi, 0, 0);
+        let refused = matches!(&root, Built::Error(s) if s.starts_with("coverage"));
+        let built = build_cell(&faces, &[], lo, hi, 0);
+        let mut c = Count::default();
+        walk(&built, 0, 0, &mut c);
+        dense(&built, &faces, lo, hi, &mut acc);
+        println!(
+            "[ridge-coverage-cell] {name} depth {} bytes {} errors {} root refused by coverage {refused}",
+            c.depth, c.bytes, c.errors
+        );
+        let refuse_want = name.ends_with("_101");
+        if (c.depth, c.bytes) != want || c.errors != 0 || refused != refuse_want {
+            off.push((name, (c.depth, c.bytes), want, refused));
+        }
+    }
+    println!(
+        "[ridge-coverage-cell] dense {} points, max ratio {:.6}",
+        acc.points, acc.max_ratio
+    );
+    assert!(
+        acc.points > 0,
+        "0 facet points compared on the coverage cells"
+    );
+    assert!(
+        acc.max_ratio <= 1.0,
+        "a coverage cell point past m + pb + f32"
+    );
+    assert!(
+        off.is_empty(),
+        "coverage cells differ from the rule twin (name, build, twin, refused): {off:?}"
     );
 }
