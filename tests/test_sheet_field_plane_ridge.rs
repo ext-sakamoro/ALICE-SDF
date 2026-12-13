@@ -25,7 +25,8 @@
 //! crease angle in that cell (the angle between the two sides' normals at the crease samples it holds).
 
 use alice_sdf::sheet_field::plane_cell::{
-    build_cell, build_cell_to, position_bound, Built, Face, D_MAX, EPS_SEAM, MAX_PLANES,
+    build_cell, build_cell_to, position_bound, quantise, Built, Face, Plane, D_MAX, EPS_SEAM,
+    MAX_PLANES,
 };
 use glam::DVec3;
 
@@ -470,11 +471,13 @@ fn a_curved_60_degree_ridge_splits_where_the_certificate_rule_says() {
     assert_eq!(c.errors, 0, "build errors on the ridge (OVER)");
     // m bounds the value |s|; near a convex edge of angle theta the distance to the surface is up to |s| / cos(theta / 2)
     println!(
-        "[ridge-dense] {} points on {} certified facets, max |s| / (m + pb + f32) {:.6}; theta_max {:.3} deg, distance \
-         factor 1 / cos(theta_max / 2) {:.4}",
+        "[ridge-dense] {} points on {} certified facets, max |s| / (m + pb + err) {:.6}, max |s| / (max(dev, m) + err) \
+         {:.6} (slack note), max dev {:.4} m; theta_max {:.3} deg, distance factor 1 / cos(theta_max / 2) {:.4}",
         sampled_bound.points,
         sampled_bound.facets,
         sampled_bound.max_ratio,
+        sampled_bound.max_ratio_dev,
+        sampled_bound.max_dev,
         c.max_angle.to_degrees(),
         distance_factor(c.max_angle)
     );
@@ -523,6 +526,10 @@ struct Dense {
     points: u64,
     facets: u64,
     max_ratio: f64,
+    /// |s| / (max(dev, m) + err), the slack against the record's own grouping deviation
+    max_ratio_dev: f64,
+    /// the largest record grouping deviation seen, in m
+    max_dev: f64,
 }
 
 /// The convex polygon `p` clipped to the box [lo, hi].
@@ -574,29 +581,51 @@ fn samples(q: &[DVec3]) -> Vec<DVec3> {
     s
 }
 
-/// For every record of `b` (box [lo, hi]), every face clipped to its box, sampled: |s| against m + pb(h) plus the f32
-/// evaluation error of n.x - d (gamma_5 (sum |n_k x_k| + |d|), u = 2^-24, the largest over the record's planes).
+/// For every record of `b` (box [lo, hi]), every face clipped to its box, sampled: |s| against m + pb(h) plus the
+/// evaluation error of s, and (slack note) against max(dev, m) plus that error, dev the record's grouping deviation
+/// (each face's vertices against the record plane nearest its normal).
+///
+/// The path the bound covers is the one that evaluates a record: `PlaneRecord::s` (src/sheet_field/plane_cell.rs:334)
+/// -> `Plane::eval` (:54, `n.dot(x) - d` in f64) -> `combine_eval` (:239, max / min, exact). ALICE-SDF has no other
+/// reader of a record. glam 0.29.3 `DVec3::dot` (src/f64/dvec3.rs:203-205) is `(x*x' + y*y') + z*z'`, no fused
+/// multiply-add. Inputs x, n, d are f64 and exact. Rounding count: the x and y terms carry the product, 2 additions
+/// and the subtraction of d, 4 factors (1 + delta); the z term 3; the d term 1. So |fl(p) - p| <= gamma_4 (sum
+/// |n_k x_k| + |d|), gamma_k = k u / (1 - k u), u = 2^-53 (Higham, Accuracy and Stability of Numerical Algorithms,
+/// 3.1); max and min add no error.
 fn dense(b: &Built, faces: &[Face], lo: DVec3, hi: DVec3, acc: &mut Dense) {
     match b {
         Built::Record(r) => {
             let m = EPS_SEAM / 4.0;
             let pb = position_bound((hi - lo).max_element());
-            let u = 1.0 / 16_777_216.0; // 2^-24, f32 unit roundoff
-            let g5 = 5.0 * u / (1.0 - 5.0 * u);
-            for f in faces {
-                let q = clip_to_box(&f.v, lo, hi);
-                if q.is_empty() {
-                    continue;
-                }
+            let u = f64::EPSILON / 2.0; // 2^-53, f64 unit roundoff
+            let g4 = 4.0 * u / (1.0 - 4.0 * u);
+            let clipped: Vec<(Vec<DVec3>, usize)> = faces
+                .iter()
+                .filter_map(|f| {
+                    let q = clip_to_box(&f.v, lo, hi);
+                    let own = (0..r.planes.len())
+                        .max_by(|&a, &b| f.n.dot(r.planes[a].n).total_cmp(&f.n.dot(r.planes[b].n)))
+                        .expect("a record has a plane");
+                    (!q.is_empty()).then_some((q, own))
+                })
+                .collect();
+            let dev = clipped
+                .iter()
+                .flat_map(|(q, own)| q.iter().map(|v| r.planes[*own].eval(*v).abs()))
+                .fold(0.0, f64::max);
+            acc.max_dev = acc.max_dev.max(dev / m);
+            for (q, _) in &clipped {
                 acc.facets += 1;
-                for x in samples(&q) {
+                for x in samples(q) {
                     let err = r
                         .planes
                         .iter()
-                        .map(|p| g5 * ((p.n * x).abs().element_sum() + p.d.abs()))
+                        .map(|p| g4 * ((p.n * x).abs().element_sum() + p.d.abs()))
                         .fold(0.0, f64::max);
+                    let s = r.s(x).abs();
                     acc.points += 1;
-                    acc.max_ratio = acc.max_ratio.max(r.s(x).abs() / (m + pb + err));
+                    acc.max_ratio = acc.max_ratio.max(s / (m + pb + err));
+                    acc.max_ratio_dev = acc.max_ratio_dev.max(s / (dev.max(m) + err));
                 }
             }
         }
@@ -690,12 +719,65 @@ fn coverage_cells_inside_the_quantisation_band() {
                 .collect();
         }
         let (lo, hi) = (DVec3::ZERO, DVec3::splat(H0));
+        // the cell is inside the band: the quantised side plane (public quantise, as the build stores it) at the
+        // strip's critical outer vertex is target * m, the fitted value there below m; else the tooth does not run
+        let m = EPS_SEAM / 4.0;
+        let side = if flip {
+            Plane { n: -n, d: -d }
+        } else {
+            Plane { n, d }
+        };
+        let q = quantise(&side, DVec3::splat(H0 / 2.0), H0)
+            .expect("the side plane within the cell's offset range")
+            .1;
+        let outer = [0.0, H0].map(|y| v(xon(y, Z0 - DZ, e), y, Z0 - DZ));
+        let qv = outer.map(|x| q.eval(x));
+        let crit = if flip {
+            -qv[0].min(qv[1])
+        } else {
+            qv[0].max(qv[1])
+        } / m;
+        let fitted = outer
+            .map(|x| side.eval(x).abs())
+            .iter()
+            .fold(0.0_f64, |a, b| a.max(*b))
+            / m;
+        let band = if name.ends_with("_101") {
+            (1.005, 1.015)
+        } else {
+            (0.985, 0.995)
+        };
+        println!(
+            "[ridge-coverage-cell] {name} quantised side value {crit:.6} m, fitted {fitted:.6} m"
+        );
+        assert!(
+            crit >= band.0 && crit <= band.1 && fitted < 1.0,
+            "{name} is out of the quantisation band: quantised {crit} m (want {band:?}), fitted {fitted} m (want < 1)"
+        );
         let root = build_cell_to(&faces, &[], lo, hi, 0, 0);
         let refused = matches!(&root, Built::Error(s) if s.starts_with("coverage"));
         let built = build_cell(&faces, &[], lo, hi, 0);
         let mut c = Count::default();
         walk(&built, 0, 0, &mut c);
-        dense(&built, &faces, lo, hi, &mut acc);
+        let mut one = Dense::default();
+        dense(&built, &faces, lo, hi, &mut one);
+        if !name.ends_with("_101") {
+            // the 0.99 m sibling of each 1.01 m cell (E differs by 5e-5): one record at depth 0, so grouping, combine,
+            // outline and the extra-zero-set condition all pass on this geometry and no other reason fires there
+            println!(
+                "[ridge-coverage-cell] {name} depth 0: record, grouping dev {:.4} m, extra zero set passed",
+                one.max_dev
+            );
+            assert!(
+                matches!(&root, Built::Record(_)),
+                "{name}: the 0.99 m cell is not one record at depth 0: {root:?}"
+            );
+        }
+        acc.points += one.points;
+        acc.facets += one.facets;
+        acc.max_ratio = acc.max_ratio.max(one.max_ratio);
+        acc.max_ratio_dev = acc.max_ratio_dev.max(one.max_ratio_dev);
+        acc.max_dev = acc.max_dev.max(one.max_dev);
         println!(
             "[ridge-coverage-cell] {name} depth {} bytes {} errors {} root refused by coverage {refused}",
             c.depth, c.bytes, c.errors
@@ -706,8 +788,9 @@ fn coverage_cells_inside_the_quantisation_band() {
         }
     }
     println!(
-        "[ridge-coverage-cell] dense {} points, max ratio {:.6}",
-        acc.points, acc.max_ratio
+        "[ridge-coverage-cell] dense {} points, max |s| / (m + pb + err) {:.6}, max |s| / (max(dev, m) + err) {:.6} \
+         (slack note)",
+        acc.points, acc.max_ratio, acc.max_ratio_dev
     );
     assert!(
         acc.points > 0,
