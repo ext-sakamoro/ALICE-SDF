@@ -4889,10 +4889,35 @@ mod tests {
         slice.map_async(wgpu::MapMode::Read, move |r| {
             let _ = sender.send(r);
         });
-        if let Err(e) = ctx.wait_for_mapping_within(&receiver, std::time::Duration::from_secs(300)) {
+        // run 16: the wait comes from ALICE_SDF_DIAG_WAIT_MS (default 300 s); a thread prints a heartbeat every 30 s
+        // so a log shows whether the device was still working, and a wait that runs out writes a TIMEOUT line
+        // (inconclusive: slow or hung, not a wrong result)
+        let wait_ms: u64 = std::env::var("ALICE_SDF_DIAG_WAIT_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(300_000);
+        let waiting = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let beat = {
+            let waiting = std::sync::Arc::clone(&waiting);
+            std::thread::spawn(move || {
+                let t0 = std::time::Instant::now();
+                while waiting.load(std::sync::atomic::Ordering::Relaxed) {
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                    let s = t0.elapsed().as_secs();
+                    if s > 0 && s % 30 == 0 && waiting.load(std::sync::atomic::Ordering::Relaxed) {
+                        eprintln!("STEP bis waiting {s}s");
+                    }
+                }
+            })
+        };
+        let waited = ctx.wait_for_mapping_within(&receiver, std::time::Duration::from_millis(wait_ms));
+        waiting.store(false, std::sync::atomic::Ordering::Relaxed);
+        let _ = beat.join();
+        if let Err(e) = waited {
             step(&format!("bis wait error {e}"));
+            if let Ok(path) = std::env::var("ALICE_SDF_DIAG_RESULT_FILE") {
+                let _ = std::fs::write(path, format!("TIMEOUT spec={spec} waited_ms={wait_ms} {}", diag_layer_state()));
+            }
             return;
         }
+        step("bis poll returned");
         let got: Vec<u32> = bytemuck::cast_slice(&slice.get_mapped_range()).to_vec();
         let bad = got.iter().zip(&cpu).filter(|(a, b)| a != b).count();
         let distinct = got.iter().collect::<std::collections::BTreeSet<_>>().len();
