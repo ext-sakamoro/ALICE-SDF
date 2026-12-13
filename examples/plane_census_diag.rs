@@ -1,0 +1,325 @@
+//! plane_census_diag (measurement only, never landed): plane_census plus leaf widths, depth-6 leaves per root h and
+//! the error reasons in full.
+//!
+//! plane_census <field.ashf> <geom.asgm> [eps]: how the plane records would cover a field's record cells. Per sheet,
+//! the record cells (`kink_build::record_cells`: the s cells, where the trilinear `s` cannot follow the surface within
+//! `eps`, and the d_b cells around the rim) are built by `plane_file::sheet_cells_to`, the function the ASPL writer
+//! builds with (to `PLANE_D_MAX`, default `D_MAX`). Reports, over all sheets: record cells, leaf records, planes,
+//! records per plane count (1 / 2 / 3), the deepest split per cell (0..=D_MAX), build errors with their first reasons,
+//! the near orderings of the build, the ASKC bytes the records stand for (the same cells' entries and references), and
+//! the bytes of the records (5 per surface or rim plane + 1 combine byte per record + 1 rim combine byte per surface
+//! plane with rim planes + 1 child mask per split node). The geometry file is the one askc_build reads (ASGM v1 / v2).
+
+use std::io::{BufReader, Read};
+
+use alice_sdf::sheet_field::kink::{CELL_DB, CELL_S};
+use alice_sdf::sheet_field::kink_build::{kink_sheet, s_cell_boxes, SheetGeom};
+use alice_sdf::sheet_field::plane_cell::{child_box, Built, D_MAX, GROUP_TOL};
+use alice_sdf::sheet_field::plane_file::sheet_cells_to;
+use alice_sdf::sheet_field::stream::AshfIndex;
+use glam::DVec3;
+use rayon::prelude::*;
+
+fn u32_at(b: &[u8], o: &mut usize) -> u32 {
+    let v = u32::from_le_bytes(b[*o..*o + 4].try_into().expect("4 bytes"));
+    *o += 4;
+    v
+}
+
+fn f64_at(b: &[u8], o: &mut usize) -> f64 {
+    let v = f64::from_le_bytes(b[*o..*o + 8].try_into().expect("8 bytes"));
+    *o += 8;
+    v
+}
+
+#[derive(Default, Clone)]
+struct Tally {
+    cells: u64,
+    records: u64,
+    planes: u64,
+    by_planes: [u64; 4],
+    by_depth: [u64; 16],
+    errors: u64,
+    bytes: u64,
+    reasons: Vec<String>,
+    /// error leaves: (lower corner, size, reason)
+    errs: Vec<([f64; 3], f64, String)>,
+    /// leaves (record / empty / error) and the narrowest leaf edge seen
+    leaves: u64,
+    min_w: f64,
+    /// leaves narrower than GROUP_TOL, and how many of them are errors
+    narrow: u64,
+    narrow_err: u64,
+    /// leaves at depth 6, keyed by the root cell edge h (bits)
+    d6_by_h: std::collections::BTreeMap<u64, u64>,
+    /// error reasons, all of them, counted
+    why: std::collections::BTreeMap<String, u64>,
+    /// root cells with at least one "no single side" error leaf
+    cells_no_side: u64,
+}
+
+impl Tally {
+    fn add(&mut self, o: &Self) {
+        if o.leaves > 0 {
+            self.min_w = if self.leaves == 0 {
+                o.min_w
+            } else {
+                self.min_w.min(o.min_w)
+            };
+        }
+        self.leaves += o.leaves;
+        self.narrow += o.narrow;
+        self.narrow_err += o.narrow_err;
+        self.cells_no_side += o.cells_no_side;
+        for (k, v) in &o.d6_by_h {
+            *self.d6_by_h.entry(*k).or_default() += v;
+        }
+        for (k, v) in &o.why {
+            *self.why.entry(k.clone()).or_default() += v;
+        }
+        self.cells += o.cells;
+        self.records += o.records;
+        self.planes += o.planes;
+        self.errors += o.errors;
+        self.bytes += o.bytes;
+        for i in 0..4 {
+            self.by_planes[i] += o.by_planes[i];
+        }
+        for i in 0..self.by_depth.len() {
+            self.by_depth[i] += o.by_depth[i];
+        }
+        for r in &o.reasons {
+            if self.reasons.len() < 8 {
+                self.reasons.push(r.clone());
+            }
+        }
+        self.errs.extend(o.errs.iter().cloned());
+    }
+
+    fn leaf(&mut self, lo: DVec3, hi: DVec3, depth: u32, root_h: f64, err: bool) {
+        let w = hi.x - lo.x;
+        self.leaves += 1;
+        self.min_w = if self.leaves == 1 {
+            w
+        } else {
+            self.min_w.min(w)
+        };
+        if w < GROUP_TOL {
+            self.narrow += 1;
+            self.narrow_err += u64::from(err);
+        }
+        if depth == 6 {
+            *self.d6_by_h.entry(root_h.to_bits()).or_default() += 1;
+        }
+    }
+
+    fn walk_d(&mut self, b: &Built, lo: DVec3, hi: DVec3, depth: u32, root_h: f64) {
+        match b {
+            Built::Split(c) => {
+                for (k, x) in c.iter().enumerate() {
+                    let (clo, chi) = child_box(lo, hi, k);
+                    self.walk_d(x, clo, chi, depth + 1, root_h);
+                }
+            }
+            Built::Error(e) => {
+                self.leaf(lo, hi, depth, root_h, true);
+                *self.why.entry(e.clone()).or_default() += 1;
+            }
+            _ => self.leaf(lo, hi, depth, root_h, false),
+        }
+    }
+
+    fn walk(&mut self, b: &Built, lo: DVec3, hi: DVec3) {
+        match b {
+            Built::Empty => {}
+            Built::Record(r) => {
+                self.records += 1;
+                self.planes += r.planes.len() as u64;
+                self.by_planes[r.planes.len()] += 1;
+                // design §2 Bytes: 5 per plane (surface and rim), 1 combine byte for the surface planes, 1 per surface
+                // plane that carries rim planes (its rim combine); a rim corner (2 surface + 2 rim planes) is 22
+                let rim_combines = (0..r.planes.len())
+                    .filter(|&i| r.rim_combine_of(i).is_some())
+                    .count() as u64;
+                self.bytes += 1 + 5 * (r.planes.len() + r.rims.len()) as u64 + rim_combines;
+            }
+            Built::Split(c) => {
+                self.bytes += 1;
+                for (k, x) in c.iter().enumerate() {
+                    let (clo, chi) = child_box(lo, hi, k);
+                    self.walk(x, clo, chi);
+                }
+            }
+            Built::Error(e) => {
+                self.errors += 1;
+                self.errs.push((lo.to_array(), hi.x - lo.x, e.clone()));
+                if self.reasons.len() < 8 {
+                    self.reasons.push(e.clone());
+                }
+            }
+        }
+    }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let a: Vec<String> = std::env::args().collect();
+    if a.len() < 3 {
+        return Err("usage: plane_census <field.ashf> <geom.asgm> [eps]".into());
+    }
+    let eps: f64 = a.get(3).map_or(Ok(0.01), |s| s.parse())?;
+    // PLANE_D_MAX: the deepest split for this census (default the build's D_MAX), at most 15
+    let d_max: u32 = std::env::var("PLANE_D_MAX")
+        .ok()
+        .map_or(Ok(D_MAX), |v| v.parse())?
+        .min(15);
+    let mut fh = BufReader::new(std::fs::File::open(&a[1])?);
+    let ix = AshfIndex::scan(&mut fh)?;
+    let mut g = Vec::new();
+    std::fs::File::open(&a[2])?.read_to_end(&mut g)?;
+    if &g[..4] != b"ASGM" {
+        return Err("not an ASGM file".into());
+    }
+    let mut o = 4;
+    let gver = u32_at(&g, &mut o);
+    let ns = u32_at(&g, &mut o) as usize;
+    let sheets = ix.read_sheets(&mut fh, 0..ns)?;
+    let mut tot = Tally::default();
+    // the edge length h of the record cells, counted per cell (the budget is stated at this h)
+    let mut cell_h: std::collections::BTreeMap<u64, usize> = std::collections::BTreeMap::new();
+    // the ASKC bytes the records stand for: the s cells' entries (12 bytes) and their references (4 bytes each)
+    let (mut askc_cells, mut askc_refs) = (0usize, 0usize);
+    // near orderings of the build: seen, resolved, refused
+    let mut tot_near = [0usize; 3];
+    let mut s_cells = 0usize;
+    for sh in &sheets {
+        let slab = f64_at(&g, &mut o);
+        let nv = u32_at(&g, &mut o) as usize;
+        let verts: Vec<DVec3> = (0..nv)
+            .map(|_| DVec3::new(f64_at(&g, &mut o), f64_at(&g, &mut o), f64_at(&g, &mut o)))
+            .collect();
+        let nf = u32_at(&g, &mut o) as usize;
+        let faces: Vec<[u32; 3]> = (0..nf)
+            .map(|_| [u32_at(&g, &mut o), u32_at(&g, &mut o), u32_at(&g, &mut o)])
+            .collect();
+        let nr = u32_at(&g, &mut o) as usize;
+        let rim: Vec<[u32; 2]> = (0..nr)
+            .map(|_| [u32_at(&g, &mut o), u32_at(&g, &mut o)])
+            .collect();
+        let attr = if gver >= 2 { u32_at(&g, &mut o) } else { 0 };
+        if attr & 1 == 1 {
+            o += nf * 6 * 8;
+        }
+        if attr & 2 == 2 {
+            o += nf * 9 * 8;
+        }
+        let geom = SheetGeom {
+            verts: &verts,
+            faces: &faces,
+            rim: &rim,
+            slab,
+            uv: None,
+            nrm: None,
+        };
+        // the record cells (s cells and the d_b cells around the rim) from the level index, built as the ASPL writer
+        // builds them (the same production function), to this census's split depth
+        let (cells, near) = sheet_cells_to(&geom, sh, eps, d_max)?;
+        // the s cells alone (the cells the trilinear s cannot follow), with their edge length h
+        for (_, h) in s_cell_boxes(&geom, sh, eps) {
+            s_cells += 1;
+            *cell_h.entry(h.to_bits()).or_default() += 1;
+        }
+        for (t, v) in tot_near.iter_mut().zip(near) {
+            *t += v;
+        }
+        if cells.is_empty() {
+            continue;
+        }
+        if let (Some(rec), _) = kink_sheet(&geom, sh, eps) {
+            let (n, r) = rec.flagged_cells(CELL_S | CELL_DB);
+            askc_cells += n;
+            askc_refs += r;
+        }
+        let part: Tally = cells
+            .par_iter()
+            .map(|c| {
+                let mut t = Tally {
+                    cells: 1,
+                    ..Tally::default()
+                };
+                t.by_depth[c.built.stats().depth as usize] += 1;
+                t.walk(&c.built, c.lo, c.hi);
+                t.walk_d(&c.built, c.lo, c.hi, 0, c.hi.x - c.lo.x);
+                if t.why.keys().any(|k| k.contains("no single side")) {
+                    t.cells_no_side = 1;
+                }
+                t
+            })
+            .reduce(Tally::default, |mut x, y| {
+                x.add(&y);
+                x
+            });
+        tot.add(&part);
+    }
+    if o != g.len() {
+        return Err(format!("geometry: {} trailing bytes", g.len() - o).into());
+    }
+    println!(
+        "[plane_census] {ns} sheets: record cells (s and d_b) {}, records {}, planes {}, records by planes 1/2/3 {}/{}/{}, build errors {}, record bytes {}",
+        tot.cells, tot.records, tot.planes, tot.by_planes[1], tot.by_planes[2], tot.by_planes[3], tot.errors, tot.bytes
+    );
+    println!(
+        "[plane_census] replaced ASKC: s and d_b cells {askc_cells}, references {askc_refs}, bytes {} (12 per cell + 4 per reference)",
+        12 * askc_cells + 4 * askc_refs
+    );
+    println!(
+        "[plane_census] near orderings: seen {}, resolved {}, refused {}",
+        tot_near[0], tot_near[1], tot_near[2]
+    );
+    println!(
+        "[plane_census] s cells {s_cells}, s cell h: {}",
+        cell_h
+            .iter()
+            .map(|(b, n)| format!("{} x {n}", f64::from_bits(*b)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    println!(
+        "[plane_census] D_MAX {d_max}: deepest split per cell 0..{d_max}: {:?}",
+        &tot.by_depth[..=d_max as usize]
+    );
+    println!(
+        "[plane_census_diag] leaves {}, narrowest leaf edge {:.6e}, leaves narrower than GROUP_TOL ({GROUP_TOL:.4e}) {} of which errors {}",
+        tot.leaves, tot.min_w, tot.narrow, tot.narrow_err
+    );
+    println!(
+        "[plane_census_diag] depth-6 leaves by root cell edge: {}",
+        tot.d6_by_h
+            .iter()
+            .map(|(b, n)| format!("{} x {n}", f64::from_bits(*b)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    println!(
+        "[plane_census_diag] root cells with a no-single-side error leaf: {}",
+        tot.cells_no_side
+    );
+    for (k, v) in &tot.why {
+        println!("[plane_census_diag] error reason x {v}: {k}");
+    }
+    for r in &tot.reasons {
+        println!("[plane_census] error: {r}");
+    }
+    if let Ok(path) = std::env::var("PLANE_CENSUS_ERRORS") {
+        let txt = tot.errs.iter().fold(String::new(), |mut acc, (lo, h, e)| {
+            use std::fmt::Write as _;
+            let _ = writeln!(acc, "{} {} {} {} {e}", lo[0], lo[1], lo[2], h);
+            acc
+        });
+        std::fs::write(&path, txt)?;
+        println!(
+            "[plane_census] {} error leaves written to {path}",
+            tot.errs.len()
+        );
+    }
+    Ok(())
+}
