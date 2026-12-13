@@ -95,6 +95,8 @@ struct Tally {
     why: std::collections::BTreeMap<String, u64>,
     /// root cells with at least one "no single side" error leaf
     cells_no_side: u64,
+    /// one line per root cell: lower corner, edge, proxy flag, independent crossing flag, error reasons
+    cell_lines: Vec<String>,
     /// root cells where the sheet's own mesh crosses itself (independent of the build)
     cells_cross: u64,
     /// both / crossing only / no-single-side only
@@ -141,6 +143,7 @@ impl Tally {
             }
         }
         self.errs.extend(o.errs.iter().cloned());
+        self.cell_lines.extend(o.cell_lines.iter().cloned());
     }
 
     fn leaf(&mut self, lo: DVec3, hi: DVec3, depth: u32, root_h: f64, err: bool) {
@@ -238,12 +241,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // near orderings of the build: seen, resolved, refused
     let mut tot_near = [0usize; 3];
     let mut s_cells = 0usize;
+    // the largest coordinate magnitude of the part, for the evaluation bound of n.x - d
+    let mut max_abs = 0.0f64;
     for sh in &sheets {
         let slab = f64_at(&g, &mut o);
         let nv = u32_at(&g, &mut o) as usize;
         let verts: Vec<DVec3> = (0..nv)
             .map(|_| DVec3::new(f64_at(&g, &mut o), f64_at(&g, &mut o), f64_at(&g, &mut o)))
             .collect();
+        max_abs = verts
+            .iter()
+            .fold(max_abs, |m, v| m.max(v.abs().max_element()));
         let nf = u32_at(&g, &mut o) as usize;
         let faces: Vec<[u32; 3]> = (0..nf)
             .map(|_| [u32_at(&g, &mut o), u32_at(&g, &mut o), u32_at(&g, &mut o)])
@@ -349,6 +357,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let cross = cross_in(c.lo, c.hi);
                 t.cells_no_side = u64::from(side);
                 t.cells_cross = u64::from(cross);
+                t.cell_lines.push(format!(
+                    "{} {} {} {} {} {} {}",
+                    c.lo.x,
+                    c.lo.y,
+                    c.lo.z,
+                    c.hi.x - c.lo.x,
+                    u8::from(side),
+                    u8::from(cross),
+                    t.why.keys().cloned().collect::<Vec<_>>().join("|")
+                ));
                 t.agree = [
                     u64::from(side && cross),
                     u64::from(cross && !side),
@@ -409,6 +427,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "[plane_census_diag] root cells where the sheet mesh crosses itself (independent): {}; both {}, crossing only {}, no-single-side only {}",
         tot.cells_cross, tot.agree[0], tot.agree[1], tot.agree[2]
     );
+    // evaluation bound (f32 path, gamma_6): e = gamma_6 (|n| |x| + |d|) with |n| = 1, |x| <= sqrt(3) max_abs and
+    // |d| <= sqrt(3) max_abs + GROUP_TOL (a fitted plane passes within GROUP_TOL of the part's vertices); the A' margin
+    // at the narrowest leaf is m = min(K h, EPS_SEAM / 4) with K = 5.5e-3 (the arm's ARM_K, restated here)
+    {
+        let u = f64::from(f32::EPSILON) / 2.0;
+        let g6 = 6.0 * u / (1.0 - 6.0 * u);
+        let xn = 3f64.sqrt() * max_abs;
+        let e = g6 * (2.0 * xn + GROUP_TOL);
+        let m = (5.5e-3 * tot.min_w).min(alice_sdf::sheet_field::plane_cell::EPS_SEAM / 4.0);
+        println!(
+            "[plane_census_diag] evaluation bound: max|x| {max_abs:.6e}, gamma_6 {g6:.6e}, e {e:.6e}, narrowest leaf {:.6e}, m(h) {m:.6e}, m/4 {:.6e}, e <= m/4 {}",
+            tot.min_w,
+            m / 4.0,
+            if e <= m / 4.0 { "OK" } else { "FAIL" }
+        );
+    }
+    if let Ok(path) = std::env::var("PLANE_CENSUS_CELLS") {
+        std::fs::write(&path, tot.cell_lines.join("\n") + "\n")?;
+        println!(
+            "[plane_census_diag] {} root cells written to {path}",
+            tot.cell_lines.len()
+        );
+    }
     for (k, v) in &tot.why {
         println!("[plane_census_diag] error reason x {v}: {k}");
     }
