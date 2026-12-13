@@ -615,9 +615,11 @@ fn mark_s_cells(
     }
 }
 
-/// The box of level cell `g` (the cell's integer coordinates on its level): per axis `lo = f64(level.lo) + f64(g) *
-/// f64(level.h)` (the product rounded, then the sum) and `hi = lo + f64(level.h)`. Every record cell is built and read
-/// back in this box, so the plane codes stored for it decode to the same bits in the builder and in a reader.
+/// The box of level cell `g` (the cell's integer coordinates on its level).
+///
+/// Per axis `lo = f64(level.lo) + f64(g) * f64(level.h)` (the product rounded, then the sum) and
+/// `hi = lo + f64(level.h)`. Every record cell is built and read back in this box, so the plane codes stored for it
+/// decode to the same bits in the builder and in a reader.
 #[must_use]
 pub fn cell_box(lv: &super::Level, g: [i64; 3]) -> (DVec3, DVec3) {
     let h = f64::from(lv.h);
@@ -643,9 +645,10 @@ pub fn brick_cell(lv: &super::Level, brick: usize, cell: usize) -> Option<[i64; 
     Some([0, 1, 2].map(|i| (bxyz[i] * b + cxyz[i]) as i64))
 }
 
-/// A sheet's record cells, the cells a plane record covers: every s cell (the trilinear `s` cannot follow the surface
-/// within `eps`) and every `d_b` cell around the rim, as (level, active brick, level cell), in level, brick, cell order
-/// (the order of the ASKC and ASPL indexes).
+/// A sheet's record cells, the cells a plane record covers.
+///
+/// Every s cell (the trilinear `s` cannot follow the surface within `eps`) and every `d_b` cell around the rim, as
+/// (level, active brick, level cell), in level, brick, cell order (the order of the ASKC and ASPL indexes).
 #[must_use]
 pub fn record_cells(geom: &SheetGeom, sheet: &Sheet, eps: f64) -> Vec<(usize, usize, [i64; 3])> {
     if geom.faces.is_empty() {
