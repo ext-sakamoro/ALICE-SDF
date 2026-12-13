@@ -215,5 +215,5 @@ evidence = [
 ]
 mutant = ""
 since = ""
-note = "not adopted: no workflow of this repository runs ALICE-Law's scripts/surface_claims_check.py, so nothing checks the declaration in CI. Run by hand at d068f95e with ALICE-Law 329e293's checker: 73 compared, 2 findings, both ci-not-run (the browser surface of Cargo.toml and of examples/wasm-demo/Cargo.toml is built but no push-triggered step runs it), equal to ALICE-Law's conformance/surface-claims-baseline.toml count for this repository (ci-not-run 2, against the baseline 0 new)"
+note = "not machine-checked: no CI step of this repository runs ALICE-Law's scripts/surface_claims_check.py, so the gate is not adopted and the evidence lists only what is declared, not anything verified. Run by hand at d068f95e with ALICE-Law 329e293's checker: 73 compared, 2 findings, both ci-not-run (the browser surface of Cargo.toml and of examples/wasm-demo/Cargo.toml is built but no push-triggered step runs it), equal to ALICE-Law's conformance/surface-claims-baseline.toml count for this repository (ci-not-run 2, against the baseline 0 new)"
 reference_repo = ""
