@@ -1207,8 +1207,15 @@ fn compile_unscoped(
         &march_maxima(),
         march_ceiling(),
     )?;
+    // diagnostics (not for main): with ALICE_SDF_DIAG_POLL_LOG set, the wall time of each pipeline's creation
+    let timed = std::env::var_os("ALICE_SDF_DIAG_POLL_LOG").is_some();
+    #[allow(clippy::disallowed_methods)]
     let pipe = |entry_point: &str| {
-        context
+        let t0 = std::time::Instant::now();
+        if timed {
+            eprintln!("STEP pipeline {entry_point} start");
+        }
+        let p = context
             .device()
             .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(entry_point),
@@ -1217,7 +1224,11 @@ fn compile_unscoped(
                 entry_point: Some(entry_point),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 cache: None,
-            })
+            });
+        if timed {
+            eprintln!("STEP pipeline {entry_point} ms={}", t0.elapsed().as_millis());
+        }
+        p
     };
     Ok((pipe("eval_main"), pipe("march_main")))
 }
@@ -4104,8 +4115,27 @@ mod tests {
         step(&format!(
             "march body empty={empty} canary={canary} canary_empty={canary_empty}"
         ));
+        // run 18: a heartbeat while the field (module and pipelines) is built, so a stall inside pipeline creation
+        // shows its length in the log, and the build's wall time
+        let building = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let beat = {
+            let building = std::sync::Arc::clone(&building);
+            std::thread::spawn(move || {
+                let t0 = std::time::Instant::now();
+                while building.load(std::sync::atomic::Ordering::Relaxed) {
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                    let s = t0.elapsed().as_secs();
+                    if s > 0 && s % 30 == 0 && building.load(std::sync::atomic::Ordering::Relaxed) {
+                        eprintln!("STEP building {s}s");
+                    }
+                }
+            })
+        };
+        let t_build = std::time::Instant::now();
         let g = GpuSheetField::build_on(&f, &edit, false);
-        step(&format!("built ok={}", g.is_ok()));
+        building.store(false, std::sync::atomic::Ordering::Relaxed);
+        let _ = beat.join();
+        step(&format!("built ok={} build_ms={}", g.is_ok(), t_build.elapsed().as_millis()));
         // run 15: the layer state as soon as the device exists, so a case that crashes later still records it
         step(&diag_layer_state());
         let Some(g) = mark(g) else { return };
@@ -4845,6 +4875,7 @@ mod tests {
             label: Some("diag bis"),
             source: wgpu::ShaderSource::Wgsl(src.into()),
         });
+        let t_pipe = std::time::Instant::now();
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("diag bis"),
             layout: None,
@@ -4853,7 +4884,7 @@ mod tests {
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             cache: None,
         });
-        step("bis pipeline");
+        step(&format!("bis pipeline ms={}", t_pipe.elapsed().as_millis()));
         let b_out = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("diag bis out"),
             contents: bytemuck::cast_slice(&[0xdead_beef_u32; 64]),

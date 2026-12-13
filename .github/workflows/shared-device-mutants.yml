@@ -52,6 +52,13 @@
 # so the time of every finished case shows whether it grows smoothly (slow) or stops finishing at a size (a limit).
 # ALICE_SDF_DIAG_POLL_LOG times every device poll call and the give-up path, and prints every 30 s, which is also
 # the optimised build's heartbeat.
+# Run 18: run 17 finished every depth-2 size up to 256 loops (0.2 s to 7 s, growing about as L^2.5), while 449 at
+# depth 2 never finished in run 16. Depth 2 at 320, 384 and 449 loops, each three times, so the size where it stops
+# finishing is measured, not extrapolated; each step's FXC /Od listing gives both the number of indexable-temp
+# declarations and the sum of their element counts, read from the listing (not computed from L), and every case
+# prints the wall time of its pipeline creation. The optimised build (no /Od) stopped before "built ok" in run 17:
+# its field build now prints a heartbeat and the wall time of each pipeline's creation, and FXC is timed on its own
+# on the same HLSL with the flags the device path uses (-Ges, no -Od), so the build time splits into FXC and the rest.
 # A dump-only case exits before any shader reaches the device.
 name: Shared device mutants
 on:
@@ -65,18 +72,22 @@ jobs:
       matrix:
         include:
           - part: a
-            specs: "16,2,1,1,0 32,2,1,1,0 64,2,1,1,0"
+            specs: "320,2,1,1,0"
           - part: b
-            specs: "128,2,1,1,0 256,2,1,1,0 64,3,1,1,0"
+            specs: "384,2,1,1,0"
+          - part: c
+            specs: "449,2,1,1,0"
     # Caps, derived from measurements (runs 12/12c/14/16):
     # - the march's first Dispatch took up to 382 s; each case gets 900 s (2.4 x 382) and a device wait of 840 s.
     #   The wait limit counts only the pauses between polls, so a case can still reach the outer 900 s; the
     #   ALICE_SDF_DIAG_POLL_LOG lines measure the time spent inside each poll call.
     # - dump 300 s cap (measured < 30 s); FXC listing 600 s cap (measured 140 s for 449 loops at depth 2).
-    # Job time per part: build 5 min (measured 2 min 41 s) + 3 steps x (5 + 10 + 3 x 15) = 180 + the control step
-    # (3 x 5 + mutant 5 = 20, part a only) = 205 min; capped at 220 with 15 min margin, above the sum of every cap.
+    # - run 17: the longest finished case (256 loops) waited 7 s; a case that does not finish keeps printing a
+    #   heartbeat and a poll line every 30 s up to its 900 s cap, so its stall point is in the log.
+    # Job time per part: build 5 min (measured 2 min 41 s) + 1 step x (5 + 10 + 3 x 15) = 65 + the control step
+    # (3 x 5 + mutant 5 = 20, part a only) = 85 min; capped at 100 with 15 min margin, above the sum of every cap.
     # A case that reaches its cap is "inconclusive, slow or hung", never a crash or a wrong result.
-    timeout-minutes: 220
+    timeout-minutes: 100
     env:
       ALICE_GPU_SLOT: ci-hosted
       CARGO_TERM_COLOR: never
@@ -130,7 +141,9 @@ jobs:
           a="dump/bis_${g}_od.asm"
           x=$(grep -ac 'dcl_indexableTemp' "$a" 2>/dev/null || true)
           echo "${x:-0}" > "idx_$g"
-          echo "LISTED $v indexable_temps=${x:-none} $(grep -aoE 'dcl_temps [0-9]+' "$a" 2>/dev/null | head -1 || true) loops=$(grep -acE '^ *loop *$' "$a" 2>/dev/null || true) $(grep -aoE 'Approximately [0-9]+ instruction slots used' "$a" 2>/dev/null || echo 'no listing')"
+          e=$(grep -aoE 'dcl_indexableTemp x[0-9]+\[[0-9]+\]' "$a" 2>/dev/null | sed -E 's/.*\[([0-9]+)\]/\1/' | awk '{s+=$1} END {print s+0}')
+          echo "${e:-0}" > "idx_elems_$g"
+          echo "LISTED $v indexable_temps=${x:-none} indexable_elements=${e:-none} $(grep -aoE 'dcl_temps [0-9]+' "$a" 2>/dev/null | head -1 || true) loops=$(grep -acE '^ *loop *$' "$a" 2>/dev/null || true) $(grep -aoE 'Approximately [0-9]+ instruction slots used' "$a" 2>/dev/null || echo 'no listing')"
           for r in 1 2 3; do bash case.sh "${g}_$r" 900 840000 "$t" ALICE_SDF_DIAG_BIS=$v; done
           SH
       - name: Steps of this part, smallest first
@@ -159,10 +172,12 @@ jobs:
           retention-days: 30
   optimised:
     runs-on: windows-latest
-    # The optimised build (WGPU_DEBUG=0), a measurement and not the fix, now with the poll log as its heartbeat. Caps as in bisect: 900 s per case
-    # (2.4 x the 382 s worst first Dispatch), the device wait 840 s. Job time: build 5 + 6 cases x 15 = 95 min;
-    # capped at 110 with 15 min margin.
-    timeout-minutes: 110
+    # The optimised build (WGPU_DEBUG=0), a measurement and not the fix. Caps as in bisect: 900 s per case
+    # (2.4 x the 382 s worst first Dispatch), the device wait 840 s; run 17 stopped every case before "built ok", so
+    # the build now prints a heartbeat every 30 s and each pipeline's wall time. FXC alone on the uncut march's HLSL,
+    # both entry points, 900 s each (the /Od listing of the largest bisect step took 140 s).
+    # Job time: build 5 + dump 5 + FXC 2 x 15 + 6 cases x 15 = 130 min; capped at 145 with 15 min margin.
+    timeout-minutes: 145
     env:
       ALICE_GPU_SLOT: ci-hosted
       CARGO_TERM_COLOR: never
@@ -185,6 +200,20 @@ jobs:
           exe=$(sed -n 's/.*Executable unittests src[\\/]lib.rs (\(.*\))/\1/p' build.log | tail -1)
           [ -n "$exe" ] && [ -f "$exe" ] || { echo "test binary not found" >&2; exit 1; }
           echo "TEST_EXE=$exe" >> "$GITHUB_ENV"
+      - name: FXC alone on the uncut march (flags of the device path without /Od), each entry point timed
+        if: always()
+        run: |
+          set +e
+          t=sheet_field::gpu::tests::diag_warp_first_march
+          env CARGO_MANIFEST_DIR="$PWD" ALICE_SDF_DIAG_CASE=cpu ALICE_SDF_DIAG_DUMP_ONLY=1 ALICE_SDF_DIAG_DUMP_DIR="$PWD/odump" timeout 300 "$TEST_EXE" "$t" --exact --nocapture > dump_opt.log 2>&1
+          echo "dump exit=$? $(ls -l odump/march.hlsl 2>&1)"
+          FXC=$(printf '%s\n' "/c/Program Files (x86)/Windows Kits/10/bin/"10.*/x64/fxc.exe | sort -V | tail -1)
+          for e in eval_main march_main; do
+            t0=$(date +%s%N)
+            timeout 900 "$FXC" -nologo -T cs_5_1 -E "$e" -Ges -Fc "odump/${e}_o1.asm" odump/march.hlsl > "odump/${e}_fxc.txt" 2>&1
+            rc=$?; ms=$(( ($(date +%s%N) - t0) / 1000000 ))
+            echo "FXCOPT entry=$e rc=$rc ms=$ms $(grep -aoE 'Approximately [0-9]+ instruction slots used' "odump/${e}_o1.asm" 2>/dev/null || echo 'no listing')" | tee -a fxcopt.txt
+          done
       - name: The uncut march against the CPU, three times
         if: always()
         run: |
@@ -216,6 +245,9 @@ jobs:
           name: optimised-logs
           path: |
             build.log
+            dump_opt.log
+            fxcopt.txt
+            odump/*.txt
             d_*.log
             res_*.txt
             rc_*
@@ -223,7 +255,7 @@ jobs:
           retention-days: 30
   lavapipe:
     runs-on: ubuntu-24.04
-    # run 16: the lavapipe job took 5 min in all (build, four steps, the stub); seven steps here; 60 min cap
+    # run 17: the lavapipe job took 2 min in all (build, seven steps, the stub); four steps here; 60 min cap
     timeout-minutes: 60
     env:
       WGPU_BACKEND: vulkan
@@ -257,7 +289,7 @@ jobs:
         run: |
           set +e
           F="glsl,hlsl,gpu,texture-fit"
-          for v in 16,2,1,1,0 32,2,1,1,0 64,2,1,1,0 128,2,1,1,0 256,2,1,1,0 64,3,1,1,0 1,1,0,1,0; do
+          for v in 320,2,1,1,0 384,2,1,1,0 449,2,1,1,0 1,1,0,1,0; do
             g=${v//,/_}; rm -f "lres_$g.txt"
             env ALICE_SDF_DIAG_BIS=$v ALICE_SDF_DIAG_RESULT_FILE="$PWD/lres_$g.txt" timeout 600 cargo test --lib --features "$F" sheet_field::gpu::tests::diag_warp_structure_bisect -- --exact --nocapture > "l_$g.log" 2>&1
             echo "lavapipe $v exit=$? $(cat "lres_$g.txt" 2>/dev/null || echo 'no result')"
@@ -308,6 +340,20 @@ jobs:
               res, rc, log = read(f"{d}/res_{tag}.txt"), read(f"{d}/rc_{tag}").strip(), read(f"{d}/d_{tag}.log")
               if not log:
                   return "not run", ""
+              k, why = classify0(res, rc, log)
+              # run 18: where the time went (pipeline creation, the field build, the last heartbeat)
+              pm = re.findall(r"STEP (?:bis pipeline|pipeline \w+) ms=\d+|STEP built ok=\S+ build_ms=\d+", log)
+              hb = re.findall(r"STEP (?:bis waiting|building) \d+s", log)
+              st = re.findall(r"STEP pipeline \w+ start", log)
+              where = " | " + "; ".join(x[5:] for x in pm) if pm else ""
+              done = {x.split()[2] for x in pm if x.startswith("STEP pipeline ")}
+              open_ = [x.split()[2] for x in st if x.split()[2] not in done]
+              if open_:
+                  where += f" | pipeline {open_[-1]} started, no ms line"
+              if hb:
+                  where += f" | last heartbeat {hb[-1][5:]}"
+              return k, why + where
+          def classify0(res, rc, log):
               m = re.search(r"mismatched=(\d+)", res)
               end = re.search(r"POLL end wall_ms=(\d+) calls=(\d+) max_ms=(\d+) total_poll_ms=(\d+)", log)
               t = f" wait_ms={end.group(1)} calls={end.group(2)} max_poll_ms={end.group(3)} total_poll_ms={end.group(4)}" if end else ""
@@ -324,7 +370,7 @@ jobs:
               st = re.search(r"STATUS_[A-Z_]+|exit code: \S+", log)
               return "crash", f"rc={rc} {st.group(0) if st else ''}"
           bad, classified = [], 0
-          steps = ["16,2,1,1,0", "32,2,1,1,0", "64,2,1,1,0", "128,2,1,1,0", "256,2,1,1,0", "64,3,1,1,0"]
+          steps = ["320,2,1,1,0", "384,2,1,1,0", "449,2,1,1,0"]
           for v in steps + ["1,1,0,1,0"]:
               g = v.replace(",", "_")
               lr = read(f"{L}/lres_{g}.txt")
@@ -335,12 +381,16 @@ jobs:
                   bad.append(f"lavapipe {v}: {lr or 'no result'} (the CPU structure is wrong; the WARP rows are not evidence)")
           for v in steps:
               g = v.replace(",", "_")
-              print(f"LISTED {v}: indexable={read(f'{B}/idx_{g}').strip() or 'none'}")
+              print(f"LISTED {v}: indexable_decls={read(f'{B}/idx_{g}').strip() or 'none'} indexable_elements={read(f'{B}/idx_elems_{g}').strip() or 'none'}")
+              if not (read(f"{B}/idx_elems_{g}").strip() or "0").isdigit() or int(read(f"{B}/idx_elems_{g}").strip() or "0") == 0:
+                  bad.append(f"{v}: no indexable element count from the listing")
               if not (read(f"{B}/idx_{g}").strip() or "0").isdigit() or int(read(f"{B}/idx_{g}").strip() or "0") == 0:
                   bad.append(f"{v}: no FXC listing")
               for r in (1, 2, 3):
                   k, why = classify(B, f"{g}_{r}")
                   print(f"STEP {v} run {r}: {k} {why}")
+                  if k != "not run" and "bis pipeline ms=" not in read(f"{B}/d_{g}_{r}.log"):
+                      bad.append(f"{v} run {r}: no pipeline time (the timer is not wired)")
                   if k == "not run":
                       bad.append(f"{v} run {r}: not run")
                   else:
@@ -355,6 +405,8 @@ jobs:
           for i in (1, 2, 3):
               k, why = classify(O, f"opt_cpu_{i}")
               print(f"OPT cpu {i}: {k} {why}")
+              if k != "not run" and "STEP pipeline eval_main start" not in read(f"{O}/d_opt_cpu_{i}.log"):
+                  bad.append(f"opt cpu {i}: no pipeline start line (the build timer is not wired)")
               if k == "not run":
                   bad.append(f"opt cpu {i}: not run")
           ref = open(f"{L}/out_lava_stub.bin", "rb").read() if os.path.exists(f"{L}/out_lava_stub.bin") else b""
@@ -375,6 +427,14 @@ jobs:
                   print(f"OPT stub {i}: rays={n} differ from lavapipe={diff} {why}")
               else:
                   print(f"OPT stub {i}: {k}, no output to compare ({len(got)} bytes) {why}")
+          fx = read(f"{O}/fxcopt.txt")
+          for e in ("eval_main", "march_main"):
+              m = re.search(rf"FXCOPT entry={e} rc=(\d+) ms=(\d+).*", fx)
+              print(m.group(0) if m else f"FXCOPT entry={e}: not run")
+              if not m:
+                  bad.append(f"FXC alone on {e}: not run")
+              elif m.group(1) not in ("0", "124"):
+                  bad.append(f"FXC alone on {e}: rc={m.group(1)} (a compile error, not a time): {read(f'{O}/odump/{e}_fxc.txt')[:200]}")
           print(f"bisect cases classified: {classified} of {3 * len(steps)}")
           if classified != 3 * len(steps):
               bad.append("not every bisect case classified")
