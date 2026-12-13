@@ -114,8 +114,54 @@ fn cell_of(p: DVec3) -> [i64; 3] {
     [g.x as i64, g.y as i64, g.z as i64]
 }
 
-/// The root cells the crease passes through: its polygon sampled at 1/64 of a cell.
+/// The root cells the crease passes through: every cell whose closed box meets a closed edge of the crease polygon
+/// (slab clipping of the segment against the box, exact up to the rounding of the slab parameters).
 fn crease_cells(crease: &[DVec3]) -> Vec<[i64; 3]> {
+    let mut cells = std::collections::BTreeSet::new();
+    for k in 0..crease.len() {
+        segment_cells(crease[k], crease[(k + 1) % crease.len()], &mut cells);
+    }
+    cells.into_iter().collect()
+}
+
+/// The cells whose closed box the closed segment `p`-`q` meets.
+fn segment_cells(p: DVec3, q: DVec3, cells: &mut std::collections::BTreeSet<[i64; 3]>) {
+    let (a, b) = (cell_of(p.min(q)), cell_of(p.max(q)));
+    let dv = q - p;
+    for x in a[0] - 1..=b[0] + 1 {
+        for y in a[1] - 1..=b[1] + 1 {
+            for z in a[2] - 1..=b[2] + 1 {
+                let lo = GRID_O + DVec3::new(x as f64, y as f64, z as f64) * H0;
+                let hi = lo + DVec3::splat(H0);
+                let (mut t0, mut t1) = (0.0_f64, 1.0_f64);
+                let mut meets = true;
+                for ax in 0..3 {
+                    let (o, d, l, h) = (p[ax], dv[ax], lo[ax], hi[ax]);
+                    if d == 0.0 {
+                        if o < l || o > h {
+                            meets = false;
+                            break;
+                        }
+                        continue;
+                    }
+                    let (ta, tb) = ((l - o) / d, (h - o) / d);
+                    t0 = t0.max(ta.min(tb));
+                    t1 = t1.min(ta.max(tb));
+                    if t0 > t1 {
+                        meets = false;
+                        break;
+                    }
+                }
+                if meets {
+                    cells.insert([x, y, z]);
+                }
+            }
+        }
+    }
+}
+
+/// The earlier root set: the crease polygon sampled at 1/64 of a cell (kept to print how it compares).
+fn crease_cells_sampled(crease: &[DVec3]) -> Vec<[i64; 3]> {
     let mut cells = std::collections::BTreeSet::new();
     for k in 0..crease.len() {
         let (p, q) = (crease[k], crease[(k + 1) % crease.len()]);
@@ -125,6 +171,35 @@ fn crease_cells(crease: &[DVec3]) -> Vec<[i64; 3]> {
         }
     }
     cells.into_iter().collect()
+}
+
+// oracle: a hand-built segment that cuts the corner of cell (0, 0, 0) over a length (1/10 of a sample step) times
+// sqrt(2), with its 4 sample points (spacing just under 3/64 of a cell over the whole length) all outside that cell:
+// the cell is in the exact set, and the 1/64 sampler misses it
+#[test]
+fn a_crease_edge_clipping_a_cell_corner_under_one_sample_step_keeps_the_cell() {
+    let s = H0 / 64.0;
+    let delta = s / 10.0;
+    let len = 3.0 * s * (1.0 - 1e-9);
+    let a = (len / std::f64::consts::SQRT_2 - delta) / 2.0;
+    let c = GRID_O + DVec3::new(H0, H0, H0 / 2.0);
+    let p = c + DVec3::new(-delta - a, a, 0.0);
+    let q = c + DVec3::new(a, -delta - a, 0.0);
+    assert!(
+        ((q - p).length() - len).abs() < 1e-15,
+        "the segment length is the planned one"
+    );
+    let exact = crease_cells(&[p, q]);
+    let sampled = crease_cells_sampled(&[p, q]);
+    println!("[ridge-corner] exact {exact:?} sampled {sampled:?}");
+    assert!(
+        !sampled.contains(&[0, 0, 0]),
+        "the scene is not a corner clip under one sample step: the sampler sees the cell"
+    );
+    assert!(
+        exact.contains(&[0, 0, 0]),
+        "a crease edge through the corner of cell (0, 0, 0) is not in the root set"
+    );
 }
 
 /// The deepest split the curvature alone asks for (doc step 1).
@@ -269,6 +344,14 @@ fn a_curved_60_degree_ridge_splits_where_the_certificate_rule_says() {
     let e = elbow();
     // the scene holds the crease it is meant to test: the two sides' normals meet at up to BEND at the crease
     let cells = crease_cells(&e.crease);
+    let sampled = crease_cells_sampled(&e.crease);
+    println!(
+        "[ridge] root set: exact {} cells, 1/64 sampled {} cells, only exact {:?}, only sampled {:?}",
+        cells.len(),
+        sampled.len(),
+        cells.iter().filter(|g| !sampled.contains(*g)).collect::<Vec<_>>(),
+        sampled.iter().filter(|g| !cells.contains(*g)).collect::<Vec<_>>()
+    );
     let n0 = cells.len() as u64;
     assert!(n0 > 0, "0 root cells compared");
 
