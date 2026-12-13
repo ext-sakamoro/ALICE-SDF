@@ -1831,6 +1831,7 @@ pub fn build_cell_to(
             _ => Err("the extension or its rim plane outside the cell's offset range".to_string()),
         }
     } else {
+        arm_h_is(lo, hi);
         let gs = group(polys);
         if gs.len() > MAX_PLANES {
             Err(format!("{} planes", gs.len()))
