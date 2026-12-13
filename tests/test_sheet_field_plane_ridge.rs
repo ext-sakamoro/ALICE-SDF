@@ -271,6 +271,14 @@ fn a_curved_60_degree_ridge_builds_without_errors_within_the_derived_bytes() {
             .filter(|(_, p)| cell_of(**p) == *g)
             .map(|(a, _)| *a)
             .fold(0.0_f64, f64::max);
+        println!(
+            "[ridge-root] {} {} {} deepest {} max_angle_deg {:.3}",
+            g[0],
+            g[1],
+            g[2],
+            c.cell_depth,
+            ang.to_degrees()
+        );
         let bin = ((ang.to_degrees() / 15.0) as usize).min(3);
         let row = by_angle.entry(bin).or_insert([0u64; 8]);
         row[c.cell_depth.min(7) as usize] += 1;
