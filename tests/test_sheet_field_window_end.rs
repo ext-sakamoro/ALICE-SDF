@@ -46,6 +46,7 @@
 use alice_sdf::sheet_field::build::{level_from_fn, sheet};
 use alice_sdf::sheet_field::{
     decided_steps, point_at, DecidedBy, MarchResult, RootMode, SheetField, ValidRule,
+    FLOOR_SUBSAMPLES,
 };
 use glam::Vec3;
 
@@ -273,6 +274,48 @@ fn exact_end_hits(from_positive: bool, g_end: f32) -> bool {
     }
 }
 
+/// The rule [`RootMode::FixedFloor`] decides a hit by, recomputed from `eval` alone (the march's own label and
+/// counters are not read): on a floor step from `t_prev` to `t_last` the march reads `FLOOR_SUBSAMPLES` evenly spaced
+/// sub-samples (the same f32 formula, the last at `t_last`) and takes the first whose sign (g = 0 reads non-negative)
+/// differs from the one before; that first change at the last sub-sample is the end sign, earlier a root inside the
+/// step. Off a floor step the step's own ends decide (the end sign). `None`: no sub-sample changes sign, so no
+/// FixedFloor hit can come from this step. The second value is the deciding sub-sample's index (1..=n; n off a floor
+/// step).
+fn fixed_floor_rule(
+    f: &SheetField,
+    r: &Ray,
+    t_prev: f32,
+    t_last: f32,
+    floor: bool,
+) -> Option<(DecidedBy, u32)> {
+    let g = |t: f32| f.eval(point_at(r.o, r.d, t)).1;
+    let n = FLOOR_SUBSAMPLES;
+    if !floor {
+        return ((g(t_last) < 0.0) != (g(t_prev) < 0.0)).then_some((DecidedBy::EndSign, n));
+    }
+    let mut gq = g(t_prev);
+    for j in 1..=n {
+        let tj = if j == n {
+            t_last
+        } else {
+            t_prev + (t_last - t_prev) * j as f32 / n as f32
+        };
+        let gj = g(tj);
+        if (gj < 0.0) != (gq < 0.0) {
+            return Some((
+                if j == n {
+                    DecidedBy::EndSign
+                } else {
+                    DecidedBy::Root
+                },
+                j,
+            ));
+        }
+        gq = gj;
+    }
+    None
+}
+
 /// The f32 disagreement bound `B` of two evaluations of `g` at `t` along the ray (module doc).
 fn band(r: &Ray, t: f32) -> f32 {
     let ulp = |x: f32| f32::from_bits(x.abs().to_bits() + 1) - x.abs();
@@ -280,12 +323,20 @@ fn band(r: &Ray, t: f32) -> f32 {
     3f32.sqrt() * 2.0 * ulp(m) + 8.0 * ulp(1.1)
 }
 
+/// The window ends on the field's zero (`tmax = t0`). Each march's outcome must be the rule it reports applied to its
+/// own last sample (module doc), its `g` bit for bit `eval`'s there, and for FixedFloor the reported rule itself is
+/// recomputed from `eval` at the march's last step ([`fixed_floor_rule`]): a hit decided at the floor step's last
+/// sub-sample is the end sign, an earlier one a root. Teeth: labelling every FixedFloor sub-sample hit a root, or
+/// exchanging the two labels, fails the cases decided at the last sub-sample (at least one is required).
 #[test]
 fn a_window_ending_on_the_zero_follows_the_window_convention_on_the_cpu() {
     let rs = rays();
     let mut bad = Vec::new();
     let (mut n, mut in_band) = (0usize, 0usize);
     let (mut end_sign, mut root, mut miss) = (0usize, 0usize, 0usize);
+    // FixedFloor hits by the recomputed rule: decided at the last sub-sample of a floor step, earlier in one, or off a
+    // floor step
+    let (mut ff_last, mut ff_inner, mut ff_off) = (0usize, 0usize, 0usize);
     for m in MARCHES {
         let f = field_for(m);
         for r in &rs {
@@ -343,6 +394,32 @@ fn a_window_ending_on_the_zero_follows_the_window_convention_on_the_cpu() {
                     (other, by) => Some(format!("{other:?} decided by {by:?}")),
                 }
             };
+            // the label itself: a FixedFloor hit must carry the rule recomputed from eval at the march's own step
+            let why = why.or_else(|| {
+                if m != March::FixedFloor || !matches!(got, MarchResult::Hit(_)) {
+                    return None;
+                }
+                match fixed_floor_rule(&f, r, dec.t_prev, dec.t_last, dec.floor_step) {
+                    None => Some(format!(
+                        "FixedFloor hit from a step [{}, {}] (floor {}) with no sign change in its sub-samples",
+                        dec.t_prev, dec.t_last, dec.floor_step
+                    )),
+                    Some((want, j)) => {
+                        match (dec.floor_step, j == FLOOR_SUBSAMPLES) {
+                            (false, _) => ff_off += 1,
+                            (true, true) => ff_last += 1,
+                            (true, false) => ff_inner += 1,
+                        }
+                        (want != dec.by).then(|| {
+                            format!(
+                                "FixedFloor hit labelled {:?}, the sub-samples say {want:?} (first change at {j} of \
+                                 {FLOOR_SUBSAMPLES}, floor step {})",
+                                dec.by, dec.floor_step
+                            )
+                        })
+                    }
+                }
+            });
             if let Some(w) = why {
                 bad.push(format!("{m:?} {r:?}: {w}"));
             }
@@ -350,7 +427,8 @@ fn a_window_ending_on_the_zero_follows_the_window_convention_on_the_cpu() {
     }
     eprintln!(
         "window end (cpu, tmax on the zero): {n} cases, {in_band} with |g(tmax)| inside B; decided by end sign \
-         {end_sign}, root {root}, no crossing {miss}; {} wrong",
+         {end_sign}, root {root}, no crossing {miss}; FixedFloor hits: at the last sub-sample of a floor step \
+         {ff_last}, at an earlier one {ff_inner}, off a floor step {ff_off}; {} wrong",
         bad.len()
     );
     assert!(
@@ -364,12 +442,21 @@ fn a_window_ending_on_the_zero_follows_the_window_convention_on_the_cpu() {
         in_band > 0,
         "no case has tmax inside the rounding band: the convention was not exercised"
     );
+    // the FixedFloor label has teeth only where a floor step's last sub-sample decides
+    assert!(
+        ff_last > 0,
+        "no FixedFloor hit is decided at the last sub-sample of a floor step: its end-sign label is not exercised"
+    );
 }
 
 #[cfg(feature = "gpu")]
 mod gpu {
     use super::*;
     use alice_sdf::sheet_field::gpu::GpuSheetField;
+
+    /// The largest |g_gpu - g_cpu| / B measured over the misses of the window that ends on the zero (A100, 0.056 at
+    /// 791b825c), rounded up: a ratchet on the shader's value, lowered when a run measures less.
+    const OBSERVED_OVER_B: f32 = 0.06;
 
     fn gpu(f: &SheetField) -> Option<GpuSheetField> {
         match GpuSheetField::new(f) {
@@ -446,17 +533,19 @@ mod gpu {
     /// `tmax = t0` on the shader, judged on the shader's own decision data (`ray_end_g`, `ray_decided_by`) by the
     /// rule the CPU test applies: a hit by an end-sign change has its last sample's `g` on the far side, a hit by a
     /// root of the cell walk lies at the zero and not beyond `tmax`, a miss has no crossing and `g` at `tmax` on the
-    /// start's side. A miss's `g` must also lie within `B` of the CPU's `eval` (module doc). Prints how many misses
-    /// exceed `B / 10` (if none, `B` is loose there).
+    /// start's side. A miss's `g` must also lie within `B` of the CPU's `eval` (module doc). `B` is derived and is never
+    /// tightened by a fit: the largest |g_gpu - g_cpu| / B per start side is printed (the margin a mutant is read by),
+    /// and the largest over all misses must not exceed [`OBSERVED_OVER_B`] (a ratchet: lowered when a run measures
+    /// less, never raised without a reviewed derivation).
     #[test]
     fn a_window_ending_on_the_zero_follows_the_window_convention_on_the_gpu() {
         let f = plane(RootMode::CellWalk);
         let Some(g) = gpu(&f) else { return };
         let rs = rays();
         let mut bad = Vec::new();
-        let (mut n, mut end_sign, mut root, mut misses, mut over_tenth) =
-            (0usize, 0usize, 0usize, 0usize, 0usize);
-        let mut worst = 0f32;
+        let (mut n, mut end_sign, mut root, mut misses) = (0usize, 0usize, 0usize, 0usize);
+        // largest |g_gpu - g_cpu| / B over the misses, per start side (g>0, g<0)
+        let mut worst = [0f32; 2];
         for r in &rs {
             let got = g.march_batch_decided(&[r.o], r.d, r.t0).expect("march");
             let stats = g.last_march_stats();
@@ -488,10 +577,9 @@ mod gpu {
                         let g_cpu = f.eval(point_at(r.o, r.d, r.t0)).1;
                         let b = band(r, r.t0);
                         let diff = (g_gpu - g_cpu).abs();
-                        worst = worst.max(diff / b);
-                        if diff > b / 10.0 {
-                            over_tenth += 1;
-                        }
+                        let w = &mut worst[usize::from(!r.from_positive)];
+                        // (a NaN diff is a wrong case below; max leaves it out of the margin)
+                        *w = w.max(diff / b);
                         // NaN (a shader g that is not a number) fails here too
                         if !diff.is_finite() || diff > b {
                             Some(format!(
@@ -514,9 +602,13 @@ mod gpu {
         }
         eprintln!(
             "window end (gpu, tmax on the zero): {n} cases; decided by end sign {end_sign}, root {root}, no crossing \
-             {misses}; misses over B/10: {over_tenth} (largest |g_gpu - g_cpu| / B {worst:.3}){}; {} wrong",
-            if misses > 0 && over_tenth == 0 { ", B is loose" } else { "" },
+             {misses}; {} wrong",
             bad.len()
+        );
+        // the margin line the mutant script reads (one value per start side, in units of B)
+        eprintln!(
+            "window end (gpu) margin |g_gpu - g_cpu| / B: g>0 {:.4} g<0 {:.4} (ratchet {OBSERVED_OVER_B})",
+            worst[0], worst[1]
         );
         assert!(
             bad.is_empty(),
@@ -526,5 +618,10 @@ mod gpu {
         );
         assert_eq!(n, rs.len(), "0 cases compared");
         assert!(misses > 0, "no miss: the shader's g was never compared");
+        let largest = worst[0].max(worst[1]);
+        assert!(
+            largest <= OBSERVED_OVER_B,
+            "largest |g_gpu - g_cpu| / B {largest} over the ratchet {OBSERVED_OVER_B}"
+        );
     }
 }
