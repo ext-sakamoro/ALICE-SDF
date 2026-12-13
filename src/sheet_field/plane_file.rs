@@ -825,6 +825,29 @@ mod tests {
                 v.push((format!("chain {name} outline flip {flip}"), b, lo_r, hi_r));
             }
         }
+        // rim-cover cells no face crosses (design note ruling 10): the rim runs along y at x = 0 on the sheet z = 0,
+        // its face on x < 0; the cell past the rim gets the extension plane z = 0, and its rim plane x = 0 is stored when
+        // it is within the cell's offset range (side Planes) and not when the whole cell is past it (side Outside)
+        let rim = RimSeg {
+            a: DVec3::new(0.0, -1.0, 0.0),
+            b: DVec3::new(0.0, 1.0, 0.0),
+            n: DVec3::Z,
+            inner: DVec3::new(-0.5, 0.0, 0.0),
+        };
+        for (name, lo, hi) in [
+            (
+                "rim cover, rim plane past the cell (Outside)",
+                DVec3::new(0.3, -0.1, -0.1),
+                DVec3::new(0.5, 0.1, 0.1),
+            ),
+            (
+                "rim cover, rim plane in range (Planes)",
+                DVec3::new(0.05, -0.1, -0.1),
+                DVec3::new(0.25, 0.1, 0.1),
+            ),
+        ] {
+            v.push((name.into(), build_cell(&[], &[rim], lo, hi, 0), lo, hi));
+        }
         // a split tree: two same-facing layers separate into children
         let (lo, hi) = LAYER_CELL;
         let mut same = layer(0.0, true);
@@ -845,6 +868,7 @@ mod tests {
     fn a_built_tree_reads_back_bit_for_bit() {
         let mut failed = Vec::new();
         let (mut splits, mut rim_leaves, mut two_level, mut points) = (0, 0, 0, 0usize);
+        let mut outside = 0;
         let all = scenes();
         assert!(!all.is_empty());
         for (name, b, lo, hi) in &all {
@@ -883,6 +907,7 @@ mod tests {
             }
             for ((r0, clo, chi), (r1, _, _)) in l0.iter().zip(&l1) {
                 rim_leaves += usize::from(!r0.rims.is_empty());
+                outside += usize::from(r0.rim_combine.contains(&RimSide::Outside));
                 two_level += usize::from(matches!(
                     r0.combine,
                     Combine::MaxMin(..) | Combine::MinMax(..)
@@ -898,12 +923,12 @@ mod tests {
             }
         }
         eprintln!(
-            "round trip: {} scenes, {splits} split, {rim_leaves} rim leaves, {two_level} two-level, {points} points",
+            "round trip: {} scenes, {splits} split, {rim_leaves} rim leaves, {outside} outside, {two_level} two-level, {points} points",
             all.len()
         );
         assert!(failed.is_empty(), "{} failed: {failed:#?}", failed.len());
         assert!(
-            splits > 0 && rim_leaves > 0 && two_level > 0 && points > 0,
+            splits > 0 && rim_leaves > 0 && outside > 0 && two_level > 0 && points > 0,
             "a scene kind is missing"
         );
     }
@@ -1118,6 +1143,67 @@ mod tests {
         // (l) a byte after the last sheet
         case("l trailing", &|b| b.push(0), "after the last sheet");
         assert_eq!(run, 16);
+    }
+
+    /// A hand-made leaf: `n` surface and `pairing.len()` rim planes, all with the canonical code (2048, 2048, 0),
+    /// the given combine byte and rim-combine bytes.
+    fn leaf_bytes(n: u8, combine: u8, rim_combine: &[u8], pairing: &[u8]) -> Vec<u8> {
+        let nr = pairing.len() as u8;
+        let mut b = vec![n | (nr << 2)];
+        for _ in 0..n + nr {
+            b.extend_from_slice(&[0x00, 0x08, 0x80, 0, 0]);
+        }
+        b.push(combine);
+        b.extend_from_slice(rim_combine);
+        b.extend_from_slice(pairing);
+        b
+    }
+
+    // the leaf checks the sample file cannot reach (its leaves pair every rim plane with surface plane 0): (c) pairing
+    // range and order, (h) an Outside side with a paired rim plane; each crafted leaf differs from a valid control
+    // leaf in the one byte under test, and the control is read
+    #[test]
+    fn crafted_leaves_are_refused_by_their_check() {
+        // 2 surface planes (Max2), 1 rim plane each (Planes One)
+        let control = leaf_bytes(2, 1, &[2, 2], &[0, 1]);
+        let t = CellTree::from_bytes(&control).expect("the control leaf reads");
+        assert!(matches!(&t, CellTree::Leaf(l) if l.pairing == [0, 1] && l.surface.len() == 2));
+        assert_eq!(
+            t.to_bytes().expect("write"),
+            control,
+            "the control leaf writes back"
+        );
+        let one = leaf_bytes(1, 0, &[2], &[0]);
+        assert!(
+            CellTree::from_bytes(&one).is_ok(),
+            "the 1-plane control reads"
+        );
+        let cases: [(&str, Vec<u8>, &str); 3] = [
+            (
+                "c range",
+                leaf_bytes(2, 1, &[2, 2], &[0, 2]),
+                "with 2 surface planes",
+            ),
+            (
+                "c order",
+                leaf_bytes(2, 1, &[2, 2], &[1, 0]),
+                "out of order",
+            ),
+            (
+                "h outside with a rim plane",
+                leaf_bytes(1, 0, &[1], &[0]),
+                "with 1 rim planes",
+            ),
+        ];
+        for (name, bytes, want) in cases {
+            match CellTree::from_bytes(&bytes) {
+                Ok(t) => panic!("{name}: read a leaf it must refuse: {t:?}"),
+                Err(e) => assert!(
+                    e.message().contains(want),
+                    "{name}: refused for another reason: {e} (want {want})"
+                ),
+            }
+        }
     }
 
     // the writer refuses what the file cannot hold or must not hold (design note item 5: never a fallback)
