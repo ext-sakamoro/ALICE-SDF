@@ -44,19 +44,63 @@ fn seg_tri(p: DVec3, q: DVec3, a: DVec3, b: DVec3, c: DVec3) -> Option<DVec3> {
     (0.0..=1.0).contains(&t).then(|| p + d * t)
 }
 
-/// Whether two triangles of one sheet that share no vertex cross at a point inside the box lo..hi.
+/// Whether two triangles of one sheet that share no vertex cross at a point inside the box lo..hi. Two triangles that
+/// are not coplanar meet in a segment whose ends are points where an edge of one pierces the other; the segment, not
+/// only its ends, is tested against the box (slab test), so a crossing line that passes through the box with both ends
+/// outside it counts.
 fn crosses_in(t1: [DVec3; 3], t2: [DVec3; 3], lo: DVec3, hi: DVec3) -> bool {
-    let inside = |x: DVec3| x.cmpge(lo).all() && x.cmple(hi).all();
+    let mut pts: Vec<DVec3> = Vec::new();
     for (ta, tb) in [(t1, t2), (t2, t1)] {
         for k in 0..3 {
             if let Some(x) = seg_tri(ta[k], ta[(k + 1) % 3], tb[0], tb[1], tb[2]) {
-                if inside(x) {
-                    return true;
-                }
+                pts.push(x);
             }
         }
     }
-    false
+    let Some(&p) = pts.first() else {
+        return false;
+    };
+    // the two pierce points farthest apart are the ends of the crossing segment
+    let q = pts
+        .iter()
+        .copied()
+        .max_by(|a, b| {
+            (*a - p)
+                .length_squared()
+                .total_cmp(&(*b - p).length_squared())
+        })
+        .unwrap_or(p);
+    let r = pts
+        .iter()
+        .copied()
+        .max_by(|a, b| {
+            (*a - q)
+                .length_squared()
+                .total_cmp(&(*b - q).length_squared())
+        })
+        .unwrap_or(q);
+    seg_meets_box(q, r, lo, hi)
+}
+
+/// Whether the closed segment a..b meets the closed box lo..hi (slab test).
+fn seg_meets_box(a: DVec3, b: DVec3, lo: DVec3, hi: DVec3) -> bool {
+    let d = b - a;
+    let (mut t0, mut t1) = (0.0f64, 1.0f64);
+    for k in 0..3 {
+        if d[k] == 0.0 {
+            if a[k] < lo[k] || a[k] > hi[k] {
+                return false;
+            }
+        } else {
+            let (u, v) = ((lo[k] - a[k]) / d[k], (hi[k] - a[k]) / d[k]);
+            t0 = t0.max(u.min(v));
+            t1 = t1.min(u.max(v));
+            if t0 > t1 {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 fn u32_at(b: &[u8], o: &mut usize) -> u32 {
