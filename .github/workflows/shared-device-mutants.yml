@@ -35,17 +35,26 @@
 # each listed by FXC /Od for its indexable-temp count, then run three times on WARP and judged by every output word
 # against the same chain on the CPU; N = 200 is the control that must be right 3/3, and a mutant must miss 64/64.
 # (control) the unpadded stub three times with the uniform words printed.
+# Run 14: run 13 (N separately indexed local arrays) cannot explain the crash alone: run 10 crashed at 65 indexable
+# temps and run 6 through DXC. (bisect) the minimal shader with the march's structure added one step at a time:
+# loops, nested loops with a trip count read at entry, a helper function called inside them, 449 loops (the march's
+# /Od listing has 449 and FXC inlines every call), and long-lived scalars (register pressure); each FXC /Od listed,
+# then three WARP runs judged by every output word against the same structure on the CPU. lavapipe runs every step
+# once, so a wrong CPU structure fails the run instead of reading as a WARP error. (optimised) a measurement, not a
+# fix: WGPU_DEBUG=0 compiles without /Od; the uncut march three times against the CPU march, and the stub three
+# times against lavapipe's output.
 # A dump-only case exits before any shader reaches the device.
 name: Shared device mutants
 on:
   push:
     branches: [wip/20261212-warp-step-loop-bisect]
 jobs:
-  sweep:
+  warp:
     runs-on: windows-latest
-    # build 4 min; per N a dump + FXC listing (~1 min) and three WARP cases (~1 min each); the stub control took
-    # 211-382 s per case in run 12/12c, three capped at 15 min; total capped 10 + 5 x 8 + 45 = 95
-    timeout-minutes: 110
+    # build 4 min; per step a dump + FXC listing (up to 3 min for the 449-loop shaders) and three WARP cases capped
+    # 5 min each; the march cases took 211-382 s each in runs 12/12c, six capped at 15 min; total capped
+    # 10 + 7 x 18 + 90 = 226, the job capped above the measured sum of its parts
+    timeout-minutes: 240
     env:
       ALICE_GPU_SLOT: ci-hosted
       CARGO_TERM_COLOR: never
@@ -70,66 +79,177 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build the lib tests
         run: cargo test --lib --features "glsl,hlsl,gpu,texture-fit" --no-run
-      - name: Each N listed by FXC /Od, then three WARP cases judged against the CPU
+      - name: Bisect steps, each listed by FXC /Od, then three WARP cases judged against the CPU
         run: |
           set +e
-          F="glsl,hlsl,gpu,texture-fit"; t=sheet_field::gpu::tests::diag_warp_indexable_sweep
+          F="glsl,hlsl,gpu,texture-fit"; t=sheet_field::gpu::tests::diag_warp_structure_bisect
           FXC=$(printf '%s\n' "/c/Program Files (x86)/Windows Kits/10/bin/"10.*/x64/fxc.exe | sort -V | tail -1)
           echo "fxc: $FXC"
-          for n in 200 255 256 257 320; do
-            env ALICE_SDF_DIAG_IX_N=$n ALICE_SDF_DIAG_DUMP_ONLY=1 ALICE_SDF_DIAG_DUMP_DIR="$PWD/dump" timeout 300 cargo test --lib --features "$F" "$t" -- --exact --nocapture > "dump_$n.log" 2>&1
-            [ -s "dump/ix_$n.hlsl" ] && timeout 600 "$FXC" -nologo -T cs_5_1 -E main -Zi -Od -Ges -Fc "dump/ix_${n}_od.asm" "dump/ix_$n.hlsl" > "dump/ix_${n}_fxc.txt" 2>&1
-            x=$(grep -ac 'dcl_indexableTemp' "dump/ix_${n}_od.asm" 2>/dev/null || true)
-            echo "${x:-0}" > "idx_$n"
-            echo "LISTED n=$n indexable_temps=${x:-none} $(grep -aoE 'Approximately [0-9]+ instruction slots used' "dump/ix_${n}_od.asm" 2>/dev/null || echo 'no listing')"
+          for v in 1,1,0,1,0 1,3,0,1,0 1,3,1,1,0 64,1,1,1,0 449,1,1,1,0 64,1,1,1,1508 449,2,1,1,1508; do
+            g=${v//,/_}
+            env ALICE_SDF_DIAG_BIS=$v ALICE_SDF_DIAG_DUMP_ONLY=1 ALICE_SDF_DIAG_DUMP_DIR="$PWD/dump" timeout 300 cargo test --lib --features "$F" "$t" -- --exact --nocapture > "dump_$g.log" 2>&1
+            [ -s "dump/bis_$g.hlsl" ] && timeout 600 "$FXC" -nologo -T cs_5_1 -E main -Zi -Od -Ges -Fc "dump/bis_${g}_od.asm" "dump/bis_$g.hlsl" > "dump/bis_${g}_fxc.txt" 2>&1
+            a="dump/bis_${g}_od.asm"
+            x=$(grep -ac 'dcl_indexableTemp' "$a" 2>/dev/null || true)
+            echo "${x:-0}" > "idx_$g"
+            echo "LISTED $v indexable_temps=${x:-none} $(grep -aoE 'dcl_temps [0-9]+' "$a" 2>/dev/null | head -1 || true) loops=$(grep -acE '^ *loop *$' "$a" 2>/dev/null || true) $(grep -aoE 'Approximately [0-9]+ instruction slots used' "$a" 2>/dev/null || echo 'no listing')"
             for r in 1 2 3; do
-              c="n${n}_$r"; rm -f "res_$c.txt"
-              env ALICE_SDF_DIAG_IX_N=$n ALICE_SDF_DIAG_RESULT_FILE="$PWD/res_$c.txt" timeout 600 cargo test --lib --features "$F" "$t" -- --exact --nocapture > "d_$c.log" 2>&1
+              c="${g}_$r"; rm -f "res_$c.txt"
+              env ALICE_SDF_DIAG_BIS=$v ALICE_SDF_DIAG_RESULT_FILE="$PWD/res_$c.txt" timeout 300 cargo test --lib --features "$F" "$t" -- --exact --nocapture > "d_$c.log" 2>&1
               rc=$?
-              echo "SWEEP $c exit=$rc $(grep -aoE 'IX_CMP [^\r]*' "d_$c.log" | head -1 || true) $(grep -aoE 'STATUS_[A-Z_]+' "d_$c.log" | head -1 || true)"
+              echo "BISECT $c exit=$rc $(cat "res_$c.txt" 2>/dev/null || echo 'no result') $(grep -aoE 'STATUS_[A-Z_]+' "d_$c.log" | head -1 || true)"
             done
           done
           rm -f res_mut.txt
-          env ALICE_SDF_DIAG_IX_N=200 ALICE_SDF_DIAG_IX_MUT=1 ALICE_SDF_DIAG_RESULT_FILE="$PWD/res_mut.txt" timeout 600 cargo test --lib --features "$F" "$t" -- --exact --nocapture > d_mut.log 2>&1
-          echo "SWEEP mut exit=$? $(grep -aoE 'IX_CMP [^\r]*' d_mut.log | head -1 || true)"
-      - name: The stub control three times with the uniform words
+          env ALICE_SDF_DIAG_BIS=1,1,0,1,0 ALICE_SDF_DIAG_BIS_MUT=1 ALICE_SDF_DIAG_RESULT_FILE="$PWD/res_mut.txt" timeout 300 cargo test --lib --features "$F" "$t" -- --exact --nocapture > d_mut.log 2>&1
+          echo "BISECT mut exit=$? $(cat res_mut.txt 2>/dev/null || echo 'no result')"
+      - name: Optimised build (WGPU_DEBUG=0), the uncut march against the CPU and the stub kept for lavapipe
         run: |
           set +e
           F="glsl,hlsl,gpu,texture-fit"; t=sheet_field::gpu::tests::diag_warp_first_march
           for i in 1 2 3; do
-            c="p0_$i"; rm -f "res_$c.txt" "out_$c.bin"
-            env ALICE_SDF_DIAG_CASE=bytes ALICE_SDF_DIAG_STUB=kink_exact ALICE_SDF_DIAG_WAIT_MS=120000 ALICE_SDF_DIAG_RESULT_FILE="$PWD/res_$c.txt" ALICE_SDF_DIAG_OUT_FILE="$PWD/out_$c.bin" timeout 900 cargo test --lib --features "$F" "$t" -- --exact --nocapture > "d_$c.log" 2>&1
-            rc=$?
-            echo "CONTROL $c exit=$rc $(grep -aoE 'bytes uniform [^\r]*' "d_$c.log" | head -1 || echo 'no uniform line') result=$(cat "res_$c.txt" 2>/dev/null || echo none)"
+            c="opt_cpu_$i"; rm -f "res_$c.txt"
+            env WGPU_DEBUG=0 ALICE_SDF_DIAG_CASE=cpu ALICE_SDF_DIAG_WAIT_MS=600000 ALICE_SDF_DIAG_RESULT_FILE="$PWD/res_$c.txt" timeout 900 cargo test --lib --features "$F" "$t" -- --exact --nocapture > "d_$c.log" 2>&1
+            echo "OPT $c exit=$? $(cat "res_$c.txt" 2>/dev/null || echo 'no result') $(grep -aoE 'STATUS_[A-Z_]+' "d_$c.log" | head -1 || true)"
           done
-      - name: Gate (every N listed and run 3 times, the control N right 3/3, the mutant wrong 64/64, uniforms printed)
-        run: |
-          bad=0; runs=0
-          for n in 200 255 256 257 320; do
-            x=$(cat "idx_$n" 2>/dev/null || echo 0); [ "$x" -gt 0 ] || { echo "n=$n: no indexable-temp count from FXC"; bad=1; }
-            for r in 1 2 3; do
-              runs=$((runs + 1))
-              grep -aq "gpu-test: ran diag_warp_indexable_sweep" "d_n${n}_$r.log" || { echo "n${n}_$r: not run on the device"; bad=1; }
-            done
+          for i in 1 2 3; do
+            c="opt_stub_$i"; rm -f "res_$c.txt" "out_$c.bin"
+            env WGPU_DEBUG=0 ALICE_SDF_DIAG_CASE=bytes ALICE_SDF_DIAG_STUB=kink_exact ALICE_SDF_DIAG_WAIT_MS=600000 ALICE_SDF_DIAG_RESULT_FILE="$PWD/res_$c.txt" ALICE_SDF_DIAG_OUT_FILE="$PWD/out_$c.bin" timeout 900 cargo test --lib --features "$F" "$t" -- --exact --nocapture > "d_$c.log" 2>&1
+            echo "OPT $c exit=$? $(cat "res_$c.txt" 2>/dev/null || echo 'no result') $(grep -aoE 'bytes uniform [0-9]+ bytes' "d_$c.log" | head -1 || true)"
           done
-          for r in 1 2 3; do
-            grep -aq "IX_CMP n=200 compared=64 mismatched=0" "res_n200_$r.txt" 2>/dev/null || { echo "control n=200 run $r not right: $(cat "res_n200_$r.txt" 2>/dev/null || echo 'no result')"; bad=1; }
-          done
-          grep -aq "compared=64 mismatched=64" res_mut.txt 2>/dev/null || { echo "mutant not caught: $(cat res_mut.txt 2>/dev/null || echo 'no result')"; bad=1; }
-          u=$(grep -alE 'bytes uniform [0-9]+ bytes' d_p0_*.log 2>/dev/null | wc -l)
-          echo "sweep runs: $runs, control logs with uniform words: $u"
-          [ "$runs" -eq 15 ] || bad=1
-          [ "$u" -eq 3 ] || { echo "uniform words missing from a control log"; bad=1; }
-          exit $bad
       - name: Logs
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: sweep-logs
+          name: warp-logs
           path: |
             dump_*.log
             d_*.log
             res_*.txt
-            out_p0_*.bin
+            idx_*
+            out_*.bin
             dump/
           retention-days: 30
+  lavapipe:
+    runs-on: ubuntu-24.04
+    # run 11: build about 2 min, a march case 1-28 s on lavapipe; seven small steps and one march case
+    timeout-minutes: 60
+    env:
+      WGPU_BACKEND: vulkan
+      CARGO_TERM_COLOR: never
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - name: Rust toolchain (rust-toolchain.toml)
+        run: |
+          ch=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml 2>/dev/null)
+          [ -n "$ch" ] || { echo "rust-toolchain.toml has no channel" >&2; exit 1; }
+          rustup toolchain install "$ch" --profile minimal --no-self-update
+          rustup default "$ch"
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Mesa software Vulkan (lavapipe)
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1 vulkan-tools
+          icd=$(find /usr/share/vulkan/icd.d -name "lvp_icd*.json" | head -1)
+          echo "lavapipe ICD: $icd"
+          echo "VK_ICD_FILENAMES=$icd" >> "$GITHUB_ENV"
+          VK_ICD_FILENAMES="$icd" vulkaninfo --summary | tee /tmp/vulkaninfo.txt | head -40
+          grep -qi llvmpipe /tmp/vulkaninfo.txt
+      - name: Build the lib tests
+        run: cargo test --lib --features "glsl,hlsl,gpu,texture-fit" --no-run
+      - name: Every bisect step once (checks the CPU structure) and the stub's output
+        run: |
+          set +e
+          F="glsl,hlsl,gpu,texture-fit"
+          for v in 1,1,0,1,0 1,3,0,1,0 1,3,1,1,0 64,1,1,1,0 449,1,1,1,0 64,1,1,1,1508 449,2,1,1,1508; do
+            g=${v//,/_}; rm -f "lres_$g.txt"
+            env ALICE_SDF_DIAG_BIS=$v ALICE_SDF_DIAG_RESULT_FILE="$PWD/lres_$g.txt" timeout 300 cargo test --lib --features "$F" sheet_field::gpu::tests::diag_warp_structure_bisect -- --exact --nocapture > "l_$g.log" 2>&1
+            echo "LAVA $v exit=$? $(cat "lres_$g.txt" 2>/dev/null || echo 'no result')"
+          done
+          rm -f lres_stub.txt out_lava_stub.bin
+          env ALICE_SDF_DIAG_CASE=bytes ALICE_SDF_DIAG_STUB=kink_exact ALICE_SDF_DIAG_WAIT_MS=1100000 ALICE_SDF_DIAG_RESULT_FILE="$PWD/lres_stub.txt" ALICE_SDF_DIAG_OUT_FILE="$PWD/out_lava_stub.bin" timeout 1200 cargo test --lib --features "$F" sheet_field::gpu::tests::diag_warp_first_march -- --exact --nocapture > l_stub.log 2>&1
+          echo "LAVA stub exit=$? $(cat lres_stub.txt 2>/dev/null || echo 'no result')"
+      - name: Logs
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: lavapipe-logs
+          path: |
+            l_*.log
+            lres_*.txt
+            out_lava_stub.bin
+          retention-days: 30
+  judge:
+    needs: [warp, lavapipe]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          path: art
+      - name: Gate (lavapipe right on every step, WARP control right 3/3, the mutant wrong 64/64, every step listed and run 3 times; the optimised cases measured)
+        run: |
+          cd art
+          python3 - <<'PY'
+          import glob, os, re, struct, sys
+          W, L = "warp-logs", "lavapipe-logs"
+          steps = ["1,1,0,1,0", "1,3,0,1,0", "1,3,1,1,0", "64,1,1,1,0", "449,1,1,1,0", "64,1,1,1,1508", "449,2,1,1,1508"]
+          def read(p):
+              try:
+                  return open(p, encoding="utf-8", errors="replace").read()
+              except OSError:
+                  return ""
+          bad, compared = [], 0
+          for v in steps:
+              g = v.replace(",", "_")
+              lr = read(f"{L}/lres_{g}.txt")
+              compared += 1
+              if "compared=64 mismatched=0" not in lr:
+                  bad.append(f"lavapipe {v}: {lr or 'no result'} (the CPU structure or the generator is wrong; the WARP rows are not evidence)")
+              idx = read(f"{W}/idx_{g}").strip() or "0"
+              if not idx.isdigit() or int(idx) == 0:
+                  bad.append(f"{v}: no indexable-temp count from FXC")
+              row = []
+              for r in (1, 2, 3):
+                  if "gpu-test: ran diag_warp_structure_bisect" not in read(f"{W}/d_{g}_{r}.log"):
+                      bad.append(f"{v} run {r}: not run on the device")
+                  m = re.search(r"mismatched=(\d+)", read(f"{W}/res_{g}_{r}.txt"))
+                  row.append(m.group(1) if m else "none")
+              print(f"STEP {v}: lavapipe [{lr.strip()}] warp mismatched per run {row}")
+          for r in (1, 2, 3):
+              if "compared=64 mismatched=0" not in read(f"{W}/res_1_1_0_1_0_{r}.txt"):
+                  bad.append(f"control 1,1,0,1,0 run {r} not right on WARP")
+          if "compared=64 mismatched=64" not in read(f"{W}/res_mut.txt"):
+              bad.append("mutant not caught: " + (read(f"{W}/res_mut.txt") or "no result"))
+          # optimised build: a measurement; the gate only asks that every case left a log
+          for i in (1, 2, 3):
+              print(f"OPT cpu {i}: " + (read(f"{W}/res_opt_cpu_{i}.txt").strip() or "no result"))
+          ref = open(f"{L}/out_lava_stub.bin", "rb").read() if os.path.exists(f"{L}/out_lava_stub.bin") else b""
+          for i in (1, 2, 3):
+              p = f"{W}/out_opt_stub_{i}.bin"
+              got = open(p, "rb").read() if os.path.exists(p) else b""
+              if not ref or len(got) != len(ref) or len(ref) % 64:
+                  print(f"OPT stub {i}: nothing to compare (warp {len(got)} bytes, lavapipe {len(ref)} bytes)")
+                  continue
+              n, diff = len(ref) // 64, 0
+              for k in range(n):
+                  a = struct.unpack("<4f", ref[64 * k:64 * k + 16]); b = struct.unpack("<4f", got[64 * k:64 * k + 16])
+                  if a[1] != b[1] or abs(a[0] - b[0]) > 1e-3:
+                      diff += 1
+              print(f"OPT stub {i}: rays={n} differ from lavapipe (kind, or t by more than 1e-3)={diff}")
+          for i in (1, 2, 3):
+              for c in (f"opt_cpu_{i}", f"opt_stub_{i}"):
+                  if not os.path.exists(f"{W}/d_{c}.log"):
+                      bad.append(f"{c}: no log")
+          print(f"steps compared: {compared}")
+          if compared != len(steps):
+              bad.append("not every step compared")
+          for b in bad:
+              print("FAIL", b)
+          sys.exit(1 if bad else 0)
+          PY

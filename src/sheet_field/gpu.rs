@@ -4658,6 +4658,222 @@ mod tests {
         }
     }
 
+    /// wip branch only, run 14: which shader structure makes WARP's shader JIT go wrong. ALICE_SDF_DIAG_BIS =
+    /// "L,D,F,A,R": L top-level loops in sequence, each D loops deep with a trip count of 1 or 2 read from the running
+    /// value at loop entry; the innermost body runs A dependent steps on a fresh function-local array<u32, 2> indexed
+    /// dynamically, inline (F=0) or through a helper function (F=1); R scalars are live from the start to the end
+    /// (register pressure). 64 threads; every output is compared with the same structure run on the CPU, and the
+    /// output is pre-filled so a word the shader never wrote counts as a mismatch. ALICE_SDF_DIAG_BIS_MUT=1 adds 1 to
+    /// every output (the comparison must then count 64 mismatches). Not for main.
+    #[test]
+    #[allow(clippy::disallowed_methods, reason = "wip diagnostic: a module outside the sheet field's checks")]
+    fn diag_warp_structure_bisect() {
+        let Ok(spec) = std::env::var("ALICE_SDF_DIAG_BIS") else {
+            return;
+        };
+        let v: Vec<u32> = spec.split(',').map(|x| x.trim().parse().expect("ALICE_SDF_DIAG_BIS: L,D,F,A,R")).collect();
+        assert_eq!(v.len(), 5, "ALICE_SDF_DIAG_BIS: L,D,F,A,R");
+        let (l_n, d_n, helper, a_n, r_n) = (v[0], v[1], v[2] != 0, v[3], v[4]);
+        assert!(l_n >= 1 && d_n >= 1 && a_n >= 1, "L, D and A start at 1");
+        use wgpu::util::DeviceExt as _;
+        let mutant = std::env::var_os("ALICE_SDF_DIAG_BIS_MUT").is_some();
+        let step = |s: &str| {
+            use std::io::Write;
+            eprintln!("STEP {s}");
+            let _ = std::io::stderr().flush();
+        };
+        step(&format!("bis start L={l_n} D={d_n} F={} A={a_n} R={r_n} mutant={mutant}", u32::from(helper)));
+        // the CPU side of the same structure
+        let body = |mut acc: u32, i: u32| -> u32 {
+            for j in 0..a_n {
+                let mut a = [0u32; 2];
+                a[(acc & 1) as usize] = acc.wrapping_add(i).wrapping_add(j);
+                acc = acc.wrapping_mul(3).wrapping_add(a[((acc >> 1) & 1) as usize]);
+            }
+            acc
+        };
+        fn nest(acc: &mut u32, level: u32, d_n: u32, l: u32, body: &dyn Fn(u32, u32) -> u32) {
+            let bound = ((*acc >> level) & 1) + 1;
+            for k in 0..bound {
+                if level + 1 == d_n {
+                    *acc = body(*acc, l.wrapping_mul(16).wrapping_add(k));
+                } else {
+                    nest(acc, level + 1, d_n, l, body);
+                }
+            }
+        }
+        let cpu: Vec<u32> = (0..64u32)
+            .map(|x| {
+                let mut acc = x;
+                let mut r: Vec<u32> = (0..r_n).map(|j| x ^ j.wrapping_mul(2654435761)).collect();
+                for l in 0..l_n {
+                    nest(&mut acc, 0, d_n, l, &body);
+                    if r_n > 0 {
+                        let j = (l % r_n) as usize;
+                        r[j] = r[j].wrapping_mul(5).wrapping_add(acc);
+                    }
+                }
+                for rj in &r {
+                    acc ^= *rj;
+                }
+                acc
+            })
+            .collect();
+        // the shader
+        let mut body_src = String::new();
+        for j in 0..a_n {
+            body_src.push_str(&format!(
+                "    {{ var a = array<u32, 2>(0u, 0u); a[acc & 1u] = acc + i + {j}u; acc = acc * 3u + a[(acc >> 1u) & 1u]; }}\n"
+            ));
+        }
+        let mut src = String::from("@group(0) @binding(0) var<storage, read_write> OUT: array<u32>;\n");
+        if helper {
+            src.push_str(&format!("fn body(acc_in: u32, i: u32) -> u32 {{\n    var acc = acc_in;\n{body_src}    return acc;\n}}\n"));
+        }
+        src.push_str(
+            "@compute @workgroup_size(64)\nfn main(@builtin(global_invocation_id) gid: vec3<u32>) {\n    var acc = gid.x;\n",
+        );
+        for j in 0..r_n {
+            src.push_str(&format!("    var r{j} = gid.x ^ {}u;\n", j.wrapping_mul(2654435761)));
+        }
+        for l in 0..l_n {
+            let mut open = String::new();
+            for d in 0..d_n {
+                open.push_str(&format!(
+                    "    let b{d}_{l} = ((acc >> {d}u) & 1u) + 1u;\n    for (var k{d} = 0u; k{d} < b{d}_{l}; k{d} = k{d} + 1u) {{\n"
+                ));
+            }
+            src.push_str(&open);
+            let i = format!("{}u + k{}", l.wrapping_mul(16), d_n - 1);
+            if helper {
+                src.push_str(&format!("    acc = body(acc, {i});\n"));
+            } else {
+                src.push_str(&format!("    {{ let i = {i};\n{body_src}    }}\n"));
+            }
+            for _ in 0..d_n {
+                src.push_str("    }\n");
+            }
+            if r_n > 0 {
+                let j = l % r_n;
+                src.push_str(&format!("    r{j} = r{j} * 5u + acc;\n"));
+            }
+        }
+        for j in 0..r_n {
+            src.push_str(&format!("    acc = acc ^ r{j};\n"));
+        }
+        src.push_str(if mutant { "    OUT[gid.x] = acc + 1u;\n}\n" } else { "    OUT[gid.x] = acc;\n}\n" });
+        if let Ok(dir) = std::env::var("ALICE_SDF_DIAG_DUMP_DIR") {
+            std::fs::create_dir_all(&dir).expect("dump dir");
+            let tag = spec.replace(',', "_");
+            std::fs::write(format!("{dir}/bis_{tag}.wgsl"), &src).expect("dump wgsl");
+            {
+                use wgpu::naga;
+                let module = naga::front::wgsl::parse_str(&src).expect("dump: parse");
+                let info = naga::valid::Validator::new(
+                    naga::valid::ValidationFlags::all(),
+                    naga::valid::Capabilities::all(),
+                )
+                .validate(&module)
+                .expect("dump: validate");
+                #[cfg(windows)]
+                {
+                    let opts = naga::back::hlsl::Options {
+                        shader_model: naga::back::hlsl::ShaderModel::V5_1,
+                        ..Default::default()
+                    };
+                    let mut hlsl = String::new();
+                    naga::back::hlsl::Writer::new(&mut hlsl, &opts)
+                        .write(&module, &info, None)
+                        .expect("dump: hlsl");
+                    std::fs::write(format!("{dir}/bis_{tag}.hlsl"), &hlsl).expect("dump hlsl");
+                    eprintln!("STEP dump hlsl {} chars", hlsl.len());
+                }
+                #[cfg(not(windows))]
+                let _ = info;
+            }
+            if std::env::var_os("ALICE_SDF_DIAG_DUMP_ONLY").is_some() {
+                step("dump only: no device");
+                return;
+            }
+        }
+        let ctx = match crate::gpu_context::GpuContext::request("diag structure bisect") {
+            Ok(c) => c,
+            Err(e) => {
+                step(&format!("bis no device {e}"));
+                return;
+            }
+        };
+        eprintln!("gpu-test: ran diag_warp_structure_bisect");
+        let device = ctx.device();
+        let queue = ctx.queue();
+        step(&format!("bis adapter {:?} src {} chars", ctx.adapter_info().name, src.len()));
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("diag bis"),
+            source: wgpu::ShaderSource::Wgsl(src.into()),
+        });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("diag bis"),
+            layout: None,
+            module: &module,
+            entry_point: Some("main"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            cache: None,
+        });
+        step("bis pipeline");
+        let b_out = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("diag bis out"),
+            contents: bytemuck::cast_slice(&[0xdead_beef_u32; 64]),
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        });
+        let staging = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("diag bis staging"),
+            size: 256,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("diag bis"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: b_out.as_entire_binding() }],
+        });
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("diag bis") });
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("diag bis"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &bg, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        enc.copy_buffer_to_buffer(&b_out, 0, &staging, 0, 256);
+        ctx.before_host_read(&mut enc);
+        queue.submit(std::iter::once(enc.finish()));
+        step("bis submitted");
+        let slice = staging.slice(..);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = sender.send(r);
+        });
+        if let Err(e) = ctx.wait_for_mapping_within(&receiver, std::time::Duration::from_secs(300)) {
+            step(&format!("bis wait error {e}"));
+            return;
+        }
+        let got: Vec<u32> = bytemuck::cast_slice(&slice.get_mapped_range()).to_vec();
+        let bad = got.iter().zip(&cpu).filter(|(a, b)| a != b).count();
+        let distinct = got.iter().collect::<std::collections::BTreeSet<_>>().len();
+        let line = format!(
+            "BIS_CMP spec={spec} compared={} mismatched={bad} distinct={distinct} out0={:08x} cpu0={:08x}",
+            got.len(),
+            got[0],
+            cpu[0]
+        );
+        step(&line);
+        if let Ok(path) = std::env::var("ALICE_SDF_DIAG_RESULT_FILE") {
+            let _ = std::fs::write(path, line);
+        }
+    }
+
     #[test]
     fn a_different_program_text_gets_its_own_program() {
         let (f, os) = stack_and_rays(2_000);
