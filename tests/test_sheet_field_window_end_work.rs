@@ -244,6 +244,10 @@ fn the_window_end_sample_adds_256_ticks_to_each_missing_ray() {
         let (o, d) = (Vec3::from_array(o), Vec3::from_array(d));
         // the shader forms p = o + d * t; with or without a fused multiply-add the count must be the same
         let p = o + d * TMAX;
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "test code: mul_add is the reference for a contracted o + d * t"
+        )]
         let p_fused = Vec3::new(
             d.x.mul_add(TMAX, o.x),
             d.y.mul_add(TMAX, o.y),
