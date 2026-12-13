@@ -3165,4 +3165,208 @@ pub(crate) mod tests {
             );
         }
     }
+
+    // diagnostic only (never landed): the two red tests' certify outcomes per combine and the X's error leaves
+    fn diag_walk(
+        b: &Built,
+        lo: DVec3,
+        hi: DVec3,
+        depth: u32,
+        out: &mut Vec<(u32, DVec3, DVec3, String)>,
+    ) {
+        match b {
+            Built::Split(k) => {
+                for (i, c) in k.iter().enumerate() {
+                    let (clo, chi) = child_box(lo, hi, i);
+                    diag_walk(c, clo, chi, depth + 1, out);
+                }
+            }
+            Built::Error(e) => out.push((depth, lo, hi, e.clone())),
+            _ => {}
+        }
+    }
+
+    fn diag_records(faces: &[Face], lo: DVec3, hi: DVec3) {
+        let polys: Vec<(Vec<DVec3>, DVec3)> = faces
+            .iter()
+            .filter_map(|f| {
+                let q = clip_box(&f.v, lo, hi);
+                (q.len() >= 3 && area(&q) > 0.0).then_some((q, f.n))
+            })
+            .collect();
+        let gs = group(polys);
+        let (c, h) = cell_centre_size(lo, hi);
+        let planes: Vec<Plane> = gs
+            .iter()
+            .filter_map(|g| quantise(&g.plane, c, h).map(|x| x.1))
+            .collect();
+        let facets: Vec<Vec<Vec<DVec3>>> = gs.iter().map(|g| g.polys.clone()).collect();
+        eprintln!(
+            "DIAG   groups {} quantised {} facet counts {:?}",
+            gs.len(),
+            planes.len(),
+            facets.iter().map(Vec::len).collect::<Vec<_>>()
+        );
+        for (i, g) in gs.iter().enumerate() {
+            eprintln!(
+                "DIAG   group {i} n {:?} d {:.6e} nsum {:?}",
+                g.plane.n, g.plane.d, g.nsum
+            );
+        }
+        if planes.len() != gs.len() {
+            return;
+        }
+        let mr = make_record(&planes, &facets, &[], lo, hi);
+        eprintln!("DIAG   make_record: {:?}", mr.as_ref().map(|r| r.combine));
+        for cb in all_combines(planes.len()) {
+            let rec = PlaneRecord {
+                planes: planes.clone(),
+                combine: cb,
+                rims: Vec::new(),
+                rim_combine: vec![RimSide::Inside; planes.len()],
+            };
+            eprintln!(
+                "DIAG   {cb:?}: certify {:?}",
+                certify(&rec, &facets, lo, hi)
+            );
+        }
+    }
+
+    #[test]
+    fn diag_red_reasons() {
+        // red 2 scene, as in a_cell_where_two_distinct_functions_certify_is_split
+        const R3: f64 = 1.732_050_807_568_877_2;
+        let fa = |x: DVec3| 0.06 - x.x;
+        let fb = |x: DVec3| (x.x + x.y + x.z - 0.12) / R3;
+        let fc = |x: DVec3| x.x - 0.13;
+        let f1 = |x: DVec3| fb(x).min(fa(x).max(fc(x)));
+        let f2 = |x: DVec3| fa(x).min(fb(x)).max(fc(x));
+        let (lo, hi) = (DVec3::ZERO, DVec3::splat(0.2));
+        let p = |x: f64, y: f64, z: f64| DVec3::new(x, y, z);
+        let tri = |a: DVec3, b: DVec3, c: DVec3, want: DVec3| {
+            let f = Face::new(a, b, c);
+            if f.n.dot(want) > 0.0 {
+                f
+            } else {
+                Face::new(a, c, b)
+            }
+        };
+        let nb = DVec3::ONE / R3;
+        let mut faces = quad_to(
+            p(0.0, 0.12, 0.0),
+            p(0.06, 0.06, 0.0),
+            p(0.06, 0.0, 0.06),
+            p(0.0, 0.0, 0.12),
+            nb,
+        )
+        .to_vec();
+        faces.extend(quad_to(
+            p(0.06, 0.06, 0.0),
+            p(0.06, 0.2, 0.0),
+            p(0.06, 0.2, 0.2),
+            p(0.06, 0.0, 0.2),
+            -DVec3::X,
+        ));
+        faces.push(tri(
+            p(0.06, 0.06, 0.0),
+            p(0.06, 0.0, 0.2),
+            p(0.06, 0.0, 0.06),
+            -DVec3::X,
+        ));
+        faces.extend(quad_to(
+            p(0.13, 0.0, 0.0),
+            p(0.13, 0.2, 0.0),
+            p(0.13, 0.2, 0.2),
+            p(0.13, 0.0, 0.2),
+            DVec3::X,
+        ));
+        let facets = facets_in(&faces, lo, hi);
+        let planes: Vec<Plane> = {
+            let polys: Vec<(Vec<DVec3>, DVec3)> = faces
+                .iter()
+                .filter_map(|f| {
+                    let q = clip_box(&f.v, lo, hi);
+                    (q.len() >= 3 && area(&q) > 0.0).then_some((q, f.n))
+                })
+                .collect();
+            group(polys).iter().map(|g| g.plane).collect()
+        };
+        eprintln!(
+            "DIAG red2 planes {:?}",
+            planes.iter().map(|q| (q.n, q.d)).collect::<Vec<_>>()
+        );
+        let rec = make_record(&planes, &facets, &[], lo, hi).expect("record");
+        eprintln!("DIAG red2 edge rule combine {:?}", rec.combine);
+        let n = 41;
+        let pts: Vec<DVec3> = (0..n * n * n)
+            .map(|t| {
+                let (i, j, k) = (t / (n * n), (t / n) % n, t % n);
+                lo + (hi - lo) * DVec3::new(i as f64, j as f64, k as f64) / (n - 1) as f64
+            })
+            .collect();
+        let g5 = grid(lo, hi);
+        let g5_diff = g5.iter().filter(|x| (f1(**x) - f2(**x)).abs() > QB).count();
+        eprintln!(
+            "DIAG red2 grid5 points where |f1-f2| > QB: {g5_diff} of {}",
+            g5.len()
+        );
+        for cb in all_combines(3) {
+            let alt = PlaneRecord {
+                combine: cb,
+                ..rec.clone()
+            };
+            let c = certify(&alt, &facets, lo, hi);
+            let d1 = pts
+                .iter()
+                .map(|x| (alt.s(*x) - f1(*x)).abs())
+                .fold(0.0, law_max_f64);
+            let d2 = pts
+                .iter()
+                .map(|x| (alt.s(*x) - f2(*x)).abs())
+                .fold(0.0, law_max_f64);
+            let s1 = pts
+                .iter()
+                .filter(|x| (alt.s(**x) > 0.0) != (f1(**x) > 0.0) && f1(**x).abs() > QB)
+                .count();
+            let s2 = pts
+                .iter()
+                .filter(|x| (alt.s(**x) > 0.0) != (f2(**x) > 0.0) && f2(**x).abs() > QB)
+                .count();
+            eprintln!("DIAG red2 {cb:?}: certify {c:?}; 41^3 max|s-f1| {d1:.3e} max|s-f2| {d2:.3e} sign-mismatch f1 {s1} f2 {s2}");
+        }
+        eprintln!(
+            "DIAG red2 certifying_functions {:?}",
+            certifying_functions(&rec, &facets, lo, hi)
+        );
+        // red 1 scene, as in a_self_crossing_certifies_at_every_offset_against_the_grid
+        let (lo, hi) = LAYER_CELL;
+        for (name, y0, z0) in [
+            ("original", 0.004, 0.003),
+            ("just past a wall", 0.00625 + 1e-5, 0.003),
+            ("a depth-5 cell centre", 0.004_687_5, 0.001_562_5),
+            ("near the far walls", 0.0991, 0.0449),
+        ] {
+            let mut x = layer(z0, true);
+            x.extend(quad(
+                p(-1.0, y0, -1.0),
+                p(-1.0, y0, 2.0),
+                p(2.0, y0, 2.0),
+                p(2.0, y0, -1.0),
+            ));
+            let b = build_cell(&x, &[], lo, hi, 0);
+            let mut errs = Vec::new();
+            diag_walk(&b, lo, hi, 0, &mut errs);
+            eprintln!(
+                "DIAG red1 {name} (y {y0}, z {z0}): {:?}, {} error leaves",
+                b.stats(),
+                errs.len()
+            );
+            for (d, elo, ehi, why) in errs.iter().take(6) {
+                let dy = (y0 - elo.y).min(ehi.y - y0);
+                let dz = (z0 - elo.z).min(ehi.z - z0);
+                eprintln!("DIAG  leaf d{d} lo {elo:?} hi {ehi:?} line-to-face dy {dy:.3e} dz {dz:.3e}: {why}");
+                diag_records(&x, *elo, *ehi);
+            }
+        }
+    }
 }
