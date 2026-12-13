@@ -149,6 +149,226 @@ pub(crate) fn march_shader_margin(max_live: u32, margin: f32) -> String {
         .replace("__MAX_KINK_SEGS__", &MAX_KINK_CELL_SEGS.to_string())
         .replace("__BVH_LEAF__", &super::SHEET_BVH_LEAF.to_string())
 }
+
+/// The live-sheet lists of the march program ([`march_shader_scratch`]): name, its region in a ray's scratch slice,
+/// and whether its words are `f32` (stored as their bits). `live_sheets`'s own list `LL` and the march's `lv` share
+/// region 0: `live_sheets` builds and sorts its list where the march reads it.
+#[cfg(test)]
+const SCRATCH_LISTS: [(&str, u32, bool); 10] = [
+    ("LL", 0, false),
+    ("lv", 0, false),
+    ("prev_k", 1, false),
+    ("prev_g", 2, true),
+    ("prev_s", 3, true),
+    ("prev_l", 4, true),
+    ("cur_k", 5, false),
+    ("cur_g", 6, true),
+    ("cur_s", 7, true),
+    ("cur_l", 8, true),
+];
+
+/// Regions of a ray's scratch slice, each `max_live` words.
+const SCRATCH_REGIONS: u32 = 9;
+
+/// Words after the last ray's scratch slice that hold [`SCRATCH_GUARD`]; a dispatch that changed any of them wrote
+/// outside its slices and its output is refused.
+const SCRATCH_GUARD_WORDS: usize = 4;
+
+/// The value of every scratch guard word.
+const SCRATCH_GUARD: u32 = 0x5A5A_A5A5;
+
+/// The scratch binding's declaration, present only in the scratch form of the march program.
+const SCRATCH_DECL: &str = "@group(0) @binding(8) var<storage, read_write> SCR: array<u32>;";
+
+/// The scratch form of a march program `local` (the text of [`march_shader_margin`], after any edit): the ten
+/// function-local live-sheet lists of `live_sheets` and `march_main` become nine regions of one per-ray slice of a
+/// storage binding (`SCR`, binding 8), so the program declares no local array of `max_live` entries.
+///
+/// The law is unchanged, by these properties (each checked by a test of this module):
+/// - every read of a list is at an index below the count already written in the same invocation (`n` in
+///   `live_sheets`, `n0`/`n_prev`/`n_cur`/`nl` in `march_main`), so the slice's initial content is never read; the
+///   local form's zero initialisation is therefore not needed (a sentinel-filled slice gives the same output words);
+/// - every index is below `max_live` (each list write is behind a count checked against `MAX_LIVE`), and the address
+///   is still clamped to the region (`min(j, MAX_LIVE - 1)`, one of WGSL's out-of-bounds behaviours for a local
+///   array) so no index can reach another region or another ray's slice; guard words after the last slice are
+///   checked after every dispatch;
+/// - a ray's slice starts at its dispatch index times the slice size (`gid.x`, unique in the dispatch), set after
+///   the padding invocations returned, and one invocation's own storage writes and reads are in program order;
+/// - `f32` words are stored with `bitcast<u32>` and read with `bitcast<f32>`, so every bit is kept.
+///
+/// `live_sheets` builds and sorts its list in the `lv` region itself (the local form builds it in `LL` and copies the
+/// whole list through the pointer at its end). The two differ only when `live_sheets` returns before that copy: an
+/// overflow (`MAX_LIVE + 1`) or an unfinished walk (0, with `walk_unfinished` set), after which the march reads no
+/// list entry (it breaks on both), and a point outside the root box (0, nothing written). Each rewrite is counted against the local text; a text whose
+/// lists are not where this expects them is an error naming what was not found.
+#[cfg(test)]
+pub(crate) fn march_shader_scratch(local: &str, max_live: u32) -> Result<String, String> {
+    let mut s = local.to_string();
+    let once = |s: &mut String, from: &str, to: &str| -> Result<(), String> {
+        let n = s.matches(from).count();
+        if n != 1 {
+            return Err(format!("scratch form: `{from}` found {n} times, expected once"));
+        }
+        *s = s.replacen(from, to, 1);
+        Ok(())
+    };
+    // the declarations of the ten local lists
+    for (name, _, f) in SCRATCH_LISTS {
+        let ty = if f { "f32" } else { "u32" };
+        once(&mut s, &format!("var {name}: array<{ty}, {max_live}>;"), "")?;
+    }
+    once(
+        &mut s,
+        &format!("fn live_sheets(p: vec3<f32>, L: ptr<function, array<u32, {max_live}>>) -> u32 {{"),
+        "fn live_sheets(p: vec3<f32>) -> u32 {",
+    )?;
+    once(
+        &mut s,
+        "    *L = LL;\n",
+        "",
+    )?;
+    let calls = s.matches(", &lv)").count();
+    if calls != 2 {
+        return Err(format!("scratch form: {calls} calls of live_sheets(.., &lv), expected 2"));
+    }
+    s = s.replace(", &lv)", ")");
+    once(
+        &mut s,
+        "fn march_main(@builtin(global_invocation_id) gid: vec3<u32>) {\n    let i = gid.x;\n    if (i >= U.count) { return; }\n",
+        "fn march_main(@builtin(global_invocation_id) gid: vec3<u32>) {\n    let i = gid.x;\n    if (i >= U.count) { return; }\n    scr_base = i * (SCR_REGIONS * MAX_LIVE);\n",
+    )?;
+    // the list accesses, inside live_sheets .. the end of march_main only
+    let start = s.find("fn live_sheets(").ok_or("scratch form: live_sheets not found")?;
+    let head = s.find("fn march_main(").ok_or("scratch form: march_main not found")?;
+    let end = head
+        + matching_brace_end(&s[head..]).ok_or("scratch form: march_main has no closing brace")?;
+    let (pre, rest) = s.split_at(start);
+    let (body, post) = rest.split_at(end - start);
+    let mut body = body.to_string();
+    let mut total = 0usize;
+    for (name, _, _) in SCRATCH_LISTS {
+        let before = count_indexed(&body, name);
+        if before == 0 {
+            return Err(format!("scratch form: list {name} is never indexed"));
+        }
+        let (b, sets) = rewrite_indexed(&body, name, true);
+        let (b, gets) = rewrite_indexed(&b, name, false);
+        if sets + gets != before || count_indexed(&b, name) != 0 {
+            return Err(format!(
+                "scratch form: list {name}: {before} indexed uses, {sets} writes + {gets} reads rewritten"
+            ));
+        }
+        total += before;
+        body = b;
+    }
+    let mut decl = format!(
+        "{SCRATCH_DECL}\nconst SCR_REGIONS: u32 = {SCRATCH_REGIONS}u;\nvar<private> scr_base: u32;\n\
+         fn scr_at(r: u32, j: u32) -> u32 {{ return scr_base + r * MAX_LIVE + min(j, MAX_LIVE - 1u); }}\n"
+    );
+    for (name, r, f) in SCRATCH_LISTS {
+        if f {
+            decl += &format!(
+                "fn {name}_get(j: u32) -> f32 {{ return bitcast<f32>(SCR[scr_at({r}u, j)]); }}\n\
+                 fn {name}_set(j: u32, v: f32) {{ SCR[scr_at({r}u, j)] = bitcast<u32>(v); }}\n"
+            );
+        } else {
+            decl += &format!(
+                "fn {name}_get(j: u32) -> u32 {{ return SCR[scr_at({r}u, j)]; }}\n\
+                 fn {name}_set(j: u32, v: u32) {{ SCR[scr_at({r}u, j)] = v; }}\n"
+            );
+        }
+    }
+    let out_decl = "@group(0) @binding(7) var<storage, read_write> OUT: array<vec4<f32>>;\n";
+    let mut out = format!("{pre}{body}{post}");
+    let n = out.matches(out_decl).count();
+    if n != 1 || total == 0 {
+        return Err(format!("scratch form: OUT binding found {n} times, {total} list uses"));
+    }
+    out = out.replacen(out_decl, &format!("{out_decl}{decl}"), 1);
+    Ok(out)
+}
+
+/// The byte offset just past the brace that closes the first `{` of `s`.
+#[cfg(test)]
+fn matching_brace_end(s: &str) -> Option<usize> {
+    let open = s.find('{')?;
+    let mut depth = 0usize;
+    for (k, c) in s[open..].char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(open + k + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Where `name[` starts as an indexed use of the list `name` (not part of a longer identifier or a member access).
+#[cfg(test)]
+fn indexed_at(s: &str, name: &str) -> Vec<usize> {
+    let pat = format!("{name}[");
+    s.match_indices(&pat)
+        .map(|(k, _)| k)
+        .filter(|&k| {
+            s[..k]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+fn count_indexed(s: &str, name: &str) -> usize {
+    indexed_at(s, name).len()
+}
+
+/// `name[e] = v;` (writes) or the remaining `name[e]` (reads) of `s` as the scratch accessors; the count rewritten.
+#[cfg(test)]
+fn rewrite_indexed(s: &str, name: &str, writes: bool) -> (String, usize) {
+    let mut out = String::with_capacity(s.len());
+    let mut last = 0usize;
+    let mut n = 0usize;
+    for k in indexed_at(s, name) {
+        if k < last {
+            continue;
+        }
+        let open = k + name.len();
+        let Some(close) = s[open..].find(']').map(|c| open + c) else {
+            continue;
+        };
+        let index = &s[open + 1..close];
+        let after = &s[close + 1..];
+        let trimmed = after.trim_start();
+        let is_write = trimmed.starts_with('=') && !trimmed.starts_with("==");
+        if writes != is_write {
+            continue;
+        }
+        out.push_str(&s[last..k]);
+        if writes {
+            let eq = close + 1 + (after.len() - trimmed.len());
+            let Some(semi) = s[eq..].find(';').map(|c| eq + c) else {
+                out.push_str(&s[k..eq]);
+                last = eq;
+                continue;
+            };
+            let value = s[eq + 1..semi].trim();
+            out.push_str(&format!("{name}_set({index}, {value});"));
+            last = semi + 1;
+        } else {
+            out.push_str(&format!("{name}_get({index})"));
+            last = close + 1;
+        }
+        n += 1;
+    }
+    out.push_str(&s[last..]);
+    (out, n)
+}
 const WG: u32 = 64;
 
 /// A BVH walk of point or ray `i` used its visit bound without returning to the root (a malformed tree).
@@ -259,6 +479,9 @@ pub struct SheetFieldResources {
     /// per thread, so two fields on the shared device must not interleave there (one per device)
     scope: std::sync::Arc<std::sync::Mutex<()>>,
     max_live: u32,
+    /// words of a ray's list scratch slice: `SCRATCH_REGIONS * max_live` for the scratch form of the program
+    /// ([`march_shader_scratch`]), 0 for the local form (which binds an unused 16-byte buffer)
+    scratch_per_ray: u32,
     control: std::sync::Mutex<DispatchControl>,
     marker: std::sync::atomic::AtomicU32,
 }
@@ -911,6 +1134,12 @@ struct DispatchControl {
     /// device cut short, made on purpose)
     #[cfg(test)]
     cut: (u32, u32),
+    /// test only: the word every list scratch slice starts with (0 = the zero-filled buffer of production)
+    #[cfg(test)]
+    scratch_fill: u32,
+    /// test only: each march dispatch's output words, in dispatch order
+    #[cfg(test)]
+    raw_out: Vec<Vec<u32>>,
 }
 
 /// Bytes of a ray's march result in the output binding (4 `vec4<f32>`).
@@ -1019,6 +1248,15 @@ fn storage_init(device: &wgpu::Device, label: &str, bytes: &[u8]) -> wgpu::Buffe
         label: Some(label),
         contents: &data,
         usage: wgpu::BufferUsages::STORAGE,
+    })
+}
+
+/// A read-write storage buffer holding `words` (the march's list scratch).
+fn storage_rw(device: &wgpu::Device, label: &str, words: &[u32]) -> wgpu::Buffer {
+    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some(label),
+        contents: bytemuck::cast_slice(words),
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
     })
 }
 
@@ -1145,6 +1383,8 @@ fn sheet_layouts(device: &wgpu::Device) -> (wgpu::BindGroupLayout, wgpu::Pipelin
             entry(5, ro),
             entry(6, ro),
             entry(7, wgpu::BufferBindingType::Storage { read_only: false }),
+            // the march's per-ray list scratch ([`march_shader_scratch`]); a program of the local form does not use it
+            entry(8, wgpu::BufferBindingType::Storage { read_only: false }),
         ],
     });
     let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -1599,6 +1839,11 @@ impl GpuSheetField {
             layout,
             scope,
             max_live,
+            scratch_per_ray: if source.contains(SCRATCH_DECL) {
+                SCRATCH_REGIONS * max_live
+            } else {
+                0
+            },
             control: std::sync::Mutex::new(DispatchControl {
                 next: FIRST_DISPATCH,
                 target: DISPATCH_TARGET,
@@ -1612,6 +1857,10 @@ impl GpuSheetField {
                 stats: MarchStats::default(),
                 #[cfg(test)]
                 cut: (0, 0),
+                #[cfg(test)]
+                scratch_fill: 0,
+                #[cfg(test)]
+                raw_out: Vec::new(),
             }),
             marker: std::sync::atomic::AtomicU32::new(0),
         };
@@ -1710,6 +1959,23 @@ impl GpuSheetField {
                 limit,
             });
         }
+        // the march's list scratch (scratch form only): one slice of `scratch_per_ray` words a ray of this dispatch, then
+        // the guard words; a binding over the device's limits is refused here, before any device work
+        let march = std::ptr::from_ref(pipeline) == std::ptr::from_ref(&self.march_pipeline);
+        let scratch_words = if march && self.scratch_per_ray > 0 {
+            n * self.scratch_per_ray as usize + SCRATCH_GUARD_WORDS
+        } else {
+            0
+        };
+        let scratch_bytes = (scratch_words * 4) as u64;
+        let scratch_limit = u64::from(device.limits().max_storage_buffer_binding_size)
+            .min(device.limits().max_buffer_size);
+        if scratch_bytes > scratch_limit {
+            return Err(GpuError::InvalidFormat(format!(
+                "sheet field march: list scratch of {n} rays ({scratch_bytes} B) exceeds the device's binding limit \
+                 {scratch_limit} B"
+            )));
+        }
         // a validation error (an invalid dispatch, buffer or binding) goes to this scope and becomes an error, instead
         // of the uncaptured-error handler (a panic by default, or nothing when a handler swallows it)
         let scope = lock_recovering(&self.scope, "the device's error-scope lock");
@@ -1730,9 +1996,21 @@ impl GpuSheetField {
         });
         // the staging buffer ends with a marker the same submit writes after the dispatch: a submit the device drops
         // (a validation error is reported only to the uncaptured-error handler) leaves it zero, and the read is refused
+        let b_scratch = if scratch_words == 0 {
+            storage_rw(device, "sheet field list scratch (unused)", &[0u32; 4])
+        } else {
+            #[cfg(test)]
+            let fill = self.control.lock().map_or(0, |c| c.scratch_fill);
+            #[cfg(not(test))]
+            let fill = 0u32;
+            let mut words = vec![fill; scratch_words];
+            words[scratch_words - SCRATCH_GUARD_WORDS..].fill(SCRATCH_GUARD);
+            storage_rw(device, "sheet field list scratch", &words)
+        };
+        let guard_off = scratch_bytes.saturating_sub((SCRATCH_GUARD_WORDS * 4) as u64);
         let staging = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("sheet field staging"),
-            size: out_bytes + 16,
+            size: out_bytes + 16 + (SCRATCH_GUARD_WORDS * 4) as u64,
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -1748,6 +2026,7 @@ impl GpuSheetField {
                 bind(5, &self.scoff),
                 bind(6, &b_in),
                 bind(7, &b_out),
+                bind(8, &b_scratch),
             ],
         });
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -1774,6 +2053,15 @@ impl GpuSheetField {
             usage: wgpu::BufferUsages::COPY_SRC,
         });
         enc.copy_buffer_to_buffer(&b_mark, 0, &staging, out_bytes, 16);
+        if scratch_words > 0 {
+            enc.copy_buffer_to_buffer(
+                &b_scratch,
+                guard_off,
+                &staging,
+                out_bytes + 16,
+                (SCRATCH_GUARD_WORDS * 4) as u64,
+            );
+        }
         // the GPU's writes -> the CPU's read of the mapped staging buffer (see GpuContext::before_host_read)
         self.context().before_host_read(&mut enc);
         queue.submit(std::iter::once(enc.finish()));
@@ -1813,17 +2101,29 @@ impl GpuSheetField {
             }
             return Err(e);
         }
-        let (out, found) = {
+        let (out, found, guard) = {
             let mapped = slice.get_mapped_range();
             let data: &[[f32; 4]] = bytemuck::cast_slice(&mapped);
             let found = data[n * out_vec4s][0].to_bits();
-            (data[..items * out_vec4s].to_vec(), found)
+            let guard = data[n * out_vec4s + 1].map(f32::to_bits);
+            (data[..items * out_vec4s].to_vec(), found, guard)
         };
         staging.unmap();
         if found != nonce {
             return Err(GpuError::BufferMapping(format!(
                 "the sheet field dispatch did not run (marker {found}, expected {nonce}): its output is not read"
             )));
+        }
+        if scratch_words > 0 && guard != [SCRATCH_GUARD; SCRATCH_GUARD_WORDS] {
+            return Err(GpuError::BufferMapping(format!(
+                "the sheet field march wrote past its list scratch (guard words {guard:08x?}): its output is not read"
+            )));
+        }
+        #[cfg(test)]
+        if march {
+            if let Ok(mut c) = self.control.lock() {
+                c.raw_out.push(out.iter().flat_map(|v| v.map(f32::to_bits)).collect());
+            }
         }
         // the first vec4 of each result is written by every path of both kernels (eval and march, overflow included)
         let unwritten: Vec<usize> = (0..items)
@@ -3373,6 +3673,203 @@ mod tests {
         mark(GpuSheetField::new(f))
     }
 
+    /// A field built on a device of its own with the march program in the local form (`scratch` false) or the
+    /// scratch form ([`super::march_shader_scratch`]), the scratch text then passed through `mutate`.
+    fn gpu_form_or_skip(
+        f: &SheetField,
+        scratch: bool,
+        mutate: &dyn Fn(String) -> String,
+    ) -> Option<GpuSheetField> {
+        let ml = super::max_live_for(super::live_bound(f)).ok()?;
+        let edit = move |src: String| {
+            if scratch {
+                mutate(super::march_shader_scratch(&src, ml).unwrap_or_else(|e| panic!("{e}")))
+            } else {
+                src
+            }
+        };
+        let g = mark(GpuSheetField::build_on(f, &edit, true))?;
+        assert_eq!(g.scratch_per_ray > 0, scratch, "the program's form is not the one asked for");
+        Some(g)
+    }
+
+    /// The march of `os` on `g` (straight down, every ray decided or not) and every output word of its dispatches.
+    #[allow(clippy::unwrap_used)]
+    fn march_words(g: &GpuSheetField, os: &[Vec3]) -> Result<(String, Vec<u32>), GpuError> {
+        g.control.lock().unwrap().raw_out.clear();
+        let r = g.march_batch_decided(os, -Vec3::Z, 10.0)?;
+        let words = g.control.lock().unwrap().raw_out.concat();
+        Ok((format!("{r:?}"), words))
+    }
+
+    /// `k` squares stacked `dz` apart (the stack of [`stack_and_rays`] with a count and a spacing).
+    #[allow(clippy::unwrap_used)]
+    fn square_stack(k: usize, dz: f32) -> SheetField {
+        let square = |z: f32| {
+            let lv = level_from_fn(
+                Vec3::new(-8.0 + 0.013, -8.0 + 0.021, z - 1.0 + 0.007),
+                0.25,
+                [8, 8, 1],
+                |_c, _e| true,
+                |p| {
+                    let (dx, dy) = (p.x.abs() - 5.0, p.y.abs() - 5.0);
+                    vec![
+                        p.z - z,
+                        Vec3::new(dx.max(0.0), dy.max(0.0), 0.0).length() + dx.max(dy).min(0.0),
+                    ]
+                },
+            )
+            .unwrap();
+            sheet(vec![lv]).unwrap()
+        };
+        SheetField::new(
+            (0..k).map(|i| square(dz * i as f32)).collect(),
+            ValidRule::CellV1,
+        )
+    }
+
+    /// Same law, checked independently of WARP: on a device where both forms run, the march program with its live
+    /// lists in function-local arrays and with them in the per-ray storage scratch give bit-equal output words (every
+    /// word of every dispatch, the per-ray work counters included) on each test field. Teeth: one scratch word read
+    /// with its low bit flipped, and every ray on the same slice (the slice base not set), both change the words.
+    /// Oracle: the local form (the production program), not the CPU march.
+    #[test]
+    fn the_scratch_lists_give_the_local_lists_words_bit_for_bit() {
+        let (stack, os) = stack_and_rays(2_000);
+        let fields = [
+            ("stack of 100", stack),
+            ("stack of 64 (max_live exactly)", square_stack(64, 0.001)),
+        ];
+        let mut compared = 0usize;
+        for (name, f) in &fields {
+            let Some(local) = gpu_form_or_skip(f, false, &|s| s) else {
+                return;
+            };
+            let scratch = gpu_form_or_skip(f, true, &|s| s).unwrap();
+            let (rl, wl) = march_words(&local, &os).unwrap();
+            let (rs, ws) = march_words(&scratch, &os).unwrap();
+            assert!(rl.contains("Hit"), "{name}: no hits: the scene is wrong");
+            assert_eq!(wl.len(), ws.len(), "{name}: output lengths");
+            let differ = wl.iter().zip(&ws).filter(|(a, b)| a != b).count();
+            assert_eq!(differ, 0, "{name}: {differ} of {} words differ", wl.len());
+            assert_eq!(rl, rs, "{name}: march results");
+            compared += wl.len();
+            println!("SAME_LAW field={name} words={} differ=0", wl.len());
+        }
+        assert!(compared > 0, "no word compared");
+        println!("SAME_LAW compared={compared}");
+        let f = &fields[0].1;
+        let (_, wl) = march_words(&gpu_form_or_skip(f, false, &|s| s).unwrap(), &os).unwrap();
+        let flip = |s: String| {
+            let from = "fn prev_g_get(j: u32) -> f32 { return bitcast<f32>(SCR[scr_at(2u, j)]); }";
+            assert_eq!(s.matches(from).count(), 1, "mutant anchor");
+            s.replace(
+                from,
+                "fn prev_g_get(j: u32) -> f32 { return bitcast<f32>(SCR[scr_at(2u, j)] ^ 1u); }",
+            )
+        };
+        let shared = |s: String| {
+            let from = "    scr_base = i * (SCR_REGIONS * MAX_LIVE);\n";
+            assert_eq!(s.matches(from).count(), 1, "mutant anchor");
+            s.replace(from, "")
+        };
+        for (what, m) in [
+            ("one scratch word flipped", &flip as &dyn Fn(String) -> String),
+            ("every ray on one slice", &shared),
+        ] {
+            let g = gpu_form_or_skip(f, true, m).unwrap();
+            let differ = match march_words(&g, &os) {
+                Ok((_, w)) => w.iter().zip(&wl).filter(|(a, b)| a != b).count() + wl.len().abs_diff(w.len()),
+                Err(e) => {
+                    println!("SAME_LAW mutant {what}: refused: {e}");
+                    usize::MAX
+                }
+            };
+            assert!(differ > 0, "mutant {what}: the words are the local form's");
+            println!("SAME_LAW mutant {what}: red ({differ} words differ)");
+        }
+    }
+
+    /// The scratch is never read before it is written in the same ray: a march over a scratch filled with a sentinel
+    /// (all ones, a NaN as f32) gives the words of a march over a zero-filled scratch. Tooth: the previous list's count
+    /// set to MAX_LIVE (reads past the entries written) makes the two differ.
+    /// Oracle: the zero-filled run of the same program (the local form starts its lists at zero).
+    #[test]
+    fn the_scratch_is_never_read_before_it_is_written() {
+        let (f, os) = stack_and_rays(2_000);
+        let run = |fill: u32, m: &dyn Fn(String) -> String| -> Option<Vec<u32>> {
+            let g = gpu_form_or_skip(&f, true, m)?;
+            g.control.lock().ok()?.scratch_fill = fill;
+            Some(march_words(&g, &os).ok()?.1)
+        };
+        let Some(zero) = run(0, &|s| s) else {
+            return;
+        };
+        let ones = run(u32::MAX, &|s| s).expect("second build");
+        assert!(!zero.is_empty(), "no word compared");
+        let differ = zero.iter().zip(&ones).filter(|(a, b)| a != b).count();
+        assert_eq!((zero.len(), differ), (ones.len(), 0), "sentinel-filled scratch");
+        println!("ZERO_INIT words={} differ=0", zero.len());
+        let past = |s: String| {
+            let from = "        n_prev = n_cur;\n";
+            assert_eq!(s.matches(from).count(), 1, "mutant anchor");
+            s.replace(from, "        n_prev = MAX_LIVE;\n")
+        };
+        let mz = run(0, &past).expect("mutant build");
+        let mo = run(u32::MAX, &past).expect("mutant build");
+        let differ = mz.iter().zip(&mo).filter(|(a, b)| a != b).count() + mz.len().abs_diff(mo.len());
+        assert!(differ > 0, "mutant reading past the written count: zero and sentinel runs agree");
+        println!("ZERO_INIT mutant read past count: red ({differ} words differ)");
+    }
+
+    /// A field whose live list reaches max_live exactly (64 stacked squares, every ray through all 64 boxes, counted
+    /// on the CPU from the sheets' boxes) marches in the scratch form with the guard words after the last ray's slice
+    /// unchanged (the dispatch checks them). Tooth: every slice shifted one word up, so the last ray's last list entry
+    /// lands on the first guard word, is refused.
+    /// Oracle: the CPU box count (live entries), the guard value written before the dispatch.
+    #[test]
+    fn a_list_of_exactly_max_live_stays_inside_its_scratch_slice() {
+        let f = square_stack(64, 0.001);
+        assert_eq!(super::live_bound(&f), 64);
+        assert_eq!(super::max_live_for(64).unwrap(), 64);
+        let os: Vec<Vec3> = (0..640)
+            .map(|i| Vec3::new(-4.0 + 8.0 * (i % 32) as f32 / 32.0, -4.0 + 8.0 * (i / 32) as f32 / 20.0, 5.0))
+            .collect();
+        // independent count: the most sheet boxes holding one point of a ray, on a 1e-3 grid in z
+        let most = os
+            .iter()
+            .map(|o| {
+                (0..6000)
+                    .map(|s| {
+                        let p = Vec3::new(o.x, o.y, 5.0 - 1e-3 * s as f32);
+                        f.sheets
+                            .iter()
+                            .filter(|sh| sh.lo.cmple(p).all() && p.cmple(sh.hi).all())
+                            .count()
+                    })
+                    .max()
+                    .unwrap_or(0)
+            })
+            .min()
+            .unwrap_or(0);
+        assert_eq!(most, 64, "not every ray reaches 64 live sheets");
+        let Some(g) = gpu_form_or_skip(&f, true, &|s| s) else {
+            return;
+        };
+        let (r, w) = march_words(&g, &os).unwrap();
+        assert!(r.contains("Hit") && !w.is_empty(), "no hits: the scene is wrong");
+        println!("MAX_LIVE_EXACT rays={} words={} guard=intact", os.len(), w.len());
+        let shift = |s: String| {
+            let from = "    scr_base = i * (SCR_REGIONS * MAX_LIVE);\n";
+            assert_eq!(s.matches(from).count(), 1, "mutant anchor");
+            s.replace(from, "    scr_base = i * (SCR_REGIONS * MAX_LIVE) + 1u;\n")
+        };
+        let m = gpu_form_or_skip(&f, true, &shift).unwrap();
+        let e = march_words(&m, &os).expect_err("a slice shifted into the guard was not refused");
+        assert!(format!("{e}").contains("wrote past its list scratch"), "{e}");
+        println!("MAX_LIVE_EXACT mutant shifted slice: refused ({e})");
+    }
+
     /// A march whose first dispatch the device cuts short (made here: one workgroup for a dispatch of thousands of
     /// rays) re-issues the unwritten rays and ends with the results, bit for bit, of a march made only of the
     /// smallest dispatches; the cut and the re-issued rays are counted.
@@ -4058,6 +4555,23 @@ mod tests {
                 eprintln!(
                     "STEP nrm_loop {variant} sample_sheet calls {before} -> {}",
                     out.matches("sample_sheet(").count()
+                );
+            }
+            // arm b2: ALICE_SDF_DIAG_LIST=scratch takes the march's live lists out of function-local arrays into the
+            // per-ray storage scratch (the law-preserving form, checked bit for bit against the local form on lavapipe)
+            if std::env::var("ALICE_SDF_DIAG_LIST").as_deref() == Ok("scratch") {
+                let key = "const MAX_LIVE: u32 = ";
+                let at = out.find(key).expect("MAX_LIVE const") + key.len();
+                let m: u32 = out[at..]
+                    .chars()
+                    .take_while(char::is_ascii_digit)
+                    .collect::<String>()
+                    .parse()
+                    .expect("MAX_LIVE value");
+                out = super::march_shader_scratch(&out, m).unwrap_or_else(|e| panic!("{e}"));
+                eprintln!(
+                    "STEP list scratch max_live={m} local arrays of {m} left: {}",
+                    out.matches(&format!("<u32, {m}>")).count() + out.matches(&format!("<f32, {m}>")).count()
                 );
             }
             use std::hash::{Hash, Hasher};
@@ -5321,6 +5835,56 @@ mod shader_validate {
             ml *= 2;
         }
         assert_eq!(compared, 10);
+    }
+
+    /// The scratch form of every compiled march (each list size, both margins) validates, keeps every loop bounded
+    /// and counted under the same ceiling, declares no local array of max_live entries and indexes no list directly
+    /// (every one of the local form's list uses became an accessor call). Tooth: a local text whose list is not where
+    /// the rewrite expects it is refused, naming it.
+    #[test]
+    fn the_scratch_form_validates_and_holds_no_local_list() {
+        let c = super::march_ceiling();
+        let mut compared = 0;
+        let mut ml = super::MAX_LIVE_SHEETS;
+        while ml <= super::MAX_LIVE_CAP {
+            for margin in [0.0, crate::sheet_field::kink::KINK_STEP_MARGIN] {
+                let local = super::march_shader_margin(ml, margin);
+                let s = super::march_shader_scratch(&local, ml).unwrap_or_else(|e| panic!("{ml}: {e}"));
+                let module = wgpu::naga::front::wgsl::parse_str(&s)
+                    .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&s)));
+                wgpu::naga::valid::Validator::new(
+                    wgpu::naga::valid::ValidationFlags::all(),
+                    wgpu::naga::valid::Capabilities::all(),
+                )
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("{ml}: {e:?}"));
+                let m = parsed(&s);
+                let loops = crate::gpu_loop_bound::check_module(&m, &super::march_maxima());
+                assert!(loops.unbounded.is_empty(), "{ml}: {:?}", loops.unbounded);
+                let r = crate::gpu_loop_bound::check_counted(&m, &super::march_maxima(), c.counter);
+                assert!(r.problems.is_empty(), "{ml}: {:?}", r.problems);
+                assert!(r.bound <= c.max_trip_product, "{ml}: {r:?}");
+                for ty in ["u32", "f32"] {
+                    let a = format!("array<{ty}, {ml}>");
+                    assert_eq!(s.matches(&a).count(), 0, "{ml}: {a} left in the scratch form");
+                    assert!(local.matches(&a).count() > 0, "{ml}: the local form has no {a}");
+                }
+                let uses: usize = super::SCRATCH_LISTS
+                    .iter()
+                    .map(|(n, _, _)| local.matches(&format!("{n}[")).count())
+                    .sum();
+                let calls = s.matches("_get(").count() + s.matches("_set(").count();
+                // each accessor is also declared once (a get and a set a list)
+                assert_eq!(calls, uses + 2 * super::SCRATCH_LISTS.len(), "{ml}: accessor calls");
+                compared += 1;
+            }
+            ml *= 2;
+        }
+        assert_eq!(compared, 10);
+        let local = super::march_shader_margin(super::MAX_LIVE_SHEETS, 0.0);
+        let moved = local.replacen("var prev_g: array<f32, 64>;", "var prev_gg: array<f32, 64>;", 1);
+        let e = super::march_shader_scratch(&moved, 64).expect_err("a moved list was rewritten");
+        assert!(e.contains("prev_g"), "{e}");
     }
 
     /// A sheet with more levels than the GPU loops are bounded by is refused at upload, before any device.

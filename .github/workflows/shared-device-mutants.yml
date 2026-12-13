@@ -60,207 +60,26 @@
 # its field build now prints a heartbeat and the wall time of each pipeline's creation, and FXC is timed on its own
 # on the same HLSL with the flags the device path uses (-Ges, no -Od), so the build time splits into FXC and the rest.
 # A dump-only case exits before any shader reaches the device.
+# Run 19: run 18 left the march's local lists as the lead (the 11 lists of max_live entries are 64 % of the
+# indexable elements of the real march and survive optimisation). Before any WARP case, the scratch form of the
+# march (its lists in a per-ray storage slice) is checked to be the same law on lavapipe, with a mutant for each
+# check: the local and scratch forms give bit-equal output words; a sentinel-filled scratch gives the words of a
+# zero-filled one; a list of exactly max_live entries stays inside its slice (guard words checked); and the scratch
+# form of every compiled march validates and keeps its loop bounds. No Windows job in this run.
 name: Shared device mutants
 on:
   push:
     branches: [wip/20261212-warp-step-loop-bisect]
 jobs:
-  bisect:
-    runs-on: windows-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - part: a
-            specs: "320,2,1,1,0"
-          - part: b
-            specs: "384,2,1,1,0"
-          - part: c
-            specs: "449,2,1,1,0"
-    # Caps, derived from measurements (runs 12/12c/14/16):
-    # - the march's first Dispatch took up to 382 s; each case gets 900 s (2.4 x 382) and a device wait of 840 s.
-    #   The wait limit counts only the pauses between polls, so a case can still reach the outer 900 s; the
-    #   ALICE_SDF_DIAG_POLL_LOG lines measure the time spent inside each poll call.
-    # - dump 300 s cap (measured < 30 s); FXC listing 600 s cap (measured 140 s for 449 loops at depth 2).
-    # - run 17: the longest finished case (256 loops) waited 7 s; a case that does not finish keeps printing a
-    #   heartbeat and a poll line every 30 s up to its 900 s cap, so its stall point is in the log.
-    # Job time per part: build 5 min (measured 2 min 41 s) + 1 step x (5 + 10 + 3 x 15) = 65 + the control step
-    # (3 x 5 + mutant 5 = 20, part a only) = 85 min; capped at 100 with 15 min margin, above the sum of every cap.
-    # A case that reaches its cap is "inconclusive, slow or hung", never a crash or a wrong result.
-    timeout-minutes: 100
-    env:
-      ALICE_GPU_SLOT: ci-hosted
-      CARGO_TERM_COLOR: never
-      ALICE_SDF_DIAG_POLL_LOG: "1"
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v5
-      - name: Versions (runner image, OS build, WARP and D3D12 modules)
-        run: |
-          echo "image: ${ImageOS:-?} ${ImageVersion:-?}"
-          cmd //c ver
-          for m in d3d10warp.dll d3d12.dll d3d12core.dll dxgi.dll D3D12SDKLayers.dll d3dcompiler_47.dll; do
-            powershell -NoProfile -Command "\$f='C:\\Windows\\System32\\$m'; if (Test-Path \$f) { 'VERSION $m ' + (Get-Item \$f).VersionInfo.FileVersion } else { 'VERSION $m absent' }"
-          done
-      - name: Rust toolchain (rust-toolchain.toml)
-        run: |
-          ch=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml 2>/dev/null)
-          [ -n "$ch" ] || { echo "rust-toolchain.toml has no channel" >&2; exit 1; }
-          rustup toolchain install "$ch" --profile minimal --no-self-update
-          rustup default "$ch"
-      - uses: Swatinem/rust-cache@v2
-      - name: Build the lib tests and find the test binary
-        run: |
-          cargo test --lib --features "glsl,hlsl,gpu,texture-fit" --no-run 2>&1 | tee build.log
-          exe=$(sed -n 's/.*Executable unittests src[\\/]lib.rs (\(.*\))/\1/p' build.log | tail -1)
-          [ -n "$exe" ] && [ -f "$exe" ] || { echo "test binary not found" >&2; exit 1; }
-          echo "TEST_EXE=$exe" >> "$GITHUB_ENV"
-          echo "test binary: $exe"
-      - name: Write the case runner
-        run: |
-          cat > case.sh <<'SH'
-          # case.sh <tag> <cap_s> <wait_ms> <test> [VAR=value ...]: runs the test binary itself (not through cargo, so the
-          # cap reaches the process that holds the device), then kills any leftover copy so the next case starts clean
-          tag=$1; cap=$2; wait=$3; t=$4; shift 4
-          rm -f "res_$tag.txt"
-          env CARGO_MANIFEST_DIR="$PWD" ALICE_SDF_DIAG_WAIT_MS="$wait" ALICE_SDF_DIAG_RESULT_FILE="$PWD/res_$tag.txt" "$@" timeout "$cap" "$TEST_EXE" "$t" --exact --nocapture > "d_$tag.log" 2>&1
-          rc=$?
-          taskkill //F //IM "$(basename "$TEST_EXE")" > /dev/null 2>&1 || true
-          echo "$rc" > "rc_$tag"
-          echo "CASE $tag exit=$rc $(cat "res_$tag.txt" 2>/dev/null || echo 'no result') last=[$(grep -a '^STEP' "d_$tag.log" | tail -1)]"
-          SH
-      - name: Write the step runner (dump, FXC /Od listing, three WARP cases)
-        run: |
-          cat > bstep.sh <<'SH'
-          v=$1; g=${v//,/_}; t=sheet_field::gpu::tests::diag_warp_structure_bisect
-          FXC=$(printf '%s\n' "/c/Program Files (x86)/Windows Kits/10/bin/"10.*/x64/fxc.exe | sort -V | tail -1)
-          env ALICE_SDF_DIAG_BIS=$v ALICE_SDF_DIAG_DUMP_ONLY=1 ALICE_SDF_DIAG_DUMP_DIR="$PWD/dump" CARGO_MANIFEST_DIR="$PWD" timeout 300 "$TEST_EXE" "$t" --exact --nocapture > "dump_$g.log" 2>&1
-          [ -s "dump/bis_$g.hlsl" ] && timeout 600 "$FXC" -nologo -T cs_5_1 -E main -Zi -Od -Ges -Fc "dump/bis_${g}_od.asm" "dump/bis_$g.hlsl" > "dump/bis_${g}_fxc.txt" 2>&1
-          a="dump/bis_${g}_od.asm"
-          x=$(grep -ac 'dcl_indexableTemp' "$a" 2>/dev/null || true)
-          echo "${x:-0}" > "idx_$g"
-          e=$(grep -aoE 'dcl_indexableTemp x[0-9]+\[[0-9]+\]' "$a" 2>/dev/null | sed -E 's/.*\[([0-9]+)\]/\1/' | awk '{s+=$1} END {print s+0}')
-          echo "${e:-0}" > "idx_elems_$g"
-          echo "LISTED $v indexable_temps=${x:-none} indexable_elements=${e:-none} $(grep -aoE 'dcl_temps [0-9]+' "$a" 2>/dev/null | head -1 || true) loops=$(grep -acE '^ *loop *$' "$a" 2>/dev/null || true) $(grep -aoE 'Approximately [0-9]+ instruction slots used' "$a" 2>/dev/null || echo 'no listing')"
-          for r in 1 2 3; do bash case.sh "${g}_$r" 900 840000 "$t" ALICE_SDF_DIAG_BIS=$v; done
-          SH
-      - name: Steps of this part, smallest first
-        if: always()
-        run: |
-          for v in ${{ matrix.specs }}; do bash bstep.sh "$v" || true; done
-      - name: Control 1,1,0,1,0 three times and its mutant
-        if: always() && matrix.part == 'a'
-        run: |
-          t=sheet_field::gpu::tests::diag_warp_structure_bisect
-          for r in 1 2 3; do bash case.sh "1_1_0_1_0_$r" 300 240000 "$t" ALICE_SDF_DIAG_BIS=1,1,0,1,0; done
-          bash case.sh mut 300 240000 "$t" ALICE_SDF_DIAG_BIS=1,1,0,1,0 ALICE_SDF_DIAG_BIS_MUT=1
-      - name: Logs
-        if: always()
-        uses: actions/upload-artifact@v6
-        with:
-          name: bisect-logs-${{ matrix.part }}
-          path: |
-            build.log
-            dump_*.log
-            d_*.log
-            res_*.txt
-            rc_*
-            idx_*
-            dump/
-          retention-days: 30
-  optimised:
-    runs-on: windows-latest
-    # The optimised build (WGPU_DEBUG=0), a measurement and not the fix. Caps as in bisect: 900 s per case
-    # (2.4 x the 382 s worst first Dispatch), the device wait 840 s; run 17 stopped every case before "built ok", so
-    # the build now prints a heartbeat every 30 s and each pipeline's wall time. FXC alone on the uncut march's HLSL,
-    # both entry points, 900 s each (the /Od listing of the largest bisect step took 140 s).
-    # Job time: build 5 + dump 5 + FXC 2 x 15 + 6 cases x 15 = 130 min; capped at 145 with 15 min margin.
-    timeout-minutes: 145
-    env:
-      ALICE_GPU_SLOT: ci-hosted
-      CARGO_TERM_COLOR: never
-      ALICE_SDF_DIAG_POLL_LOG: "1"
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v5
-      - name: Rust toolchain (rust-toolchain.toml)
-        run: |
-          ch=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml 2>/dev/null)
-          [ -n "$ch" ] || { echo "rust-toolchain.toml has no channel" >&2; exit 1; }
-          rustup toolchain install "$ch" --profile minimal --no-self-update
-          rustup default "$ch"
-      - uses: Swatinem/rust-cache@v2
-      - name: Build the lib tests and find the test binary
-        run: |
-          cargo test --lib --features "glsl,hlsl,gpu,texture-fit" --no-run 2>&1 | tee build.log
-          exe=$(sed -n 's/.*Executable unittests src[\\/]lib.rs (\(.*\))/\1/p' build.log | tail -1)
-          [ -n "$exe" ] && [ -f "$exe" ] || { echo "test binary not found" >&2; exit 1; }
-          echo "TEST_EXE=$exe" >> "$GITHUB_ENV"
-      - name: FXC alone on the uncut march (flags of the device path without /Od), each entry point timed
-        if: always()
-        run: |
-          set +e
-          t=sheet_field::gpu::tests::diag_warp_first_march
-          env CARGO_MANIFEST_DIR="$PWD" ALICE_SDF_DIAG_CASE=cpu ALICE_SDF_DIAG_DUMP_ONLY=1 ALICE_SDF_DIAG_DUMP_DIR="$PWD/odump" timeout 300 "$TEST_EXE" "$t" --exact --nocapture > dump_opt.log 2>&1
-          echo "dump exit=$? $(ls -l odump/march.hlsl 2>&1)"
-          FXC=$(printf '%s\n' "/c/Program Files (x86)/Windows Kits/10/bin/"10.*/x64/fxc.exe | sort -V | tail -1)
-          for e in eval_main march_main; do
-            t0=$(date +%s%N)
-            timeout 900 "$FXC" -nologo -T cs_5_1 -E "$e" -Ges -Fc "odump/${e}_o1.asm" odump/march.hlsl > "odump/${e}_fxc.txt" 2>&1
-            rc=$?; ms=$(( ($(date +%s%N) - t0) / 1000000 ))
-            echo "FXCOPT entry=$e rc=$rc ms=$ms $(grep -aoE 'Approximately [0-9]+ instruction slots used' "odump/${e}_o1.asm" 2>/dev/null || echo 'no listing')" | tee -a fxcopt.txt
-          done
-      - name: The uncut march against the CPU, three times
-        if: always()
-        run: |
-          set +e
-          t=sheet_field::gpu::tests::diag_warp_first_march
-          for i in 1 2 3; do
-            c="opt_cpu_$i"; rm -f "res_$c.txt"
-            env WGPU_DEBUG=0 CARGO_MANIFEST_DIR="$PWD" ALICE_SDF_DIAG_CASE=cpu ALICE_SDF_DIAG_WAIT_MS=840000 ALICE_SDF_DIAG_RESULT_FILE="$PWD/res_$c.txt" timeout 900 "$TEST_EXE" "$t" --exact --nocapture > "d_$c.log" 2>&1
-            rc=$?; echo "$rc" > "rc_$c"
-            taskkill //F //IM "$(basename "$TEST_EXE")" > /dev/null 2>&1 || true
-            echo "OPT $c exit=$rc $(cat "res_$c.txt" 2>/dev/null || echo 'no result') last=[$(grep -a '^STEP' "d_$c.log" | tail -1)]"
-          done
-      - name: The stub's bytes, three times (judged against lavapipe)
-        if: always()
-        run: |
-          set +e
-          t=sheet_field::gpu::tests::diag_warp_first_march
-          for i in 1 2 3; do
-            c="opt_stub_$i"; rm -f "res_$c.txt" "out_$c.bin"
-            env WGPU_DEBUG=0 CARGO_MANIFEST_DIR="$PWD" ALICE_SDF_DIAG_CASE=bytes ALICE_SDF_DIAG_STUB=kink_exact ALICE_SDF_DIAG_WAIT_MS=840000 ALICE_SDF_DIAG_RESULT_FILE="$PWD/res_$c.txt" ALICE_SDF_DIAG_OUT_FILE="$PWD/out_$c.bin" timeout 900 "$TEST_EXE" "$t" --exact --nocapture > "d_$c.log" 2>&1
-            rc=$?; echo "$rc" > "rc_$c"
-            taskkill //F //IM "$(basename "$TEST_EXE")" > /dev/null 2>&1 || true
-            echo "OPT $c exit=$rc $(cat "res_$c.txt" 2>/dev/null || echo 'no result') last=[$(grep -a '^STEP' "d_$c.log" | tail -1)]"
-          done
-      - name: Logs
-        if: always()
-        uses: actions/upload-artifact@v6
-        with:
-          name: optimised-logs
-          path: |
-            build.log
-            dump_opt.log
-            fxcopt.txt
-            odump/*.txt
-            d_*.log
-            res_*.txt
-            rc_*
-            out_*.bin
-          retention-days: 30
-  lavapipe:
+  teeth:
     runs-on: ubuntu-24.04
-    # run 17: the lavapipe job took 2 min in all (build, seven steps, the stub); four steps here; 60 min cap
+    # run 17/18: the lavapipe job built in about 2 min and ran its cases in under 1 min; the three GPU tests march
+    # 2000 + 2000 + 640 rays a build, 9 builds in all. 60 min cap.
     timeout-minutes: 60
     env:
       WGPU_BACKEND: vulkan
       CARGO_TERM_COLOR: never
-      ALICE_SDF_DIAG_POLL_LOG: "1"
+      ALICE_SDF_REQUIRE_GPU: "1"
     defaults:
       run:
         shell: bash
@@ -285,160 +104,63 @@ jobs:
           grep -qi llvmpipe /tmp/vulkaninfo.txt
       - name: Build the lib tests
         run: cargo test --lib --features "glsl,hlsl,gpu,texture-fit" --no-run
-      - name: Every bisect step once (checks the CPU structure), and the stub's output
+      - name: The four checks, each test on its own
         run: |
           set +e
           F="glsl,hlsl,gpu,texture-fit"
-          for v in 320,2,1,1,0 384,2,1,1,0 449,2,1,1,0 1,1,0,1,0; do
-            g=${v//,/_}; rm -f "lres_$g.txt"
-            env ALICE_SDF_DIAG_BIS=$v ALICE_SDF_DIAG_RESULT_FILE="$PWD/lres_$g.txt" timeout 600 cargo test --lib --features "$F" sheet_field::gpu::tests::diag_warp_structure_bisect -- --exact --nocapture > "l_$g.log" 2>&1
-            echo "lavapipe $v exit=$? $(cat "lres_$g.txt" 2>/dev/null || echo 'no result')"
+          for t in the_scratch_form_validates_and_holds_no_local_list the_scratch_lists_give_the_local_lists_words_bit_for_bit the_scratch_is_never_read_before_it_is_written a_list_of_exactly_max_live_stays_inside_its_scratch_slice; do
+            timeout 1200 cargo test --lib --features "$F" "sheet_field::gpu::tests::$t" -- --exact --nocapture > "t_$t.log" 2>&1
+            echo "$?" > "rc_$t"
+            echo "TEST $t exit=$(cat "rc_$t") $(grep -aE '^test result' "t_$t.log" | tail -1)"
           done
-          rm -f lres_stub.txt out_lava_stub.bin
-          env ALICE_SDF_DIAG_CASE=bytes ALICE_SDF_DIAG_STUB=kink_exact ALICE_SDF_DIAG_WAIT_MS=1100000 ALICE_SDF_DIAG_RESULT_FILE="$PWD/lres_stub.txt" ALICE_SDF_DIAG_OUT_FILE="$PWD/out_lava_stub.bin" timeout 1200 cargo test --lib --features "$F" sheet_field::gpu::tests::diag_warp_first_march -- --exact --nocapture > l_stub.log 2>&1
-          echo "lavapipe stub exit=$? $(cat lres_stub.txt 2>/dev/null || echo 'no result')"
-      - name: Logs
-        if: always()
-        uses: actions/upload-artifact@v6
-        with:
-          name: lavapipe-logs
-          path: |
-            l_*.log
-            lres_*.txt
-            out_lava_stub.bin
-          retention-days: 30
-  judge:
-    needs: [bisect, optimised, lavapipe]
-    if: always()
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/download-artifact@v7
-        with:
-          path: art
-      - name: Gate (every case ran and was classified; lavapipe right on every step; control right 3/3; the mutant wrong 64/64)
+      - name: Gate (each test passed and ran 1 test; the device was used; every check and mutant line printed)
         run: |
-          cd art
           python3 - <<'PY'
-          import os, re, struct, sys
-          import glob, shutil
-          B, O, L = "bisect-logs", "optimised-logs", "lavapipe-logs"
-          os.makedirs(B, exist_ok=True)
-          for part in sorted(glob.glob("bisect-logs-*")):
-              for f in glob.glob(f"{part}/**/*", recursive=True):
-                  if os.path.isfile(f):
-                      dst = os.path.join(B, os.path.relpath(f, part))
-                      os.makedirs(os.path.dirname(dst), exist_ok=True)
-                      shutil.copy(f, dst)
-          def read(p):
-              try:
-                  return open(p, encoding="utf-8", errors="replace").read()
-              except OSError:
-                  return ""
-          def classify(d, tag):
-              # correct / wrong / inconclusive (reached a cap: slow or hung) / crash / not run
-              res, rc, log = read(f"{d}/res_{tag}.txt"), read(f"{d}/rc_{tag}").strip(), read(f"{d}/d_{tag}.log")
-              if not log:
-                  return "not run", ""
-              k, why = classify0(res, rc, log)
-              # run 18: where the time went (pipeline creation, the field build, the last heartbeat)
-              pm = re.findall(r"STEP (?:bis pipeline|pipeline \w+) ms=\d+|STEP built ok=\S+ build_ms=\d+", log)
-              hb = re.findall(r"STEP (?:bis waiting|building) \d+s", log)
-              st = re.findall(r"STEP pipeline \w+ start", log)
-              where = " | " + "; ".join(x[5:] for x in pm) if pm else ""
-              done = {x.split()[2] for x in pm if x.startswith("STEP pipeline ")}
-              open_ = [x.split()[2] for x in st if x.split()[2] not in done]
-              if open_:
-                  where += f" | pipeline {open_[-1]} started, no ms line"
-              if hb:
-                  where += f" | last heartbeat {hb[-1][5:]}"
-              return k, why + where
-          def classify0(res, rc, log):
-              m = re.search(r"mismatched=(\d+)", res)
-              end = re.search(r"POLL end wall_ms=(\d+) calls=(\d+) max_ms=(\d+) total_poll_ms=(\d+)", log)
-              t = f" wait_ms={end.group(1)} calls={end.group(2)} max_poll_ms={end.group(3)} total_poll_ms={end.group(4)}" if end else ""
-              if m:
-                  return ("correct" if m.group(1) == "0" else "wrong"), res.strip()[:60] + t
-              if res.startswith("TIMEOUT") or rc == "124":
-                  beats = re.findall(r"POLL t=(\d+)s calls=(\d+) max_ms=(\d+) total_poll_ms=(\d+) in_call_ms=(\d+)", log)
-                  last = beats[-1] if beats else None
-                  why = (f"rc={rc} last poll line t={last[0]}s calls={last[1]} max_ms={last[2]} total_poll_ms={last[3]} in_call_ms={last[4]}"
-                         if last else f"rc={rc} no poll line")
-                  return "inconclusive (slow or hung)", why
-              if res.startswith("ran"):
-                  return "ran", res.strip()
-              st = re.search(r"STATUS_[A-Z_]+|exit code: \S+", log)
-              return "crash", f"rc={rc} {st.group(0) if st else ''}"
-          bad, classified = [], 0
-          steps = ["320,2,1,1,0", "384,2,1,1,0", "449,2,1,1,0"]
-          for v in steps + ["1,1,0,1,0"]:
-              g = v.replace(",", "_")
-              lr = read(f"{L}/lres_{g}.txt")
-              # the poll log must be wired: every finished lavapipe case prints its end line
-              if "POLL end wall_ms=" not in read(f"{L}/l_{g}.log"):
-                  bad.append(f"lavapipe {v}: no POLL end line (the poll timing is not wired)")
-              if "compared=64 mismatched=0" not in lr:
-                  bad.append(f"lavapipe {v}: {lr or 'no result'} (the CPU structure is wrong; the WARP rows are not evidence)")
-          for v in steps:
-              g = v.replace(",", "_")
-              print(f"LISTED {v}: indexable_decls={read(f'{B}/idx_{g}').strip() or 'none'} indexable_elements={read(f'{B}/idx_elems_{g}').strip() or 'none'}")
-              if not (read(f"{B}/idx_elems_{g}").strip() or "0").isdigit() or int(read(f"{B}/idx_elems_{g}").strip() or "0") == 0:
-                  bad.append(f"{v}: no indexable element count from the listing")
-              if not (read(f"{B}/idx_{g}").strip() or "0").isdigit() or int(read(f"{B}/idx_{g}").strip() or "0") == 0:
-                  bad.append(f"{v}: no FXC listing")
-              for r in (1, 2, 3):
-                  k, why = classify(B, f"{g}_{r}")
-                  print(f"STEP {v} run {r}: {k} {why}")
-                  if k != "not run" and "bis pipeline ms=" not in read(f"{B}/d_{g}_{r}.log"):
-                      bad.append(f"{v} run {r}: no pipeline time (the timer is not wired)")
-                  if k == "not run":
-                      bad.append(f"{v} run {r}: not run")
+          import re, sys
+          tests = {
+              "the_scratch_form_validates_and_holds_no_local_list": [],
+              "the_scratch_lists_give_the_local_lists_words_bit_for_bit": [
+                  r"SAME_LAW field=stack of 100 words=[1-9]\d* differ=0",
+                  r"SAME_LAW field=stack of 64 \(max_live exactly\) words=[1-9]\d* differ=0",
+                  r"SAME_LAW compared=[1-9]\d*",
+                  r"SAME_LAW mutant one scratch word flipped: red",
+                  r"SAME_LAW mutant every ray on one slice: red"],
+              "the_scratch_is_never_read_before_it_is_written": [
+                  r"ZERO_INIT words=[1-9]\d* differ=0",
+                  r"ZERO_INIT mutant read past count: red"],
+              "a_list_of_exactly_max_live_stays_inside_its_scratch_slice": [
+                  r"MAX_LIVE_EXACT rays=640 words=[1-9]\d* guard=intact",
+                  r"MAX_LIVE_EXACT mutant shifted slice: refused"],
+          }
+          bad, checked = [], 0
+          for t, pats in tests.items():
+              log = open(f"t_{t}.log", encoding="utf-8", errors="replace").read()
+              rc = open(f"rc_{t}").read().strip()
+              if rc != "0":
+                  bad.append(f"{t}: exit {rc}")
+              if not re.search(r"test result: ok\. 1 passed; 0 failed", log):
+                  bad.append(f"{t}: not exactly one test passed")
+              if pats and f"gpu-test: ran {t}" not in log:
+                  bad.append(f"{t}: no 'gpu-test: ran' line (the device was not used)")
+              for p in pats:
+                  m = re.search(p, log)
+                  if not m:
+                      bad.append(f"{t}: no line /{p}/")
                   else:
-                      classified += 1
-          for r in (1, 2, 3):
-              k, why = classify(B, f"1_1_0_1_0_{r}")
-              print(f"CONTROL run {r}: {k} {why}")
-              if k != "correct":
-                  bad.append(f"control run {r}: {k}")
-          if "compared=64 mismatched=64" not in read(f"{B}/res_mut.txt"):
-              bad.append("mutant not caught: " + (read(f"{B}/res_mut.txt") or "no result"))
-          for i in (1, 2, 3):
-              k, why = classify(O, f"opt_cpu_{i}")
-              print(f"OPT cpu {i}: {k} {why}")
-              if k != "not run" and "STEP pipeline eval_main start" not in read(f"{O}/d_opt_cpu_{i}.log"):
-                  bad.append(f"opt cpu {i}: no pipeline start line (the build timer is not wired)")
-              if k == "not run":
-                  bad.append(f"opt cpu {i}: not run")
-          ref = open(f"{L}/out_lava_stub.bin", "rb").read() if os.path.exists(f"{L}/out_lava_stub.bin") else b""
-          if not ref or len(ref) % 64:
-              bad.append(f"lavapipe stub output {len(ref)} bytes: nothing to compare the optimised stub with")
-          for i in (1, 2, 3):
-              k, why = classify(O, f"opt_stub_{i}")
-              p = f"{O}/out_opt_stub_{i}.bin"
-              got = open(p, "rb").read() if os.path.exists(p) else b""
-              if k == "not run":
-                  bad.append(f"opt stub {i}: not run")
-              if ref and len(got) == len(ref):
-                  n, diff = len(ref) // 64, 0
-                  for j in range(n):
-                      a = struct.unpack("<4f", ref[64 * j:64 * j + 16]); b = struct.unpack("<4f", got[64 * j:64 * j + 16])
-                      if a[1] != b[1] or abs(a[0] - b[0]) > 1e-3:
-                          diff += 1
-                  print(f"OPT stub {i}: rays={n} differ from lavapipe={diff} {why}")
-              else:
-                  print(f"OPT stub {i}: {k}, no output to compare ({len(got)} bytes) {why}")
-          fx = read(f"{O}/fxcopt.txt")
-          for e in ("eval_main", "march_main"):
-              m = re.search(rf"FXCOPT entry={e} rc=(\d+) ms=(\d+).*", fx)
-              print(m.group(0) if m else f"FXCOPT entry={e}: not run")
-              if not m:
-                  bad.append(f"FXC alone on {e}: not run")
-              elif m.group(1) not in ("0", "124"):
-                  bad.append(f"FXC alone on {e}: rc={m.group(1)} (a compile error, not a time): {read(f'{O}/odump/{e}_fxc.txt')[:200]}")
-          print(f"bisect cases classified: {classified} of {3 * len(steps)}")
-          if classified != 3 * len(steps):
-              bad.append("not every bisect case classified")
+                      print("OK", m.group(0)); checked += 1
+          print(f"checked lines: {checked}")
+          if checked == 0:
+              bad.append("0 lines checked")
           for b in bad:
               print("FAIL", b)
           sys.exit(1 if bad else 0)
           PY
+      - name: Logs
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: teeth-logs
+          path: |
+            t_*.log
+            rc_*
+          retention-days: 30
