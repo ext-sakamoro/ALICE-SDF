@@ -4151,8 +4151,19 @@ mod tests {
                 vec![Vec3::new(-5.0, 0.003, 0.02)],
             )
         } else {
-            stack_and_rays(2_000)
+            let (stack, os) = stack_and_rays(2_000);
+            // run 20 arm c: ALICE_SDF_DIAG_FIELD=stack64 marches the 64-sheet stack (max_live exactly 64) with the same rays
+            match std::env::var("ALICE_SDF_DIAG_FIELD").as_deref() {
+                Ok("stack64") => (square_stack(64, 0.001), os),
+                Ok(other) => panic!("ALICE_SDF_DIAG_FIELD={other}: unknown field"),
+                Err(_) => (stack, os),
+            }
         };
+        step(&format!(
+            "field sheets={} rays={}",
+            f.sheets.len(),
+            os.len()
+        ));
         for (si, sh) in f.sheets.iter().enumerate() {
             for (li, lv) in sh.levels.iter().enumerate() {
                 for (ci, ch) in lv.channels.iter().enumerate() {
@@ -4639,6 +4650,23 @@ mod tests {
                     out.matches(&format!("<u32, {m}>")).count()
                         + out.matches(&format!("<f32, {m}>")).count()
                 );
+                // run 20 arm c mutants (the lavapipe teeth's two, on WARP): sign = the previous g read with its sign
+                // flipped; slice = the per-ray slice base never set (every ray on one slice)
+                let (from, to) = match std::env::var("ALICE_SDF_DIAG_LIST_MUT").as_deref() {
+                    Err(_) => (String::new(), String::new()),
+                    Ok("sign") => (
+                        "fn prev_g_get(j: u32) -> f32 { return bitcast<f32>(SCR[scr_at(2u, j)]); }".to_string(),
+                        "fn prev_g_get(j: u32) -> f32 { return bitcast<f32>(SCR[scr_at(2u, j)] ^ 0x80000000u); }"
+                            .to_string(),
+                    ),
+                    Ok("slice") => ("    scr_base = i * (SCR_REGIONS * MAX_LIVE);\n".to_string(), String::new()),
+                    Ok(other) => panic!("ALICE_SDF_DIAG_LIST_MUT={other}: unknown mutant"),
+                };
+                if !from.is_empty() {
+                    assert_eq!(out.matches(&from).count(), 1, "list mutant anchor");
+                    out = out.replace(&from, &to);
+                    eprintln!("STEP list mutant applied");
+                }
             }
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -4656,16 +4684,22 @@ mod tests {
                     )
                     .validate(&module)
                     .expect("dump: validate");
-                    let opts = naga::back::hlsl::Options {
-                        shader_model: naga::back::hlsl::ShaderModel::V5_1,
-                        ..Default::default()
-                    };
-                    let mut hlsl = String::new();
-                    naga::back::hlsl::Writer::new(&mut hlsl, &opts)
-                        .write(&module, &info, None)
-                        .expect("dump: hlsl");
-                    std::fs::write(format!("{dir}/march.hlsl"), &hlsl).expect("dump hlsl");
-                    eprintln!("STEP dump hlsl {} chars", hlsl.len());
+                    // SM 5.1 for FXC (the default compiler); run 20 arm a: SM 6.0 for DXC, timed on its own
+                    for (sm, file) in [
+                        (naga::back::hlsl::ShaderModel::V5_1, "march.hlsl"),
+                        (naga::back::hlsl::ShaderModel::V6_0, "march_sm60.hlsl"),
+                    ] {
+                        let opts = naga::back::hlsl::Options {
+                            shader_model: sm,
+                            ..Default::default()
+                        };
+                        let mut hlsl = String::new();
+                        naga::back::hlsl::Writer::new(&mut hlsl, &opts)
+                            .write(&module, &info, None)
+                            .expect("dump: hlsl");
+                        std::fs::write(format!("{dir}/{file}"), &hlsl).expect("dump hlsl");
+                        eprintln!("STEP dump hlsl {file} {} chars", hlsl.len());
+                    }
                 }
                 // run 11: ALICE_SDF_DIAG_DUMP_ONLY=1 stops after the dump, before any shader reaches the device, so
                 // FXC's slot count can be printed before the case runs
@@ -4797,7 +4831,11 @@ mod tests {
                 step(&format!("cpu compare {k} rays"));
                 let r = g.march_batch_decided(&os[..k], -Vec3::Z, 10.0);
                 match r {
-                    Err(e) => step(&format!("cpu march error {e}")),
+                    Err(e) => {
+                        step(&format!("cpu march error {e}"));
+                        // run 20: an error is a result line of its own (the judge keeps it apart from a crash)
+                        result = format!("ERR {e:?}");
+                    }
                     Ok(gpu) => {
                         let steps = crate::sheet_field::decided_steps(10.0).unwrap();
                         let (mut compared, mut hits, mut bad) = (0usize, 0usize, 0usize);

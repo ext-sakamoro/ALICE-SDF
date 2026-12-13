@@ -656,7 +656,10 @@ impl GpuContext {
     ) -> Result<(), GpuError> {
         // wip branch only: ALICE_SDF_DIAG_POLL_LOG times every poll call and the abandon; a watcher prints every 30 s
         // how many calls ran, the longest, the total time inside poll, and how long the current call has run
-        #[allow(clippy::disallowed_methods, reason = "wip diagnostic: reads the environment")]
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "wip diagnostic: reads the environment"
+        )]
         let diag = std::env::var_os("ALICE_SDF_DIAG_POLL_LOG").is_some();
         if !diag {
             let waited = wait_until(
@@ -683,7 +686,11 @@ impl GpuContext {
                     if now / 30_000 > last {
                         last = now / 30_000;
                         let cur = st[3].load(Ordering::Relaxed);
-                        let in_call = if cur == 0 { 0 } else { now.saturating_sub(cur - 1) };
+                        let in_call = if cur == 0 {
+                            0
+                        } else {
+                            now.saturating_sub(cur - 1)
+                        };
                         eprintln!(
                             "POLL t={}s calls={} max_ms={} total_poll_ms={} in_call_ms={in_call}",
                             now / 1000,
