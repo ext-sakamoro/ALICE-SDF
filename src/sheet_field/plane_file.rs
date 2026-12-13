@@ -41,7 +41,7 @@ use super::plane_cell::{
     take_near_counts, Built, Combine, Face, Plane, PlaneRecord, RimPlane, RimSeg, RimSide, D_MAX,
     MAX_PLANES, MAX_RIMS,
 };
-use super::Sheet;
+use super::{Sheet, BRICK};
 use crate::provenance::{Provenance, StoredForm};
 
 /// The 4 bytes an ASPL file starts with.
@@ -828,7 +828,7 @@ pub fn sheet_cells_to(
     eps: f64,
     d_max: u32,
 ) -> Result<(Vec<SheetCell>, [usize; 3]), AsplError> {
-    gather_cells(geom, sheet, eps, &|f, r, lo, hi| {
+    gather_cells(geom, sheet, eps, &move |f, r, lo, hi| {
         super::plane_cell::build_cell_to(f, r, lo, hi, 0, d_max)
     })
 }
