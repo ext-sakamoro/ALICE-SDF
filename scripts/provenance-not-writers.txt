@@ -76,3 +76,6 @@ examples/unreal_corpus_oracle.rs::main writes a test fixture, not a stored form 
 examples/support/stored_text.rs::write_fragment_text writes a fragment pasted into a host file or graph (no entry point, so no identifier by the shader rule) and refuses text that carries the key
 src/bin/main.rs::cmd_texture_fit delegates to save_texture_fit; the shader file is the generate_shader fragment, no entry point, no identifier by the shader rule
 examples/askc_build.rs::main delegates to write_askc
+examples/aspl_build.rs::main delegates to write_aspl
+examples/plane_census.rs::main writes the census error list, a diagnostic text that no reader loads
+src/sheet_field/plane_file.rs::level_index_digest returns the digest of a level index that a writer stores, writes nothing itself

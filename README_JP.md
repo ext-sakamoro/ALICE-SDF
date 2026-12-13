@@ -335,7 +335,7 @@ ALICE-Law の `scripts/gen-law-readme-block.py` が ALICE-Law `616619eb636d` と
 | G12 public-repo-text-rules | 適合 | the CI job fetches ALICE-Law's own scripts/public_text_check.py at the revision named in .github/public-text-pin and refuses it unless its SHA-256 is the one … |
 | G13 no-unspecified-order | 適合 | the hash collections are used only through the wrappers, whose aggregates do not depend on the order (integer counts and sums, Ord maxima, key-ordered … |
 | G14 float-environment-invariants | 適合 | the Cargo.toml comment that suggests target-cpu=native to users is a comment, which the guard blanks; nothing sets it |
-| G15 surface-claims | 未申告 |  |
+| G15 surface-claims | 未確認 | not adopted yet: Cargo.toml declares [package.metadata.alice] surfaces and README / README_JP carry the surfaces table, but no workflow under .github/workflows … |
 
 ### feature と保証の範囲
 

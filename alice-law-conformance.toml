@@ -207,3 +207,11 @@ mutant = "measured 2026-10-17, reverted: RUSTFLAGS: \"-C target-cpu=native\" add
 since = ""
 note = "the Cargo.toml comment that suggests target-cpu=native to users is a comment, which the guard blanks; nothing sets it"
 reference_repo = "ALICE-DB"
+
+[G15]
+status = "unverified"
+evidence = []
+mutant = ""
+since = ""
+note = "not adopted yet: Cargo.toml declares [package.metadata.alice] surfaces and README / README_JP carry the surfaces table, but no workflow under .github/workflows runs ALICE-Law's scripts/surface_claims_check.py (no CI step), and ALICE-Law's conformance/surface-claims-baseline.toml holds this repository at ci-not-run 2"
+reference_repo = "ALICE-Law"

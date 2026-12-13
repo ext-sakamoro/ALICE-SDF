@@ -29,12 +29,20 @@
 //! bricks not ascending, an empty mask, a wrong `first`; cell counts or offsets that do not match; bytes after the
 //! last sheet.
 
-use glam::DVec3;
+use std::io::{self, Write};
 
+use glam::DVec3;
+use rayon::prelude::*;
+use sha2::{Digest, Sha256};
+
+use super::kink_build::{brick_cell, cell_box, record_cells, SheetGeom};
 use super::plane_cell::{
-    cell_centre_size, child_box, dequantise, oct_code_is_canonical, quantise, Built, Combine,
-    Plane, PlaneRecord, RimPlane, RimSide, D_MAX, MAX_PLANES, MAX_RIMS,
+    build_cell, cell_centre_size, child_box, dequantise, oct_code_is_canonical, quantise,
+    take_near_counts, Built, Combine, Face, Plane, PlaneRecord, RimPlane, RimSeg, RimSide, D_MAX,
+    MAX_PLANES, MAX_RIMS,
 };
+use super::Sheet;
+use crate::provenance::{Provenance, StoredForm};
 
 /// The 4 bytes an ASPL file starts with.
 pub const ASPL_MAGIC: [u8; 4] = *b"ASPL";
@@ -215,7 +223,7 @@ fn paired(pairing: &[u8], i: usize) -> usize {
 
 impl CellTree {
     /// The stored form of a built cell `lo`..`hi`: `None` when no face crosses it, an error for a build error (never
-    /// a fallback, design note item 5) or a record past the file's limits.
+    /// a fallback) or a record past the file's limits.
     ///
     /// # Errors
     /// A [`Built::Error`] leaf, a tree deeper than [`D_MAX`], a record over [`MAX_PLANES`] or [`MAX_RIMS`], a combine
@@ -289,7 +297,7 @@ impl CellTree {
     /// # Errors
     /// A leaf whose counts or combines the file cannot hold (only a hand-made [`LeafCodes`]; trees from
     /// [`Self::from_built`] and [`Self::from_bytes`] were checked when they were made).
-    pub fn to_bytes(&self) -> Result<Vec<u8>, AsplError> {
+    pub(crate) fn to_bytes(&self) -> Result<Vec<u8>, AsplError> {
         let mut out = Vec::new();
         self.write(&mut out)?;
         Ok(out)
@@ -505,11 +513,10 @@ pub struct AsplSheet {
     pub levels: Vec<Vec<AsplBrick>>,
 }
 
-/// A whole ASPL file.
+/// A whole ASPL file as read: the reader has checked that it was written under this crate's semantics identifier (or
+/// one it still reproduces).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AsplFile {
-    /// The semantics identifier the file was written under.
-    pub semantics: [u8; 32],
     /// The sheets, in the field's order.
     pub sheets: Vec<AsplSheet>,
 }
@@ -527,68 +534,91 @@ fn u32_at(bytes: &[u8], pos: &mut usize) -> Result<u32, AsplError> {
     Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
 }
 
-impl AsplFile {
-    /// The file's bytes.
-    ///
-    /// # Errors
-    /// Bricks not ascending in a level, an empty mask, a mask whose bit count differs from its cells, a leaf the file
-    /// cannot hold, or a count over `u32`.
-    pub fn to_bytes(&self) -> Result<Vec<u8>, AsplError> {
-        let mut out = Vec::new();
-        out.extend_from_slice(&ASPL_MAGIC);
-        out.extend_from_slice(&ASPL_VERSION.to_le_bytes());
-        out.extend_from_slice(&self.semantics);
-        out.extend_from_slice(&u32_of(self.sheets.len(), "sheets")?.to_le_bytes());
-        for sh in &self.sheets {
-            out.extend_from_slice(&sh.digest);
-            out.extend_from_slice(&u32_of(sh.levels.len(), "levels")?.to_le_bytes());
-            let mut streams: Vec<Vec<u8>> = Vec::new();
-            for lv in &sh.levels {
-                out.extend_from_slice(&u32_of(lv.len(), "bricks")?.to_le_bytes());
-                for (i, br) in lv.iter().enumerate() {
-                    if i > 0 && lv[i - 1].brick >= br.brick {
-                        return err(format!(
-                            "bricks {} then {} not ascending",
-                            lv[i - 1].brick,
-                            br.brick
-                        ));
-                    }
-                    if popcount(&br.mask) == 0 || popcount(&br.mask) != br.cells.len() {
-                        return err(format!(
-                            "brick {}: mask of {} bits for {} cells",
-                            br.brick,
-                            popcount(&br.mask),
-                            br.cells.len()
-                        ));
-                    }
-                    out.extend_from_slice(&br.brick.to_le_bytes());
-                    for w in br.mask {
-                        out.extend_from_slice(&w.to_le_bytes());
-                    }
-                    out.extend_from_slice(&u32_of(streams.len(), "first")?.to_le_bytes());
-                    for t in &br.cells {
-                        streams.push(t.to_bytes()?);
-                    }
+/// Write the ASPL file of `sheets` (one per sheet of the ASHF file, in its order) under this crate's semantics
+/// identifier; returns the bytes written.
+///
+/// # Errors
+/// [`io::ErrorKind::InvalidData`] carrying the [`AsplError`] for bricks not ascending in a level, an empty mask, a
+/// mask whose bit count differs from its cells, a leaf the file cannot hold or a count over `u32` (nothing is written
+/// then); the writer's own errors.
+pub fn write_aspl<W: Write>(w: &mut W, sheets: &[AsplSheet]) -> io::Result<u64> {
+    write_aspl_with_provenance(w, sheets, &Provenance::sdf())
+}
+
+/// [`write_aspl`] with the caller's semantics identifier in the header.
+///
+/// # Errors
+/// As [`write_aspl`].
+pub fn write_aspl_with_provenance<W: Write>(
+    w: &mut W,
+    sheets: &[AsplSheet],
+    provenance: &Provenance,
+) -> io::Result<u64> {
+    let bytes = encode(sheets, &provenance.slot_for(StoredForm::PlaneRecords))
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    w.write_all(&bytes)?;
+    Ok(bytes.len() as u64)
+}
+
+/// The file's bytes under the identifier `id`.
+fn encode(sheets: &[AsplSheet], id: &[u8; 32]) -> Result<Vec<u8>, AsplError> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&ASPL_MAGIC);
+    out.extend_from_slice(&ASPL_VERSION.to_le_bytes());
+    out.extend_from_slice(id);
+    out.extend_from_slice(&u32_of(sheets.len(), "sheets")?.to_le_bytes());
+    for sh in sheets {
+        out.extend_from_slice(&sh.digest);
+        out.extend_from_slice(&u32_of(sh.levels.len(), "levels")?.to_le_bytes());
+        let mut streams: Vec<Vec<u8>> = Vec::new();
+        for lv in &sh.levels {
+            out.extend_from_slice(&u32_of(lv.len(), "bricks")?.to_le_bytes());
+            for (i, br) in lv.iter().enumerate() {
+                if i > 0 && lv[i - 1].brick >= br.brick {
+                    return err(format!(
+                        "bricks {} then {} not ascending",
+                        lv[i - 1].brick,
+                        br.brick
+                    ));
+                }
+                if popcount(&br.mask) == 0 || popcount(&br.mask) != br.cells.len() {
+                    return err(format!(
+                        "brick {}: mask of {} bits for {} cells",
+                        br.brick,
+                        popcount(&br.mask),
+                        br.cells.len()
+                    ));
+                }
+                out.extend_from_slice(&br.brick.to_le_bytes());
+                for w in br.mask {
+                    out.extend_from_slice(&w.to_le_bytes());
+                }
+                out.extend_from_slice(&u32_of(streams.len(), "first")?.to_le_bytes());
+                for t in &br.cells {
+                    streams.push(t.to_bytes()?);
                 }
             }
-            out.extend_from_slice(&u32_of(streams.len(), "cells")?.to_le_bytes());
-            let mut off = 0usize;
-            for s in &streams {
-                out.extend_from_slice(&u32_of(off, "offset")?.to_le_bytes());
-                off += s.len();
-            }
-            out.extend_from_slice(&u32_of(off, "stream bytes")?.to_le_bytes());
-            for s in &streams {
-                out.extend_from_slice(s);
-            }
         }
-        Ok(out)
+        out.extend_from_slice(&u32_of(streams.len(), "cells")?.to_le_bytes());
+        let mut off = 0usize;
+        for s in &streams {
+            out.extend_from_slice(&u32_of(off, "offset")?.to_le_bytes());
+            off += s.len();
+        }
+        out.extend_from_slice(&u32_of(off, "stream bytes")?.to_le_bytes());
+        for s in &streams {
+            out.extend_from_slice(s);
+        }
     }
+    Ok(out)
+}
 
+impl AsplFile {
     /// The file `bytes` hold.
     ///
     /// # Errors
-    /// A wrong magic or version, and every reader check of the module docs; the whole file is refused.
+    /// A wrong magic or version, an identifier other than this crate's (or one it still reproduces), and every
+    /// reader check of the module docs; the whole file is refused.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, AsplError> {
         let mut pos = 0usize;
         if take(bytes, &mut pos, 4)? != ASPL_MAGIC {
@@ -600,8 +630,10 @@ impl AsplFile {
                 "version {version}, this reader takes {ASPL_VERSION}"
             ));
         }
-        let mut semantics = [0u8; 32];
-        semantics.copy_from_slice(take(bytes, &mut pos, 32)?);
+        let mut id = [0u8; 32];
+        id.copy_from_slice(take(bytes, &mut pos, 32)?);
+        crate::provenance::sdf_load_verdict(Some(id), "ASPL", false)
+            .map_err(|e| AsplError(format!("semantics identifier: {e}")))?;
         let n_sheets = u32_at(bytes, &mut pos)?;
         let mut sheets = Vec::new();
         for si in 0..n_sheets {
@@ -610,7 +642,7 @@ impl AsplFile {
         if pos != bytes.len() {
             return err(format!("{} bytes after the last sheet", bytes.len() - pos));
         }
-        Ok(Self { semantics, sheets })
+        Ok(Self { sheets })
     }
 }
 
@@ -691,6 +723,312 @@ fn read_sheet(bytes: &[u8], pos: &mut usize, si: u32) -> Result<AsplSheet, AsplE
         })
         .collect();
     Ok(AsplSheet { digest, levels })
+}
+
+/// The digest of a sheet's level index (per level: `lo` and `h` as f32 bits, `nb`, the dense brick index), which an
+/// ASPL sheet stores so that a reader refuses records built on another field.
+#[must_use]
+pub fn level_index_digest(sheet: &Sheet) -> [u8; 32] {
+    let mut d = Sha256::new();
+    d.update(b"ASPL level index v1");
+    d.update((sheet.levels.len() as u64).to_le_bytes());
+    for lv in &sheet.levels {
+        for v in [lv.lo.x, lv.lo.y, lv.lo.z, lv.h] {
+            d.update(v.to_bits().to_le_bytes());
+        }
+        for n in lv.nb {
+            d.update(n.to_le_bytes());
+        }
+        d.update((lv.index.len() as u64).to_le_bytes());
+        for k in &lv.index {
+            d.update(k.to_le_bytes());
+        }
+    }
+    d.finalize().into()
+}
+
+/// A sheet's faces and rim segments as the plane builder takes them: each rim edge with its one face (the face holding
+/// both ends), that face's normal and its third corner.
+///
+/// # Errors
+/// A rim edge no face holds.
+pub fn sheet_faces(geom: &SheetGeom) -> Result<(Vec<Face>, Vec<RimSeg>), AsplError> {
+    let face = |t: &[u32; 3]| {
+        Face::new(
+            geom.verts[t[0] as usize],
+            geom.verts[t[1] as usize],
+            geom.verts[t[2] as usize],
+        )
+    };
+    let faces: Vec<Face> = geom.faces.iter().map(face).collect();
+    let segs = geom
+        .rim
+        .iter()
+        .map(|e| {
+            let t = geom
+                .faces
+                .iter()
+                .find(|t| t.contains(&e[0]) && t.contains(&e[1]))
+                .ok_or_else(|| AsplError(format!("rim edge {e:?} without its face")))?;
+            let third = t
+                .iter()
+                .find(|&&v| v != e[0] && v != e[1])
+                .ok_or_else(|| AsplError(format!("rim edge {e:?}: a degenerate face {t:?}")))?;
+            Ok(RimSeg {
+                a: geom.verts[e[0] as usize],
+                b: geom.verts[e[1] as usize],
+                n: face(t).n,
+                inner: geom.verts[*third as usize],
+            })
+        })
+        .collect::<Result<_, AsplError>>()?;
+    Ok((faces, segs))
+}
+
+/// One record cell of a sheet as the build made it: where it is, its box ([`cell_box`]) and its tree.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SheetCell {
+    /// The level.
+    pub level: usize,
+    /// The active brick.
+    pub brick: usize,
+    /// The cell in the brick (`x * 64 + y * 8 + z`).
+    pub cell: usize,
+    /// The box's lower corner.
+    pub lo: DVec3,
+    /// The box's upper corner.
+    pub hi: DVec3,
+    /// What the build made of the box.
+    pub built: Built,
+}
+
+/// The record cells of a sheet ([`record_cells`]) built to [`D_MAX`], the depth the file holds, in index order; and the
+/// near-ordering counts of the build (seen, resolved, refused).
+///
+/// # Errors
+/// As [`sheet_faces`].
+pub fn sheet_cells(
+    geom: &SheetGeom,
+    sheet: &Sheet,
+    eps: f64,
+) -> Result<(Vec<SheetCell>, [usize; 3]), AsplError> {
+    gather_cells(geom, sheet, eps, &|f, r, lo, hi| {
+        build_cell(f, r, lo, hi, 0)
+    })
+}
+
+/// [`sheet_cells`] split to `d_max` instead of [`D_MAX`] (a census measures what a deeper split resolves; such cells
+/// are not written).
+///
+/// # Errors
+/// As [`sheet_faces`].
+pub fn sheet_cells_to(
+    geom: &SheetGeom,
+    sheet: &Sheet,
+    eps: f64,
+    d_max: u32,
+) -> Result<(Vec<SheetCell>, [usize; 3]), AsplError> {
+    gather_cells(geom, sheet, eps, &|f, r, lo, hi| {
+        super::plane_cell::build_cell_to(f, r, lo, hi, 0, d_max)
+    })
+}
+
+type BuildFn = dyn Fn(&[Face], &[RimSeg], DVec3, DVec3) -> Built + Sync;
+
+fn gather_cells(
+    geom: &SheetGeom,
+    sheet: &Sheet,
+    eps: f64,
+    build: &BuildFn,
+) -> Result<(Vec<SheetCell>, [usize; 3]), AsplError> {
+    let (faces, segs) = sheet_faces(geom)?;
+    let out: Vec<(SheetCell, [usize; 3])> = record_cells(geom, sheet, eps)
+        .into_par_iter()
+        .map(|(level, brick, g)| {
+            let (lo, hi) = cell_box(&sheet.levels[level], g);
+            let near: Vec<Face> = faces
+                .iter()
+                .filter(|f| {
+                    let mn = f.v[0].min(f.v[1]).min(f.v[2]);
+                    let mx = f.v[0].max(f.v[1]).max(f.v[2]);
+                    mn.cmple(hi).all() && mx.cmpge(lo).all()
+                })
+                .copied()
+                .collect();
+            let rs: Vec<RimSeg> = segs
+                .iter()
+                .filter(|r| r.a.min(r.b).cmple(hi).all() && r.a.max(r.b).cmpge(lo).all())
+                .copied()
+                .collect();
+            // the counts are per thread: clear what an earlier task on this thread left, then take this cell's
+            take_near_counts();
+            let built = build(&near, &rs, lo, hi);
+            let near_counts = take_near_counts();
+            let b = BRICK as i64;
+            let c = g.map(|q| q.rem_euclid(b) as usize);
+            let cell = SheetCell {
+                level,
+                brick,
+                cell: (c[0] * BRICK + c[1]) * BRICK + c[2],
+                lo,
+                hi,
+                built,
+            };
+            (cell, near_counts)
+        })
+        .collect();
+    let mut near = [0usize; 3];
+    for (_, n) in &out {
+        for (t, v) in near.iter_mut().zip(n) {
+            *t += v;
+        }
+    }
+    Ok((out.into_iter().map(|(c, _)| c).collect(), near))
+}
+
+impl AsplSheet {
+    /// The stored form of a sheet's built record cells (in index order, as [`sheet_cells`] gives them) on `sheet`'s
+    /// level index: a cell no face crosses is left out of its brick's mask.
+    ///
+    /// # Errors
+    /// Every cell the file cannot hold (a build error leaf: never a fallback), listed with its place; cells
+    /// out of index order or on a level the sheet does not have.
+    pub fn from_cells(sheet: &Sheet, cells: &[SheetCell]) -> Result<Self, AsplError> {
+        let mut levels: Vec<Vec<AsplBrick>> = vec![Vec::new(); sheet.levels.len()];
+        let mut refused = Vec::new();
+        let mut last: Option<(usize, usize, usize)> = None;
+        for c in cells {
+            let key = (c.level, c.brick, c.cell);
+            if last.is_some_and(|l| l >= key) || c.level >= levels.len() {
+                return err(format!(
+                    "cell {key:?} out of index order or past the levels"
+                ));
+            }
+            last = Some(key);
+            let tree = match CellTree::from_built(&c.built, c.lo, c.hi) {
+                Ok(Some(t)) => t,
+                Ok(None) => continue,
+                Err(e) => {
+                    refused.push(format!(
+                        "level {} brick {} cell {} at {:?}: {}",
+                        c.level, c.brick, c.cell, c.lo, e.0
+                    ));
+                    continue;
+                }
+            };
+            let brick = u32_of(c.brick, "brick")?;
+            let lv = &mut levels[c.level];
+            if lv.last().is_none_or(|b| b.brick != brick) {
+                lv.push(AsplBrick {
+                    brick,
+                    mask: [0; 16],
+                    cells: Vec::new(),
+                });
+            }
+            let Some(br) = lv.last_mut() else {
+                return err("a brick just pushed is missing");
+            };
+            br.mask[c.cell / 32] |= 1 << (c.cell % 32);
+            br.cells.push(tree);
+        }
+        if !refused.is_empty() {
+            return err(format!(
+                "{} cells the file cannot hold: {}",
+                refused.len(),
+                refused.join("; ")
+            ));
+        }
+        Ok(Self {
+            digest: level_index_digest(sheet),
+            levels,
+        })
+    }
+
+    /// Every stored cell with its box on `sheet`'s level index ([`cell_box`]), in file order.
+    ///
+    /// # Errors
+    /// A digest or level count other than the sheet's (records built on another field), or a brick the level does not
+    /// have.
+    pub fn cell_boxes(&self, sheet: &Sheet) -> Result<Vec<(DVec3, DVec3, &CellTree)>, AsplError> {
+        if self.digest != level_index_digest(sheet) || self.levels.len() != sheet.levels.len() {
+            return err("the records were built on another level index (digest or level count)");
+        }
+        let mut out = Vec::new();
+        for (lv, bricks) in sheet.levels.iter().zip(&self.levels) {
+            for br in bricks {
+                let mut trees = br.cells.iter();
+                for cell in
+                    (0..BRICK * BRICK * BRICK).filter(|c| br.mask[c / 32] >> (c % 32) & 1 == 1)
+                {
+                    let g = brick_cell(lv, br.brick as usize, cell).ok_or_else(|| {
+                        AsplError(format!("brick {} is not active on its level", br.brick))
+                    })?;
+                    let (lo, hi) = cell_box(lv, g);
+                    let t = trees.next().ok_or_else(|| {
+                        AsplError(format!("brick {}: fewer trees than mask bits", br.brick))
+                    })?;
+                    out.push((lo, hi, t));
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// Compare a built tree with the tree a file read back as, in the cell `lo`..`hi`: the same shape, every plane (surface
+/// and rim) bit-equal, the same combines and pairings, and at the 5 x 5 x 5 points of every leaf the same bits of `s`
+/// and `d_b` and the same acceptance (at the cell's position bound); returns the number of points compared.
+///
+/// # Errors
+/// The first difference, with where it is.
+pub fn same_records(built: &Built, read: &Built, lo: DVec3, hi: DVec3) -> Result<usize, AsplError> {
+    let bits = |p: &Plane| [p.n.x, p.n.y, p.n.z, p.d].map(f64::to_bits);
+    match (built, read) {
+        (Built::Empty, Built::Empty) => Ok(0),
+        (Built::Split(x), Built::Split(y)) if x.len() == 8 && y.len() == 8 => {
+            let mut n = 0;
+            for (k, (x, y)) in x.iter().zip(y).enumerate() {
+                let (clo, chi) = child_box(lo, hi, k);
+                n += same_records(x, y, clo, chi)?;
+            }
+            Ok(n)
+        }
+        (Built::Record(x), Built::Record(y)) => {
+            let planes = |r: &PlaneRecord| {
+                r.planes
+                    .iter()
+                    .chain(r.rims.iter().map(|rp| &rp.plane))
+                    .map(bits)
+                    .collect::<Vec<_>>()
+            };
+            let pairs = |r: &PlaneRecord| r.rims.iter().map(|rp| rp.surface).collect::<Vec<_>>();
+            if planes(x) != planes(y)
+                || x.combine != y.combine
+                || x.rim_combine != y.rim_combine
+                || pairs(x) != pairs(y)
+            {
+                return err(format!("record at {lo:?}: {x:?} read back as {y:?}"));
+            }
+            let (_, h) = cell_centre_size(lo, hi);
+            let tau = super::plane_cell::position_bound(h);
+            let mut n = 0;
+            for i in 0..125 {
+                let t = |k: usize| k as f64 / 4.0;
+                let f = DVec3::new(t(i / 25), t((i / 5) % 5), t(i % 5));
+                let p = lo + (hi - lo) * f;
+                let (s0, s1, d0, d1) = (x.s(p), y.s(p), x.d_b(p), y.d_b(p));
+                if s0.to_bits() != s1.to_bits()
+                    || d0.to_bits() != d1.to_bits()
+                    || x.accepts(p, tau) != y.accepts(p, tau)
+                {
+                    return err(format!("at {p:?}: s {s0} / {s1}, d_b {d0} / {d1}"));
+                }
+                n += 1;
+            }
+            Ok(n)
+        }
+        _ => err(format!("cell at {lo:?}: {built:?} read back as {read:?}")),
+    }
 }
 
 #[cfg(test)]
@@ -825,7 +1163,7 @@ mod tests {
                 v.push((format!("chain {name} outline flip {flip}"), b, lo_r, hi_r));
             }
         }
-        // rim-cover cells no face crosses (design note ruling 10): the rim runs along y at x = 0 on the sheet z = 0,
+        // rim-cover cells no face crosses: the rim runs along y at x = 0 on the sheet z = 0,
         // its face on x < 0; the cell past the rim gets the extension plane z = 0, and its rim plane x = 0 is stored when
         // it is within the cell's offset range (side Planes) and not when the whole cell is past it (side Outside)
         let rim = RimSeg {
@@ -861,7 +1199,7 @@ mod tests {
         v
     }
 
-    // oracle (design note item 3): write -> read gives every plane bit-equal to the plane the certificate accepted,
+    // oracle: write -> read gives every plane bit-equal to the plane the certificate accepted,
     // and s / d_b bit-equal at the 125 grid points of every leaf; each scene builds without error, and the set holds
     // a split, a rim leaf and a two-level combine (so the round trip is not vacuous)
     #[test]
@@ -934,6 +1272,14 @@ mod tests {
     }
 
     /// A valid file of the round-trip scenes: one sheet, cells of brick 3 (level 0) and of bricks 1 and 5 (level 1).
+    /// The bytes [`write_aspl`] writes for `f`'s sheets.
+    fn file_bytes(f: &AsplFile) -> Vec<u8> {
+        let mut out = Vec::new();
+        let n = write_aspl(&mut out, &f.sheets).expect("write");
+        assert_eq!(n, out.len() as u64);
+        out
+    }
+
     fn sample() -> AsplFile {
         let trees: Vec<CellTree> = scenes()
             .iter()
@@ -964,7 +1310,6 @@ mod tests {
         let mut lv1b5 = take_n(1);
         lv1b5.push(split);
         AsplFile {
-            semantics: [7u8; 32],
             sheets: vec![AsplSheet {
                 digest: [9u8; 32],
                 levels: vec![
@@ -993,7 +1338,7 @@ mod tests {
     #[test]
     fn a_file_reads_back_as_written() {
         let f = sample();
-        let bytes = f.to_bytes().expect("write");
+        let bytes = file_bytes(&f);
         assert_eq!(AsplFile::from_bytes(&bytes).expect("read"), f);
     }
 
@@ -1017,12 +1362,12 @@ mod tests {
         STREAM_AT + get_u32(b, CELLS_AT + 4 + 4 * i) as usize
     }
 
-    // the crafted files of the reader checks (design note items 2 and 2r4): each starts from the valid sample and
+    // the crafted files of the reader checks: each starts from the valid sample and
     // breaks one thing, and must be refused by that check's own message; the layout is asserted against the sample
     // first, so a moved field fails here and not as a refusal for another reason
     #[test]
     fn crafted_files_are_refused_by_their_check() {
-        let good = sample().to_bytes().expect("write");
+        let good = file_bytes(&sample());
         assert!(AsplFile::from_bytes(&good).is_ok());
         assert_eq!(get_u32(&good, 84), 3, "brick of level 0");
         assert_eq!(get_u32(&good, 160), 1, "first brick of level 1");
@@ -1206,7 +1551,7 @@ mod tests {
         }
     }
 
-    // the writer refuses what the file cannot hold or must not hold (design note item 5: never a fallback)
+    // the writer refuses what the file cannot hold or must not hold (never a fallback)
     #[test]
     fn the_writer_refuses_errors_and_out_of_range_records() {
         let (lo, hi) = (DVec3::ZERO, DVec3::ONE);
