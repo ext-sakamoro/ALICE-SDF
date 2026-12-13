@@ -47,11 +47,11 @@
 # repeat. The stub three times with the layer on and three times with WGPU_VALIDATION=0, each repeat printing whether
 # the layer's module is loaded (gated against its arm), every output compared with lavapipe's (kind, t within 1e-3);
 # lavapipe also runs an output mutant (t + 1) that the comparison must count on every ray.
-# Run 16: in run 14 the combined bisect step (449 loops, two nesting levels, a helper, 1508 long-lived scalars)
-# reached its 300 s cap twice; every feature alone was right 3/3. The combined step and its two halves, each three
-# times with a cap derived from the march's own worst first Dispatch (382 s), a heartbeat while the device works,
-# and a TIMEOUT line when the wait runs out; the control and its mutant; and the optimised build (WGPU_DEBUG=0) in its
-# own job so one abort cannot skip the rest. A case that reaches its cap is inconclusive (slow or hung).
+# Run 17: in run 16, 449 loops at nesting depth 2 never finished in 900 s, while depth 1 at the same size did.
+# The depth-2 case is scaled (16, 32, 64, 128, 256 top-level loops) plus 64 loops at depth 3, each three times,
+# so the time of every finished case shows whether it grows smoothly (slow) or stops finishing at a size (a limit).
+# ALICE_SDF_DIAG_POLL_LOG times every device poll call and the give-up path, and prints every 30 s, which is also
+# the optimised build's heartbeat.
 # A dump-only case exits before any shader reaches the device.
 name: Shared device mutants
 on:
@@ -60,18 +60,27 @@ on:
 jobs:
   bisect:
     runs-on: windows-latest
-    # Caps, derived from measurements (runs 12/12c/14):
-    # - the march's first Dispatch took up to 382 s; every step here is at or below the combined step, which is larger
-    #   than the march (41958 /Od slots), so each case gets 900 s (2.4 x 382). The device wait inside the test is
-    #   840 s, so the test writes TIMEOUT before the outer cap kills it.
-    # - dump 300 s cap (measured < 30 s); FXC listing 600 s cap (measured 140 s for the combined step).
-    # Job time: build 5 min (measured 2 min 41 s) + per step (5 + 10 + 3 x 15 = 60 min) x 3 steps + control step
-    # (3 x 5 + mutant 5 = 20 min) = 205 min; capped at 220 with 15 min margin, above the sum of every cap.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: a
+            specs: "16,2,1,1,0 32,2,1,1,0 64,2,1,1,0"
+          - part: b
+            specs: "128,2,1,1,0 256,2,1,1,0 64,3,1,1,0"
+    # Caps, derived from measurements (runs 12/12c/14/16):
+    # - the march's first Dispatch took up to 382 s; each case gets 900 s (2.4 x 382) and a device wait of 840 s.
+    #   The wait limit counts only the pauses between polls, so a case can still reach the outer 900 s; the
+    #   ALICE_SDF_DIAG_POLL_LOG lines measure the time spent inside each poll call.
+    # - dump 300 s cap (measured < 30 s); FXC listing 600 s cap (measured 140 s for 449 loops at depth 2).
+    # Job time per part: build 5 min (measured 2 min 41 s) + 3 steps x (5 + 10 + 3 x 15) = 180 + the control step
+    # (3 x 5 + mutant 5 = 20, part a only) = 205 min; capped at 220 with 15 min margin, above the sum of every cap.
     # A case that reaches its cap is "inconclusive, slow or hung", never a crash or a wrong result.
     timeout-minutes: 220
     env:
       ALICE_GPU_SLOT: ci-hosted
       CARGO_TERM_COLOR: never
+      ALICE_SDF_DIAG_POLL_LOG: "1"
     defaults:
       run:
         shell: bash
@@ -124,17 +133,12 @@ jobs:
           echo "LISTED $v indexable_temps=${x:-none} $(grep -aoE 'dcl_temps [0-9]+' "$a" 2>/dev/null | head -1 || true) loops=$(grep -acE '^ *loop *$' "$a" 2>/dev/null || true) $(grep -aoE 'Approximately [0-9]+ instruction slots used' "$a" 2>/dev/null || echo 'no listing')"
           for r in 1 2 3; do bash case.sh "${g}_$r" 900 840000 "$t" ALICE_SDF_DIAG_BIS=$v; done
           SH
-      - name: Combined step 449,2,1,1,1508
+      - name: Steps of this part, smallest first
         if: always()
-        run: bash bstep.sh 449,2,1,1,1508 || true
-      - name: Piece 449,2,1,1,0 (no long-lived scalars)
-        if: always()
-        run: bash bstep.sh 449,2,1,1,0 || true
-      - name: Piece 449,1,1,1,1508 (no second nesting level)
-        if: always()
-        run: bash bstep.sh 449,1,1,1,1508 || true
+        run: |
+          for v in ${{ matrix.specs }}; do bash bstep.sh "$v" || true; done
       - name: Control 1,1,0,1,0 three times and its mutant
-        if: always()
+        if: always() && matrix.part == 'a'
         run: |
           t=sheet_field::gpu::tests::diag_warp_structure_bisect
           for r in 1 2 3; do bash case.sh "1_1_0_1_0_$r" 300 240000 "$t" ALICE_SDF_DIAG_BIS=1,1,0,1,0; done
@@ -143,7 +147,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: bisect-logs
+          name: bisect-logs-${{ matrix.part }}
           path: |
             build.log
             dump_*.log
@@ -155,13 +159,14 @@ jobs:
           retention-days: 30
   optimised:
     runs-on: windows-latest
-    # The optimised build (WGPU_DEBUG=0), a measurement and not the fix. Caps as in bisect: 900 s per case
+    # The optimised build (WGPU_DEBUG=0), a measurement and not the fix, now with the poll log as its heartbeat. Caps as in bisect: 900 s per case
     # (2.4 x the 382 s worst first Dispatch), the device wait 840 s. Job time: build 5 + 6 cases x 15 = 95 min;
     # capped at 110 with 15 min margin.
     timeout-minutes: 110
     env:
       ALICE_GPU_SLOT: ci-hosted
       CARGO_TERM_COLOR: never
+      ALICE_SDF_DIAG_POLL_LOG: "1"
     defaults:
       run:
         shell: bash
@@ -218,11 +223,12 @@ jobs:
           retention-days: 30
   lavapipe:
     runs-on: ubuntu-24.04
-    # run 14: build about 2 min, every bisect step under 30 s, the stub about 1 min on lavapipe; 60 min cap
+    # run 16: the lavapipe job took 5 min in all (build, four steps, the stub); seven steps here; 60 min cap
     timeout-minutes: 60
     env:
       WGPU_BACKEND: vulkan
       CARGO_TERM_COLOR: never
+      ALICE_SDF_DIAG_POLL_LOG: "1"
     defaults:
       run:
         shell: bash
@@ -251,7 +257,7 @@ jobs:
         run: |
           set +e
           F="glsl,hlsl,gpu,texture-fit"
-          for v in 449,2,1,1,1508 449,2,1,1,0 449,1,1,1,1508 1,1,0,1,0; do
+          for v in 16,2,1,1,0 32,2,1,1,0 64,2,1,1,0 128,2,1,1,0 256,2,1,1,0 64,3,1,1,0 1,1,0,1,0; do
             g=${v//,/_}; rm -f "lres_$g.txt"
             env ALICE_SDF_DIAG_BIS=$v ALICE_SDF_DIAG_RESULT_FILE="$PWD/lres_$g.txt" timeout 600 cargo test --lib --features "$F" sheet_field::gpu::tests::diag_warp_structure_bisect -- --exact --nocapture > "l_$g.log" 2>&1
             echo "lavapipe $v exit=$? $(cat "lres_$g.txt" 2>/dev/null || echo 'no result')"
@@ -283,7 +289,15 @@ jobs:
           cd art
           python3 - <<'PY'
           import os, re, struct, sys
+          import glob, shutil
           B, O, L = "bisect-logs", "optimised-logs", "lavapipe-logs"
+          os.makedirs(B, exist_ok=True)
+          for part in sorted(glob.glob("bisect-logs-*")):
+              for f in glob.glob(f"{part}/**/*", recursive=True):
+                  if os.path.isfile(f):
+                      dst = os.path.join(B, os.path.relpath(f, part))
+                      os.makedirs(os.path.dirname(dst), exist_ok=True)
+                      shutil.copy(f, dst)
           def read(p):
               try:
                   return open(p, encoding="utf-8", errors="replace").read()
@@ -295,20 +309,28 @@ jobs:
               if not log:
                   return "not run", ""
               m = re.search(r"mismatched=(\d+)", res)
+              end = re.search(r"POLL end wall_ms=(\d+) calls=(\d+) max_ms=(\d+) total_poll_ms=(\d+)", log)
+              t = f" wait_ms={end.group(1)} calls={end.group(2)} max_poll_ms={end.group(3)} total_poll_ms={end.group(4)}" if end else ""
               if m:
-                  return ("correct" if m.group(1) == "0" else "wrong"), res.strip()
+                  return ("correct" if m.group(1) == "0" else "wrong"), res.strip()[:60] + t
               if res.startswith("TIMEOUT") or rc == "124":
-                  beats = re.findall(r"STEP bis waiting (\d+)s", log)
-                  return "inconclusive (slow or hung)", f"rc={rc} last heartbeat {beats[-1] if beats else 'none'}s"
+                  beats = re.findall(r"POLL t=(\d+)s calls=(\d+) max_ms=(\d+) total_poll_ms=(\d+) in_call_ms=(\d+)", log)
+                  last = beats[-1] if beats else None
+                  why = (f"rc={rc} last poll line t={last[0]}s calls={last[1]} max_ms={last[2]} total_poll_ms={last[3]} in_call_ms={last[4]}"
+                         if last else f"rc={rc} no poll line")
+                  return "inconclusive (slow or hung)", why
               if res.startswith("ran"):
                   return "ran", res.strip()
               st = re.search(r"STATUS_[A-Z_]+|exit code: \S+", log)
               return "crash", f"rc={rc} {st.group(0) if st else ''}"
           bad, classified = [], 0
-          steps = ["449,2,1,1,1508", "449,2,1,1,0", "449,1,1,1,1508"]
+          steps = ["16,2,1,1,0", "32,2,1,1,0", "64,2,1,1,0", "128,2,1,1,0", "256,2,1,1,0", "64,3,1,1,0"]
           for v in steps + ["1,1,0,1,0"]:
               g = v.replace(",", "_")
               lr = read(f"{L}/lres_{g}.txt")
+              # the poll log must be wired: every finished lavapipe case prints its end line
+              if "POLL end wall_ms=" not in read(f"{L}/l_{g}.log"):
+                  bad.append(f"lavapipe {v}: no POLL end line (the poll timing is not wired)")
               if "compared=64 mismatched=0" not in lr:
                   bad.append(f"lavapipe {v}: {lr or 'no result'} (the CPU structure is wrong; the WARP rows are not evidence)")
           for v in steps:

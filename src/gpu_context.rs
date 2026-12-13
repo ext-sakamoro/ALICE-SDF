@@ -654,15 +654,76 @@ impl GpuContext {
         mapped: &Receiver<Result<(), wgpu::BufferAsyncError>>,
         limit: Duration,
     ) -> Result<(), GpuError> {
+        // wip branch only: ALICE_SDF_DIAG_POLL_LOG times every poll call and the abandon; a watcher prints every 30 s
+        // how many calls ran, the longest, the total time inside poll, and how long the current call has run
+        #[allow(clippy::disallowed_methods, reason = "wip diagnostic: reads the environment")]
+        let diag = std::env::var_os("ALICE_SDF_DIAG_POLL_LOG").is_some();
+        if !diag {
+            let waited = wait_until(
+                || {
+                    self.device().poll(wgpu::Maintain::Poll);
+                },
+                || mapped.try_recv().map_err(NotTaken::from),
+                std::thread::sleep,
+                limit,
+            );
+            return self.after_wait(waited, limit);
+        }
+        use std::sync::Arc;
+        let t0 = std::time::Instant::now();
+        // [calls, max_ms, total_ms, current call start in ms since t0 + 1 (0 = not in a call), done]
+        let st: Arc<[AtomicU64; 5]> = Arc::new(std::array::from_fn(|_| AtomicU64::new(0)));
+        let watch = {
+            let st = Arc::clone(&st);
+            std::thread::spawn(move || {
+                let mut last = 0u64;
+                while st[4].load(Ordering::Relaxed) == 0 {
+                    std::thread::sleep(Duration::from_millis(200));
+                    let now = t0.elapsed().as_millis() as u64;
+                    if now / 30_000 > last {
+                        last = now / 30_000;
+                        let cur = st[3].load(Ordering::Relaxed);
+                        let in_call = if cur == 0 { 0 } else { now.saturating_sub(cur - 1) };
+                        eprintln!(
+                            "POLL t={}s calls={} max_ms={} total_poll_ms={} in_call_ms={in_call}",
+                            now / 1000,
+                            st[0].load(Ordering::Relaxed),
+                            st[1].load(Ordering::Relaxed),
+                            st[2].load(Ordering::Relaxed)
+                        );
+                    }
+                }
+            })
+        };
         let waited = wait_until(
             || {
+                let start = t0.elapsed().as_millis() as u64;
+                st[3].store(start + 1, Ordering::Relaxed);
                 self.device().poll(wgpu::Maintain::Poll);
+                let ms = (t0.elapsed().as_millis() as u64).saturating_sub(start);
+                st[3].store(0, Ordering::Relaxed);
+                st[0].fetch_add(1, Ordering::Relaxed);
+                st[1].fetch_max(ms, Ordering::Relaxed);
+                st[2].fetch_add(ms, Ordering::Relaxed);
             },
             || mapped.try_recv().map_err(NotTaken::from),
             std::thread::sleep,
             limit,
         );
-        self.after_wait(waited, limit)
+        let over = matches!(waited, Waited::OverLimit);
+        let a0 = std::time::Instant::now();
+        let r = self.after_wait(waited, limit);
+        st[4].store(1, Ordering::Relaxed);
+        let _ = watch.join();
+        eprintln!(
+            "POLL end wall_ms={} calls={} max_ms={} total_poll_ms={} over_limit={over} after_wait_ms={}",
+            t0.elapsed().as_millis(),
+            st[0].load(Ordering::Relaxed),
+            st[1].load(Ordering::Relaxed),
+            st[2].load(Ordering::Relaxed),
+            a0.elapsed().as_millis()
+        );
+        r
     }
 
     /// [`GpuContext::wait_for_mapping`] on `wasm32`, where the browser runs the work and this thread
