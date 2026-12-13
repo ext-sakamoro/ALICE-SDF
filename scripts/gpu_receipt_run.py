@@ -19,6 +19,12 @@ repo, tree, run_id, notebook, adapter (the speed row), run_log_sha256 (of run.lo
 count and exit code. It is written only when every suite exited 0 with at least its min passed; otherwise nothing
 is written and the exit code is 1, with each shortfall printed. A rule file with no suite or no path, or a suite
 with a min that is not a positive integer, exits with its reason.
+
+While it runs, each suite's outcome is also written as it ends, so a machine that stops mid-run leaves a readable
+record: <out>/partial/<repo>-<tree>-<run id>/ holds progress.jsonl (one JSON line at the start with the adapter row,
+then one per finished suite: suite, passed, min, rc, the sha256 of that suite's log, the UTC time; every line carries
+repo, tree and run_id) and <suite>.log, each flushed to disk before the next suite starts. The partial directory is
+never a receipt: it sits outside receipts/, it is written whatever the outcome, and nothing reads it as one.
 """
 
 from __future__ import annotations
@@ -30,6 +36,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 RULE = "scripts/gpu-receipt-suites.txt"
@@ -153,11 +160,15 @@ def main(argv: list[str]) -> int:
     print(f"gpu-receipt: adapter {row.split(chr(9))[3]} ({row.split(chr(9))[0]})")
     got: dict[str, dict] = {}
     log: list[str] = [speed_log]
+    part = partial_dir(out, a.repo, a.tree, a.run_id)
+    append_progress(part, {"repo": a.repo, "tree": a.tree, "run_id": a.run_id, "event": "start", "adapter": row,
+                           "suites": list(want)})
     for name in want:
         cmd = ["cargo", "test", "--release", "--features", "asdf,gpu", "--test", name]
         p = subprocess.run(cmd, cwd=root, env=env, capture_output=True, text=True)
         got[name] = {"passed": passed(p.stdout + p.stderr), "rc": p.returncode}
         log.append(f"$ {' '.join(cmd)}\n{p.stdout}{p.stderr}rc={p.returncode}\n")
+        write_partial_suite(part, a.repo, a.tree, a.run_id, name, want[name], got[name], log[-1])
         print(f"gpu-receipt: {name}: rc {p.returncode}, {got[name]['passed']} passed (min {want[name]})")
     why = judge(want, got)
     if why:
@@ -166,6 +177,35 @@ def main(argv: list[str]) -> int:
         return 1
     write_receipt(Path(a.out), a.repo, a.tree, a.run_id, a.notebook, row, got, "".join(log))
     return 0
+
+
+def partial_dir(out: Path, repo: str, tree: str, run_id: str) -> Path:
+    """<out>/partial/<repo>-<tree>-<run id>/, made new for the run (a run id is written once, as for the receipt)"""
+    d = out / "partial" / f"{repo}-{tree}-{run_id}"
+    d.mkdir(parents=True, exist_ok=False)
+    return d
+
+
+def _write_synced(path: Path, data: bytes, append: bool) -> None:
+    with open(path, "ab" if append else "wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def append_progress(part: Path, entry: dict) -> None:
+    """one JSON line appended to progress.jsonl, on disk before this returns"""
+    _write_synced(part / "progress.jsonl", (json.dumps(entry, sort_keys=True) + "\n").encode("utf-8"), True)
+
+
+def write_partial_suite(part: Path, repo: str, tree: str, run_id: str, name: str, min_passed: int, got: dict,
+                        text: str) -> None:
+    """the suite's log as <suite>.log, then its progress line (the log first, so a line always names a log on disk)"""
+    data = text.encode("utf-8")
+    _write_synced(part / f"{name}.log", data, False)
+    append_progress(part, {"repo": repo, "tree": tree, "run_id": run_id, "suite": name, "passed": got["passed"],
+                           "min": min_passed, "rc": got["rc"], "log_sha256": hashlib.sha256(data).hexdigest(),
+                           "utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
 
 
 def write_receipt(out: Path, repo: str, tree: str, run_id: str, notebook: str, adapter: str, got: dict,

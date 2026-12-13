@@ -56,6 +56,47 @@ class Run(unittest.TestCase):
             with self.assertRaises(FileExistsError):    # a run id is written once
                 gr.write_receipt(Path(d), "ALICE-SDF", "a" * 40, "r1", "nb1", "row", got, "x")
 
+    def test_a_stop_after_the_first_suite_leaves_its_partial_record(self):
+        # the run is stopped while the second suite runs (the free notebook can stop under a run): the first suite's
+        # progress line and log are already on disk, with the tree and the log hash; no receipt is written
+        import hashlib
+        import json
+
+        class P:
+            returncode, stdout, stderr = 0, "test result: ok. 3 passed; 0 failed\n", ""
+
+        calls = []
+
+        def fake_run(cmd, **k):
+            calls.append(cmd[-1])
+            if len(calls) == 2:
+                raise KeyboardInterrupt("the machine stopped")
+            return P()
+
+        real_run, real_row = gr.subprocess.run, gr.adapter_row
+        gr.subprocess.run = fake_run
+        gr.adapter_row = lambda root, env: ("0x10de\t0x20b5\tVulkan\tNVIDIA A100\tdrv\t326.44", "$ probe\n")
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                root, out = Path(d) / "root", Path(d) / "out"
+                (root / "scripts").mkdir(parents=True)
+                (root / "scripts" / "gpu-receipt-suites.txt").write_text("path src/**\nsuite s1 2\nsuite s2 1\n",
+                                                                          encoding="utf-8")
+                with self.assertRaises(KeyboardInterrupt):
+                    gr.main(["--tree", "b" * 40, "--repo", "ALICE-SDF", "--run-id", "r9", "--notebook", "nb",
+                             "--out", str(out), "--root", str(root)])
+                part = out / "partial" / f"ALICE-SDF-{'b' * 40}-r9"
+                lines = [json.loads(x) for x in (part / "progress.jsonl").read_text(encoding="utf-8").splitlines()]
+                self.assertEqual([x.get("event", x.get("suite")) for x in lines], ["start", "s1"])
+                self.assertTrue(all(x["tree"] == "b" * 40 and x["run_id"] == "r9" for x in lines))
+                s1 = lines[1]
+                self.assertEqual((s1["passed"], s1["min"], s1["rc"]), (3, 2, 0))
+                self.assertEqual(s1["log_sha256"], hashlib.sha256((part / "s1.log").read_bytes()).hexdigest())
+                self.assertFalse((part / "s2.log").exists())
+                self.assertFalse((out / "receipts").exists())
+        finally:
+            gr.subprocess.run, gr.adapter_row = real_run, real_row
+
     def test_a_software_adapter_gets_no_receipt(self):
         real = "0x10de\t0x20b5\tVulkan\tNVIDIA A100 80GB PCIe\t580.196.07\t326.44\t2026-11-26\tcmd"
         self.assertIsNone(gr.software_adapter(real))
