@@ -1857,13 +1857,13 @@ pub(crate) mod tests {
     /// The tolerance of a closed form on a record: the planes are quantised (design §2, bound 3), twice for safety.
     const QB: f64 = 2.0 * 3.4e-4;
 
-    pub(crate) fn quad(a: DVec3, b: DVec3, c: DVec3, d: DVec3) -> [Face; 2] {
+    pub fn quad(a: DVec3, b: DVec3, c: DVec3, d: DVec3) -> [Face; 2] {
         [Face::new(a, b, c), Face::new(a, c, d)]
     }
 
     /// A fold along the x axis: face A in z = 0 for y in [0, 1] (normal +z), face B from the fold edge at dihedral
     /// `phi` measured from A, with the normal on the same side. `convex`: B bends down (a ridge), else up (a valley).
-    pub(crate) fn fold(phi_deg: f64, convex: bool) -> Vec<Face> {
+    pub fn fold(phi_deg: f64, convex: bool) -> Vec<Face> {
         let (s, c) = alice_det_math::sin_cos64(phi_deg.to_radians());
         let dz = if convex { -s } else { s };
         let mut f = quad(
@@ -1996,7 +1996,7 @@ pub(crate) mod tests {
     /// quadrant x, y > 0 (normal +z, solid below), the box's faces x = 0 for y > 0 (normal -x) and y = 0 for x > 0
     /// (normal -y), up to z = 1. Solid = {z < 0} or {x > 0, y > 0}, so s = min(z, max(-x, -y)): the box's edge is
     /// convex, both floor edges concave. `flip` reverses every face (the complement: s = max(-z, min(x, y))).
-    pub(crate) fn box_on_floor(flip: bool) -> Vec<Face> {
+    pub fn box_on_floor(flip: bool) -> Vec<Face> {
         let v = |x: f64, y: f64, z: f64| DVec3::new(x, y, z);
         let quads = [
             quad(
@@ -2577,7 +2577,7 @@ pub(crate) mod tests {
     }
 
     /// A name, three segments (p, q, outward normal) in (u, v), and the closed form of the combine.
-    pub(crate) type Profile = (
+    pub type Profile = (
         &'static str,
         [((f64, f64), (f64, f64), (f64, f64)); 3],
         fn(f64, f64) -> f64,
@@ -2588,7 +2588,7 @@ pub(crate) mod tests {
     /// u = 1: v = H (the step, c parallel to a) or v = H + 2u (the straddle: c's line crosses a's at u = -H / 2,
     /// inside the cell, outside the region). Each: (segments (p, q, outward normal), the closed form by hand of the
     /// combine, which is min(v, max(-u, c(u, v))): a-b is concave, b-c convex, a and c do not meet in the region).
-    pub(crate) fn chain_profiles() -> [Profile; 2] {
+    pub fn chain_profiles() -> [Profile; 2] {
         const H: f64 = 0.1;
         const R5: f64 = 2.236_067_977_499_79;
         [
@@ -2614,7 +2614,7 @@ pub(crate) mod tests {
     }
 
     /// The two faces of the quad a b c d, wound so their normal points along `want`.
-    pub(crate) fn quad_to(a: DVec3, b: DVec3, c: DVec3, d: DVec3, want: DVec3) -> [Face; 2] {
+    pub fn quad_to(a: DVec3, b: DVec3, c: DVec3, d: DVec3, want: DVec3) -> [Face; 2] {
         let f = quad(a, b, c, d);
         if f[0].n.dot(want) > 0.0 {
             f
@@ -2624,7 +2624,7 @@ pub(crate) mod tests {
     }
 
     /// The grid of 5 x 5 x 5 points inside the box.
-    pub(crate) fn grid(lo: DVec3, hi: DVec3) -> Vec<DVec3> {
+    pub fn grid(lo: DVec3, hi: DVec3) -> Vec<DVec3> {
         let mut v = Vec::new();
         for i in 0..5 {
             for j in 0..5 {
@@ -2869,7 +2869,7 @@ pub(crate) mod tests {
         }
     }
 
-    pub(crate) fn layer(z: f64, up: bool) -> Vec<Face> {
+    pub fn layer(z: f64, up: bool) -> Vec<Face> {
         let (a, b, c, d) = (
             DVec3::new(-1.0, -1.0, z),
             DVec3::new(2.0, -1.0, z),
@@ -2884,7 +2884,7 @@ pub(crate) mod tests {
     }
 
     /// The cell the stacked layers are built in.
-    pub(crate) const LAYER_CELL: (DVec3, DVec3) =
+    pub const LAYER_CELL: (DVec3, DVec3) =
         (DVec3::new(0.0, 0.0, -0.05), DVec3::new(0.1, 0.1, 0.05));
 
     // two layers facing the same way 0.02 apart separate into different children once the cell is smaller than the gap
