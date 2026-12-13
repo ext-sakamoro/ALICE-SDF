@@ -96,7 +96,7 @@ pub enum CellTree {
     /// A certified record.
     Leaf(LeafCodes),
     /// Eight children, `None` where no face crosses.
-    Split(Vec<Option<CellTree>>),
+    Split(Vec<Option<Self>>),
 }
 
 /// The code of a combine over `n` planes, or why it has none.
@@ -975,9 +975,11 @@ impl AsplSheet {
     }
 }
 
-/// Compare a built tree with the tree a file read back as, in the cell `lo`..`hi`: the same shape, every plane (surface
-/// and rim) bit-equal, the same combines and pairings, and at the 5 x 5 x 5 points of every leaf the same bits of `s`
-/// and `d_b` and the same acceptance (at the cell's position bound); returns the number of points compared.
+/// Compare a built tree with the tree a file read back as, in the cell `lo`..`hi`.
+///
+/// The same shape, every plane (surface and rim) bit-equal, the same combines and pairings, and at the 5 x 5 x 5 points
+/// of every leaf the same bits of `s` and `d_b` and the same acceptance (at the cell's position bound); returns the
+/// number of points compared.
 ///
 /// # Errors
 /// The first difference, with where it is.
