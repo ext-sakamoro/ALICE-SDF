@@ -671,7 +671,7 @@ fn group(polys: Vec<(Vec<DVec3>, DVec3)>) -> Vec<Group> {
             ps.push(poly.clone());
             let pts: Vec<DVec3> = ps.iter().flatten().copied().collect();
             let pl = fit(&pts, g.nsum + *n);
-            if max_dev(&pl, &ps) <= GROUP_TOL {
+            if max_dev(&pl, &ps) <= arm_tol() {
                 g.polys = ps;
                 g.nsum += *n;
                 g.plane = pl;
@@ -694,7 +694,7 @@ fn group(polys: Vec<(Vec<DVec3>, DVec3)>) -> Vec<Group> {
 /// How far from the shared edge line of two surface planes a facet point still counts as on it: the grouping tolerance
 /// plus how far quantisation can move a plane in a cell of size `h`.
 fn edge_band(h: f64) -> f64 {
-    GROUP_TOL + position_bound(h)
+    arm_tol() + position_bound(h)
 }
 
 /// `poly` where `lo_t <= d . x <= hi_t`.
@@ -788,9 +788,9 @@ fn edge_convexity(
     let mut side = |piece: &[DVec3], other: &Plane| {
         for v in piece {
             let e = other.eval(*v);
-            below &= e <= GROUP_TOL;
-            above &= e >= -GROUP_TOL;
-            reach |= e.abs() > GROUP_TOL;
+            below &= e <= arm_tol();
+            above &= e >= -arm_tol();
+            reach |= e.abs() > arm_tol();
         }
     };
     for (ka, (a0, a1)) in &sa {
@@ -861,9 +861,9 @@ fn parallel_convexity(
     for (es, other) in [(ea, pb), (eb, pa)] {
         for v in es.iter().flatten() {
             let e = other.eval(*v);
-            below &= e <= GROUP_TOL;
-            above &= e >= -GROUP_TOL;
-            reach |= e.abs() > GROUP_TOL;
+            below &= e <= arm_tol();
+            above &= e >= -arm_tol();
+            reach |= e.abs() > arm_tol();
         }
     }
     if !reach {
@@ -1072,7 +1072,7 @@ type NearOrdering = (Vec<u8>, Vec<(DVec3, f64)>);
 /// is positive. With the certificate's margin m = [`EPS_SEAM`] / 4: over m it is held, under -m it is absent, and
 /// within m of empty it is near: [`same_function`] then compares the two picks on it by how far apart they can be.
 fn orderings_in_box(planes: &[Plane], lo: DVec3, hi: DVec3) -> Orderings {
-    let m = EPS_SEAM / 4.0;
+    let m = arm_tol();
     let perms: &[&[u8]] = match planes.len() {
         1 => &[&[0]],
         2 => &[&[0, 1], &[1, 0]],
@@ -1190,7 +1190,7 @@ fn region_vertices(cuts: &[(DVec3, f64)], lo: DVec3, hi: DVec3) -> Vec<DVec3> {
 /// B: the largest |p_i - p_j| over the part of the box where every gap of a near ordering is at least -m (the vertices
 /// of [`region_vertices`], an affine function's extremes over a polytope being at its vertices).
 fn pick_distance(pi: &Plane, pj: &Plane, gaps: &[(DVec3, f64)], lo: DVec3, hi: DVec3) -> f64 {
-    let m = EPS_SEAM / 4.0;
+    let m = arm_tol();
     let cuts: Vec<(DVec3, f64)> = gaps.iter().map(|g| (g.0, g.1 - m)).collect();
     region_vertices(&cuts, lo, hi)
         .into_iter()
@@ -1201,7 +1201,16 @@ fn pick_distance(pi: &Plane, pj: &Plane, gaps: &[(DVec3, f64)], lo: DVec3, hi: D
 /// Whether a pick distance `d` counts as within the certificate's margin m: d + [`R_PICK`] <= m, so a `d` within the
 /// rounding bound of m is refused.
 fn within_margin(d: f64) -> bool {
-    d + R_PICK <= EPS_SEAM / 4.0
+    d + R_PICK <= arm_tol()
+}
+
+/// MEASUREMENT ARM (never landed): A' margin m(h) = min(EPS_SEAM / 4, K h) for the cell being built.
+const ARM_K: f64 = 5.5e-3;
+thread_local! {
+    static ARM_H: std::cell::Cell<f64> = const { std::cell::Cell::new(f64::INFINITY) };
+}
+fn arm_tol() -> f64 {
+    (ARM_K * ARM_H.with(std::cell::Cell::get)).min(EPS_SEAM / 4.0)
 }
 
 thread_local! {
@@ -1235,7 +1244,7 @@ fn same_function(
     lo: DVec3,
     hi: DVec3,
 ) -> Result<bool, String> {
-    let m = EPS_SEAM / 4.0;
+    let m = arm_tol();
     if ords.held.iter().any(|r| pick(a, r) != pick(b, r)) {
         return Ok(false);
     }
@@ -1476,7 +1485,7 @@ fn certify(
     lo: DVec3,
     hi: DVec3,
 ) -> Result<(), String> {
-    let m = EPS_SEAM / 4.0;
+    let m = arm_tol();
     let pb = position_bound(max_el(hi - lo));
     for (i, polys) in facets.iter().enumerate() {
         let sel = selected_terms(&rec.planes, rec.combine, i);
@@ -1590,7 +1599,7 @@ fn rim_lines(segs: &[(Vec<DVec3>, DVec3)], n: DVec3) -> Vec<(Vec<DVec3>, Plane)>
             let mut all = l.0.clone();
             all.extend(pts.iter().copied());
             let pl = rim_plane(&all, n, l.1);
-            if all.iter().all(|v| pl.eval(*v).abs() <= GROUP_TOL) && pl.eval(*inner) < 0.0 {
+            if all.iter().all(|v| pl.eval(*v).abs() <= arm_tol()) && pl.eval(*inner) < 0.0 {
                 l.0 = all;
                 l.2 = pl;
                 placed = true;
@@ -1614,7 +1623,7 @@ fn make_record(
     hi: DVec3,
 ) -> Result<PlaneRecord, String> {
     let (c, h) = cell_centre_size(lo, hi);
-    if position_bound(h) > GROUP_TOL {
+    if position_bound(h) > arm_tol() {
         return Err(format!("cell size {h} over the position bound"));
     }
     let combine = combine_by_edges(
@@ -1650,7 +1659,7 @@ fn make_record(
             })
             .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
         match best {
-            Some((i, dev)) if dev <= GROUP_TOL => per[i].push((seg.to_vec(), r.inner)),
+            Some((i, dev)) if dev <= arm_tol() => per[i].push((seg.to_vec(), r.inner)),
             _ => return Err("a rim segment off every surface plane".to_string()),
         }
     }
@@ -1738,6 +1747,7 @@ pub fn build_cell_to(
             (p.len() >= 3 && area(&p) > 0.0).then_some((p, f.n))
         })
         .collect();
+    ARM_H.with(|c| c.set(max_el(hi - lo)));
     if polys.is_empty() && depth > 0 {
         // a child of a split with no face: no surface there
         return Built::Empty;
