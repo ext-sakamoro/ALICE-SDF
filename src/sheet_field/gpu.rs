@@ -4243,6 +4243,13 @@ mod tests {
                 }
                 step(&format!("bytes march {k} rays"));
                 let u = g.uniforms(k as u32, 4096, -Vec3::Z, 10.0);
+                // run 12d: the uniform as uploaded, word by word, so a stale or unset field shows in the log
+                let ub: &[u8] = bytemuck::bytes_of(&u);
+                let words: Vec<String> = ub
+                    .chunks(4)
+                    .map(|w| format!("{:08x}", u32::from_le_bytes([w[0], w[1], w[2], w[3]])))
+                    .collect();
+                step(&format!("bytes uniform {} bytes {}", ub.len(), words.join(" ")));
                 match g.run(&g.march_pipeline, &input, 4, u) {
                     Ok(v) => {
                         let bytes: Vec<u8> = v
