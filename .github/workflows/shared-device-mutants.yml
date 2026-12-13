@@ -17,21 +17,100 @@
 # count FXC cannot fold. A first job dumps y, runs the crate's loop check and FXC's count, and stops the run unless
 # y is accepted and below 65536; then y runs on WARP against the CPU march, and on lavapipe against the uncut march
 # on rays the CPU march hits (every output word equal except the work counter, which must be exactly 7 more on a hit).
-# Run 11e: dump only, forms v4 (the 11b loop with the offset built by select, the array write kept) and v5 (the
-# scalar loop with only a dynamic vec3 component write); 11c measured v1 57990, v2 57995, v3 70847.
 # Run 11c: dump only, no device. Three forms of arm y, each listed by FXC with its slot count and the number of
 # sample_sheet copies of its loop's call: v1 no dynamic index (loop inline), v2 v1 with the loop in a helper fn, v3 the
 # 11b loop (the control, 70847 slots). Cases run later only on a form below 65536.
+# Run 11d: form v1 (57990 slots, below 65536) through the 11b cases; it crashed on WARP.
+# Run 12: what faults, and whether program size alone has a line below 65536. (fault) the v1 case run under the
+# Windows console debugger, which names the faulting module and frames on the unhandled exception, then the same case
+# under the D3D12 debug layer with GPU-based validation. (map) the kink_exact stub padded to between the stub that
+# ran (x_ref) and the v1 form that crashed, each pad's slot count printed before it runs, with x_ref as the control.
 # A dump-only case exits before any shader reaches the device.
 name: Shared device mutants
 on:
   push:
     branches: [wip/20261212-warp-step-loop-bisect]
 jobs:
-  y_slots:
+  fault:
     runs-on: windows-latest
-    # run 11c: build 4 min, FXC 5-7 min per form; two forms capped at 20 + 2 x (10 + 20) = 80
-    timeout-minutes: 90
+    # build 4 min; under the debugger the case compiles and runs ~6 min plus symbol downloads; the debug-layer case
+    # ~6 min (a WARP case took 5-6 min in run 11d); capped 20 + 30 + 20 = 70
+    timeout-minutes: 80
+    env:
+      ALICE_GPU_SLOT: ci-hosted
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the lib tests and find the test program
+        run: |
+          set -o pipefail
+          cargo test --lib --features "glsl,hlsl,gpu,texture-fit" --no-run 2>&1 | tee build.log
+          exe=$(grep -aoE 'Executable unittests src[\\/]lib.rs \([^)]*\)' build.log | sed -E 's/.*\((.*)\)/\1/' | tail -1 || true)
+          exe=$(printf '%s' "$exe" | tr '\134' '/')
+          [ -n "$exe" ] && [ -f "$exe" ] || { echo "test program not found in the build output"; exit 1; }
+          w=$(cygpath -w "$PWD/$exe")
+          echo "exe: $w"
+          echo "EXE=$w" >> "$GITHUB_ENV"
+      - name: The v1 case under the console debugger (break on the unhandled exception, then stack, module, analysis)
+        run: |
+          set +e
+          CDB="/c/Program Files (x86)/Windows Kits/10/Debuggers/x64/cdb.exe"
+          mkdir -p dumps sym
+          if [ ! -f "$CDB" ]; then echo "cdb not found at $CDB" | tee cdb.log; ls "/c/Program Files (x86)/Windows Kits/10/" || true; exit 0; fi
+          SYM=$(cygpath -w "$PWD/sym")
+          # sxd av: break only when an access violation is unhandled (second chance), not on ones a module handles
+          cmds='sxd av; g; .echo CDB_BREAK; .lastevent; .ecxr; kv 30; .echo CDB_MODULES; lm; .echo CDB_ANALYZE; !analyze -v; .dump /mi dumps\v1.dmp; .echo CDB_END; q'
+          env ALICE_SDF_DIAG_CASE=cpu ALICE_SDF_DIAG_NRM_LOOP=v1 ALICE_SDF_DIAG_WAIT_MS=120000 \
+            ALICE_SDF_DIAG_RESULT_FILE="$PWD/res_dbg.txt" \
+            MSYS_NO_PATHCONV=1 timeout 1800 "$CDB" -G -lines -y "srv*$SYM*https://msdl.microsoft.com/download/symbols" -c "$cmds" \
+            "$EXE" sheet_field::gpu::tests::diag_warp_first_march --exact --nocapture --test-threads=1 > cdb.log 2>&1
+          echo "cdb exit=$?"
+          grep -aE 'STEP (nrm_loop|built|cpu)|gpu-test: ran|CDB_|ExceptionCode|EXCEPTION_CODE|FAULTING_|MODULE_NAME|IMAGE_NAME|FAILURE_BUCKET|SYMBOL_NAME|Last event' cdb.log | head -60
+          echo "--- stack (kv 30) ---"
+          awk '/CDB_BREAK/{f=1} /CDB_MODULES/{f=0} f' cdb.log | head -60
+          echo "--- result file ---"; cat res_dbg.txt 2>/dev/null || echo "(none)"
+      - name: The v1 case under the D3D12 debug layer and GPU-based validation
+        run: |
+          set +e
+          env ALICE_SDF_DIAG_CASE=cpu ALICE_SDF_DIAG_NRM_LOOP=v1 ALICE_SDF_DIAG_WAIT_MS=120000 WGPU_VALIDATION=1 WGPU_GPU_BASED_VALIDATION=1 \
+            ALICE_SDF_DIAG_RESULT_FILE="$PWD/res_layer.txt" \
+            timeout 1200 cargo test --lib --features "glsl,hlsl,gpu,texture-fit" sheet_field::gpu::tests::diag_warp_first_march -- --exact --nocapture > layer.log 2>&1
+          echo "layer exit=$?"
+          grep -aoE 'STEP (nrm_loop|built|cpu)[^\r]*|gpu-test: [a-z]+ [a-z_]+|STATUS_[A-Z_]+|LOG [A-Z]+ [^\r]{0,300}' layer.log | grep -av 'LOG DEBUG' | head -60
+          echo "debug-layer messages: $(grep -aciE 'D3D12 (ERROR|WARNING|CORRUPTION)|GPU-BASED VALIDATION' layer.log)"
+          echo "--- result file ---"; cat res_layer.txt 2>/dev/null || echo "(none)"
+      - name: Gate (the debugger broke on an exception and named a module, or the case reached its result)
+        run: |
+          bad=0
+          grep -aq "STEP nrm_loop v1 sample_sheet calls" cdb.log || { echo "debugger case: v1 form not applied"; bad=1; }
+          grep -aq "STEP nrm_loop v1 sample_sheet calls" layer.log || { echo "layer case: v1 form not applied"; bad=1; }
+          if [ -s res_dbg.txt ]; then echo "debugger case reached its result: $(cat res_dbg.txt)"
+          else
+            grep -aq CDB_BREAK cdb.log || { echo "debugger case: no result and no break"; bad=1; }
+            m=$(grep -acE 'MODULE_NAME|IMAGE_NAME|FAULTING_MODULE' cdb.log)
+            echo "module lines: $m"; [ "$m" -gt 0 ] || { echo "debugger case: the analysis named no module"; bad=1; }
+          fi
+          exit $bad
+      - name: Logs
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: fault-logs
+          path: |
+            build.log
+            cdb.log
+            layer.log
+            dumps/
+          retention-days: 30
+  map:
+    runs-on: windows-latest
+    # build 4 min; per pad a dump + FXC listing (~5 min) and a WARP case (~5 min); five pads capped at
+    # 20 + 5 x (10 + 15) = 145
+    timeout-minutes: 150
     env:
       ALICE_GPU_SLOT: ci-hosted
     defaults:
@@ -43,56 +122,44 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build the lib tests
         run: cargo test --lib --features "glsl,hlsl,gpu,texture-fit" --no-run
-      - name: Each form of y dumped, checked by the crate's loop check, listed by FXC; slots and loop-call copies
+      - name: Each pad dumped and counted by FXC, then run on WARP (x_ref, pad 0, is the control that ran in run 11)
         run: |
           set +e
+          F="glsl,hlsl,gpu,texture-fit"; t=sheet_field::gpu::tests::diag_warp_first_march
           FXC=$(printf '%s\n' "/c/Program Files (x86)/Windows Kits/10/bin/"10.*/x64/fxc.exe | sort -V | tail -1)
           echo "fxc: $FXC"
-          for v in v4 v5; do
-            d="dump_$v"
-            env ALICE_SDF_DIAG_CASE=raw ALICE_SDF_DIAG_DUMP_ONLY=1 ALICE_SDF_DIAG_NRM_LOOP=$v ALICE_SDF_DIAG_DUMP_DIR="$PWD/$d" timeout 600 cargo test --lib --features "glsl,hlsl,gpu,texture-fit" sheet_field::gpu::tests::diag_warp_first_march -- --exact --nocapture > "$d.log" 2>&1
-            echo "DUMP $v exit=$?"
-            grep -aoE 'STEP (nrm_loop|loop check)[^\r]*' "$d.log"
-            if [ -s "$d/march.hlsl" ]; then
-              timeout 1200 "$FXC" -nologo -T cs_5_1 -E march_main -Zi -Od -Ges -Fc "$d/march_od.asm" "$d/march.hlsl" > "$d/march_od.txt" 2>&1
-              echo "fxc $v rc=$?"
-            fi
-            s=$(grep -aoE 'Approximately [0-9]+ instruction slots used' "$d/march_od.asm" 2>/dev/null | grep -oE '[0-9]+' || true)
-            # #line hits of the loop's sample_sheet call, and of the one-copy reference call (the 8u sample after it)
-            c=$(python - "$d/march.hlsl" "$d/march_od.asm" <<'PY' || true
-          import re, sys
-          try:
-              h = open(sys.argv[1], encoding="utf-8", errors="replace").read().split("\n")
-              a = open(sys.argv[2], encoding="utf-8", errors="replace").read().split("\n")
-          except OSError:
-              print("none"); sys.exit(0)
-          loop = {i + 1 for i, l in enumerate(h) if "sample_sheet(" in l and ", np, 2u)" in l}
-          ref = {i + 1 for i, l in enumerate(h) if "sample_sheet(" in l and ", 8u)" in l}
-          hits = lambda s: sum(1 for l in a if (m := re.match(r"\s*#line (\d+)", l)) and int(m.group(1)) in s)
-          print(f"loop_lines={len(loop)} loop_hits={hits(loop)} ref_lines={len(ref)} ref_hits={hits(ref)}")
-          PY
-          )
-            echo "FORM $v slots=${s:-none} $c $(grep -aq 'STEP loop check ok' "$d.log" && echo loop_check=ok || echo loop_check=REFUSED)"
-            echo "${s:-0}" > "slots_$v"
+          for n in 0 60 130 200 310; do
+            c="p$n"; pad=""; [ "$n" -gt 0 ] && pad="ALICE_SDF_DIAG_PAD=$n"
+            env ALICE_SDF_DIAG_CASE=raw ALICE_SDF_DIAG_DUMP_ONLY=1 ALICE_SDF_DIAG_STUB=kink_exact $pad ALICE_SDF_DIAG_DUMP_DIR="$PWD/dump_$c" timeout 600 cargo test --lib --features "$F" "$t" -- --exact --nocapture > "dump_$c.log" 2>&1
+            [ -s "dump_$c/march.hlsl" ] && timeout 1200 "$FXC" -nologo -T cs_5_1 -E march_main -Zi -Od -Ges -Fc "dump_$c/march_od.asm" "dump_$c/march.hlsl" > "dump_$c/march_od.txt" 2>&1
+            s=$(grep -aoE 'Approximately [0-9]+ instruction slots used' "dump_$c/march_od.asm" 2>/dev/null | grep -oE '[0-9]+' || true)
+            echo "${s:-0}" > "slots_$c"
+            echo "SLOTS $c pad=$n slots=${s:-none} $(grep -aoE 'STEP pad [0-9]+ statements' "dump_$c.log" || echo 'pad none')"
+            rm -f "res_$c.txt"; s0=$(date +%s)
+            env ALICE_SDF_DIAG_CASE=bytes ALICE_SDF_DIAG_STUB=kink_exact $pad ALICE_SDF_DIAG_WAIT_MS=120000 ALICE_SDF_DIAG_RESULT_FILE="$PWD/res_$c.txt" timeout 900 cargo test --lib --features "$F" "$t" -- --exact --nocapture > "d_$c.log" 2>&1
+            rc=$?
+            if [ -s "res_$c.txt" ]; then out="ran: $(cat "res_$c.txt")"; else out="no result: $(grep -aoE 'STATUS_[A-Z_]+' "d_$c.log" | head -1 || true)"; fi
+            echo "OUTCOME $c pad=$n slots=${s:-none} exit=$rc secs=$(( $(date +%s) - s0 )) $out"
           done
-      - name: Gate (every form was dumped, accepted by the loop check, listed, and its copies counted)
+      - name: Gate (every pad listed with a slot count, every case reached FXC; the control ran)
         run: |
-          bad=0
-          for v in v4 v5; do
-            grep -aq "STEP nrm_loop $v sample_sheet calls" "dump_$v.log" || { echo "$v: form not applied"; bad=1; }
-            grep -aq "STEP loop check ok" "dump_$v.log" || { echo "$v: refused by the loop check"; bad=1; }
-            s=$(cat "slots_$v" 2>/dev/null || echo 0)
-            [ "$s" -gt 0 ] || { echo "$v: no slot count"; bad=1; }
-            echo "$v slots=$s $( [ "$s" -gt 0 ] && [ "$s" -lt 65536 ] && echo below || echo 'not below') 65536"
+          bad=0; n=0
+          for c in p0 p60 p130 p200 p310; do
+            s=$(cat "slots_$c" 2>/dev/null || echo 0); [ "$s" -gt 0 ] || { echo "$c: no slot count"; bad=1; }
+            grep -aq "Using FXC for shader compilation" "d_$c.log" || { echo "$c: no 'Using FXC' line"; bad=1; }
+            grep -aq "gpu-test: ran diag_warp_first_march" "d_$c.log" || { echo "$c: no 'gpu-test: ran' line"; bad=1; }
+            n=$((n + 1))
           done
+          [ -s res_p0.txt ] || { echo "control p0 (x_ref) left no result: the environment changed, the map is not read"; bad=1; }
+          echo "pads compared: $n"; [ "$n" -eq 5 ] || bad=1
           exit $bad
       - name: Logs
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: y-forms-11e
+          name: map-logs
           path: |
             dump_*.log
-            dump_v4/
-            dump_v5/
+            d_*.log
+            dump_p*/march_od.txt
           retention-days: 30
