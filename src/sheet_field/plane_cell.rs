@@ -694,6 +694,10 @@ fn group(polys: Vec<(Vec<DVec3>, DVec3)>) -> Vec<Group> {
 /// How far from the shared edge line of two surface planes a facet point still counts as on it: the grouping tolerance
 /// plus how far quantisation can move a plane in a cell of size `h`.
 fn edge_band(h: f64) -> f64 {
+    assert!(
+        ARM_H.with(std::cell::Cell::get).to_bits() == h.to_bits(),
+        "ARM_H differs from edge_band h {h}"
+    );
     arm_tol() + position_bound(h)
 }
 
@@ -768,6 +772,7 @@ fn edge_convexity(
         lo,
         hi,
     } = r;
+    arm_h_is(lo, hi);
     let u = pa.n.cross(pb.n);
     if !line_meets_box(pa, pb, u, lo, hi) {
         return if parallel {
@@ -1072,6 +1077,7 @@ type NearOrdering = (Vec<u8>, Vec<(DVec3, f64)>);
 /// is positive. With the certificate's margin m = [`EPS_SEAM`] / 4: over m it is held, under -m it is absent, and
 /// within m of empty it is near: [`same_function`] then compares the two picks on it by how far apart they can be.
 fn orderings_in_box(planes: &[Plane], lo: DVec3, hi: DVec3) -> Orderings {
+    arm_h_is(lo, hi);
     let m = arm_tol();
     let perms: &[&[u8]] = match planes.len() {
         1 => &[&[0]],
@@ -1190,6 +1196,7 @@ fn region_vertices(cuts: &[(DVec3, f64)], lo: DVec3, hi: DVec3) -> Vec<DVec3> {
 /// B: the largest |p_i - p_j| over the part of the box where every gap of a near ordering is at least -m (the vertices
 /// of [`region_vertices`], an affine function's extremes over a polytope being at its vertices).
 fn pick_distance(pi: &Plane, pj: &Plane, gaps: &[(DVec3, f64)], lo: DVec3, hi: DVec3) -> f64 {
+    arm_h_is(lo, hi);
     let m = arm_tol();
     let cuts: Vec<(DVec3, f64)> = gaps.iter().map(|g| (g.0, g.1 - m)).collect();
     region_vertices(&cuts, lo, hi)
@@ -1210,7 +1217,18 @@ thread_local! {
     static ARM_H: std::cell::Cell<f64> = const { std::cell::Cell::new(f64::INFINITY) };
 }
 fn arm_tol() -> f64 {
-    (ARM_K * ARM_H.with(std::cell::Cell::get)).min(EPS_SEAM / 4.0)
+    let h = ARM_H.with(std::cell::Cell::get);
+    assert!(h.is_finite(), "ARM_H read outside build_cell_to: {h}");
+    (ARM_K * h).min(EPS_SEAM / 4.0)
+}
+/// MEASUREMENT ARM: the h arm_tol reads is the h of the cell this site works on.
+fn arm_h_is(lo: DVec3, hi: DVec3) {
+    let h = ARM_H.with(std::cell::Cell::get);
+    assert!(
+        h.to_bits() == max_el(hi - lo).to_bits(),
+        "ARM_H {h} but the cell's h is {}",
+        max_el(hi - lo)
+    );
 }
 
 thread_local! {
@@ -1244,6 +1262,7 @@ fn same_function(
     lo: DVec3,
     hi: DVec3,
 ) -> Result<bool, String> {
+    arm_h_is(lo, hi);
     let m = arm_tol();
     if ords.held.iter().any(|r| pick(a, r) != pick(b, r)) {
         return Ok(false);
@@ -1485,6 +1504,7 @@ fn certify(
     lo: DVec3,
     hi: DVec3,
 ) -> Result<(), String> {
+    arm_h_is(lo, hi);
     let m = arm_tol();
     let pb = position_bound(max_el(hi - lo));
     for (i, polys) in facets.iter().enumerate() {
@@ -1622,6 +1642,7 @@ fn make_record(
     lo: DVec3,
     hi: DVec3,
 ) -> Result<PlaneRecord, String> {
+    arm_h_is(lo, hi);
     let (c, h) = cell_centre_size(lo, hi);
     if position_bound(h) > arm_tol() {
         return Err(format!("cell size {h} over the position bound"));
