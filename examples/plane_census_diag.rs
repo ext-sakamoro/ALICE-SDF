@@ -20,6 +20,45 @@ use alice_sdf::sheet_field::stream::AshfIndex;
 use glam::DVec3;
 use rayon::prelude::*;
 
+/// Where segment p-q meets triangle a-b-c (Moller-Trumbore with the segment's parameter in [0, 1]), if it does.
+fn seg_tri(p: DVec3, q: DVec3, a: DVec3, b: DVec3, c: DVec3) -> Option<DVec3> {
+    let d = q - p;
+    let (e1, e2) = (b - a, c - a);
+    let h = d.cross(e2);
+    let det = e1.dot(h);
+    if det.abs() < 1e-18 {
+        return None;
+    }
+    let f = 1.0 / det;
+    let s = p - a;
+    let u = f * s.dot(h);
+    if !(0.0..=1.0).contains(&u) {
+        return None;
+    }
+    let qv = s.cross(e1);
+    let v = f * d.dot(qv);
+    if v < 0.0 || u + v > 1.0 {
+        return None;
+    }
+    let t = f * e2.dot(qv);
+    (0.0..=1.0).contains(&t).then(|| p + d * t)
+}
+
+/// Whether two triangles of one sheet that share no vertex cross at a point inside the box lo..hi.
+fn crosses_in(t1: [DVec3; 3], t2: [DVec3; 3], lo: DVec3, hi: DVec3) -> bool {
+    let inside = |x: DVec3| x.cmpge(lo).all() && x.cmple(hi).all();
+    for (ta, tb) in [(t1, t2), (t2, t1)] {
+        for k in 0..3 {
+            if let Some(x) = seg_tri(ta[k], ta[(k + 1) % 3], tb[0], tb[1], tb[2]) {
+                if inside(x) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 fn u32_at(b: &[u8], o: &mut usize) -> u32 {
     let v = u32::from_le_bytes(b[*o..*o + 4].try_into().expect("4 bytes"));
     *o += 4;
@@ -56,6 +95,10 @@ struct Tally {
     why: std::collections::BTreeMap<String, u64>,
     /// root cells with at least one "no single side" error leaf
     cells_no_side: u64,
+    /// root cells where the sheet's own mesh crosses itself (independent of the build)
+    cells_cross: u64,
+    /// both / crossing only / no-single-side only
+    agree: [u64; 3],
 }
 
 impl Tally {
@@ -71,6 +114,10 @@ impl Tally {
         self.narrow += o.narrow;
         self.narrow_err += o.narrow_err;
         self.cells_no_side += o.cells_no_side;
+        self.cells_cross += o.cells_cross;
+        for i in 0..3 {
+            self.agree[i] += o.agree[i];
+        }
         for (k, v) in &o.d6_by_h {
             *self.d6_by_h.entry(*k).or_default() += v;
         }
@@ -239,6 +286,55 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             askc_cells += n;
             askc_refs += r;
         }
+        // faces bucketed by their box on a grid of the smallest record cell edge, for the crossing count
+        let cell_e = cells
+            .iter()
+            .map(|c| c.hi.x - c.lo.x)
+            .fold(f64::INFINITY, f64::min);
+        let key = |x: DVec3| (x / cell_e).floor().as_ivec3();
+        let mut buckets: std::collections::HashMap<glam::IVec3, Vec<usize>> =
+            std::collections::HashMap::new();
+        for (fi, f) in faces.iter().enumerate() {
+            let v = f.map(|i| verts[i as usize]);
+            let (a, b) = (key(v[0].min(v[1]).min(v[2])), key(v[0].max(v[1]).max(v[2])));
+            for x in a.x..=b.x {
+                for y in a.y..=b.y {
+                    for z in a.z..=b.z {
+                        buckets
+                            .entry(glam::IVec3::new(x, y, z))
+                            .or_default()
+                            .push(fi);
+                    }
+                }
+            }
+        }
+        let cross_in = |lo: DVec3, hi: DVec3| -> bool {
+            let (a, b) = (key(lo), key(hi - DVec3::splat(cell_e * 1e-9)));
+            let mut fs: Vec<usize> = Vec::new();
+            for x in a.x..=b.x {
+                for y in a.y..=b.y {
+                    for z in a.z..=b.z {
+                        if let Some(v) = buckets.get(&glam::IVec3::new(x, y, z)) {
+                            fs.extend(v);
+                        }
+                    }
+                }
+            }
+            fs.sort_unstable();
+            fs.dedup();
+            let tri = |i: usize| faces[i].map(|k| verts[k as usize]);
+            for (i, &fa) in fs.iter().enumerate() {
+                for &fb in &fs[i + 1..] {
+                    if faces[fa].iter().any(|k| faces[fb].contains(k)) {
+                        continue;
+                    }
+                    if crosses_in(tri(fa), tri(fb), lo, hi) {
+                        return true;
+                    }
+                }
+            }
+            false
+        };
         let part: Tally = cells
             .par_iter()
             .map(|c| {
@@ -249,9 +345,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 t.by_depth[c.built.stats().depth as usize] += 1;
                 t.walk(&c.built, c.lo, c.hi);
                 t.walk_d(&c.built, c.lo, c.hi, 0, c.hi.x - c.lo.x);
-                if t.why.keys().any(|k| k.contains("no single side")) {
-                    t.cells_no_side = 1;
-                }
+                let side = t.why.keys().any(|k| k.contains("no single side"));
+                let cross = cross_in(c.lo, c.hi);
+                t.cells_no_side = u64::from(side);
+                t.cells_cross = u64::from(cross);
+                t.agree = [
+                    u64::from(side && cross),
+                    u64::from(cross && !side),
+                    u64::from(side && !cross),
+                ];
                 t
             })
             .reduce(Tally::default, |mut x, y| {
@@ -303,6 +405,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "[plane_census_diag] root cells with a no-single-side error leaf: {}",
         tot.cells_no_side
     );
+    println!(
+        "[plane_census_diag] root cells where the sheet mesh crosses itself (independent): {}; both {}, crossing only {}, no-single-side only {}",
+        tot.cells_cross, tot.agree[0], tot.agree[1], tot.agree[2]
+    );
     for (k, v) in &tot.why {
         println!("[plane_census_diag] error reason x {v}: {k}");
     }
@@ -322,4 +428,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn v(x: f64, y: f64, z: f64) -> DVec3 {
+        DVec3::new(x, y, z)
+    }
+
+    // two triangles of an X (one in z = 0.5, one in y = 0.5) cross along a segment inside the unit box
+    #[test]
+    fn an_x_crosses_inside_the_box_and_not_in_a_box_beside_it() {
+        let a = [v(-1.0, -1.0, 0.5), v(2.0, -1.0, 0.5), v(0.5, 2.0, 0.5)];
+        let b = [v(-1.0, 0.5, -1.0), v(2.0, 0.5, -1.0), v(0.5, 0.5, 2.0)];
+        assert!(crosses_in(a, b, DVec3::ZERO, DVec3::ONE));
+        assert!(!crosses_in(a, b, v(0.0, 0.6, 0.0), v(1.0, 1.0, 1.0)));
+    }
+
+    // parallel triangles 0.1 apart, and a fold that meets only at a shared edge's line outside the box: no crossing
+    #[test]
+    fn parallel_and_separated_triangles_do_not_cross() {
+        let a = [v(0.0, 0.0, 0.5), v(1.0, 0.0, 0.5), v(0.0, 1.0, 0.5)];
+        let b = [v(0.0, 0.0, 0.6), v(1.0, 0.0, 0.6), v(0.0, 1.0, 0.6)];
+        assert!(!crosses_in(a, b, DVec3::ZERO, DVec3::ONE));
+        let c = [v(0.0, 0.0, 0.5), v(1.0, 0.0, 0.5), v(0.5, 0.0, 1.0)];
+        let d = [v(0.0, 0.2, 0.0), v(1.0, 0.2, 0.0), v(0.5, 0.2, 0.4)];
+        assert!(!crosses_in(c, d, DVec3::ZERO, DVec3::ONE));
+    }
 }
