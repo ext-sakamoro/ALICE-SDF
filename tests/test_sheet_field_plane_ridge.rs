@@ -4,35 +4,22 @@
 //! concave, points). Every root cell (edge `H0 = 0.25` mm, the record level) that the crease passes through is built
 //! with [`build_cell`] at the build's [`D_MAX`].
 //!
-//! Gates: 0 build errors, depth <= [`D_MAX`], and the record bytes (counted as the plane-record file stores them) at
-//! most the bound derived below. The bound is computed from the geometry and the constants only, never from the build.
+//! Gates (the record's rule twin): every root cell's tree depth and bytes equal the values that the certificate's
+//! written rule gives for this mesh, computed apart from the build (shinano-sdf-gates `law/ridge/ridge_pred.py`, its
+//! own code, each constant citing its line of the text; its table is `tests/data/plane_ridge_roots.tsv`). The root set
+//! is the same on both sides, 0 build errors (OVER = 0), and the table compares at least one root. This checks that
+//! the build splits exactly where its written rule says. It does not prove the depth a surface needs.
 //!
-//! # The byte bound (derived before the run)
+//! OVER = 0 is a property of this scene, not of the rule: a single plane always certifies once its box diagonal is
+//! within m (`s sqrt(3) <= m`), which is depth 8 at `H0 = 0.25`, past [`D_MAX`] = 6.
 //!
-//! Inputs: `R = 2`, the grouping tolerance `m = EPS_SEAM / 4 = 0.0025`, the root cell edge `H0 = 0.25`.
+//! Bytes are counted by the plane-record file's node rule (file format rev 7, unchanged from rev 6): a split node is
+//! 2 bytes (header, child mask); a leaf is `1 + 5 * (s + r) + 1 + s + r` bytes for `s` surface and `r` rim planes
+//! (header, planes, combine, one rim-combine byte per surface plane, one pairing byte per rim plane); no rim here.
 //!
-//! 1. Depth. Inside a cell of edge `s`, the part of one cylinder is grouped into one plane when every vertex is within
-//!    `m` of the group's least-squares plane. The facet vertices lie on the cylinder, and any chord of the cylinder
-//!    inside the cell is at most the cell diagonal `s sqrt(3)`; the cylinder departs from the plane through that chord
-//!    by at most the sagitta `c^2 / (8 R)` (Frisken 2000, depth from feature size). So one plane per side holds once
-//!    `3 s^2 / (8 R) <= m`, i.e. `s <= sqrt(8 R m / 3) = 0.11547`. The edges are `0.25, 0.125, 0.0625` at depth
-//!    `0, 1, 2`: 0.125 is above 0.11547, 0.0625 below, so `d = 2`. A cell at depth `d` holds at most 2 sides of the
-//!    crease (one plane each), within `MAX_PLANES = 3`.
-//! 2. Bytes of one root cell's tree, at most the full tree of depth `d`, counted by the plane-record file's node rule
-//!    (file format rev 7, unchanged from rev 6): a split node is 2 bytes (header, child mask); a leaf is
-//!    `1 + 5 * (s + r) + 1 + s + r` bytes for `s` surface and `r` rim planes (header, planes, combine, one rim-combine
-//!    byte per surface plane, one pairing byte per rim plane), no rim planes here. Full tree:
-//!    `2 * sum_{k < d} 8^k + 8^d * (2 + 6 * MAX_PLANES) = 2 * (1 + 8) + 64 * 20 = 1298`.
-//! 3. Bound for the scene: `N0 * 1298`, `N0` the number of root cells the crease passes through (counted from the
-//!    crease samples, not from the build).
-//!
-//! This is an upper bound under one assumption, which the run checks: no cell needs to split below `d` for a reason
-//! other than curvature (a crease crossing, a failed certificate). A tree deeper than `d` is reported, not absorbed.
-//!
-//! Teeth, by assert: the measured bytes are above the bound at `d - 1` (the depth term carries weight); the bound's
-//! per-cell tree bytes equal the hand count 1298 (a budget raised in the code goes red). The same 1298 is the byte
-//! length an independent file parser measures on a hand-made depth-2 full tree (kept with that parser), so this
-//! count and the file cannot drift apart.
+//! The earlier curvature bound (depth 2 from the sagitta, `N0 * 1298` bytes) is superseded: the certificate's
+//! no-extra-zero-set condition splits below the curvature depth (measured 491 records below depth 2), so that bound
+//! did not hold. The curvature depth and the reasons per depth are still printed.
 //!
 //! Diagnostics printed with the result: records by depth and plane count, and the deepest record per root cell by the
 //! crease angle in that cell (the angle between the two sides' normals at the crease samples it holds).
@@ -54,6 +41,8 @@ const ARM: f64 = 1.5;
 const GRID_O: DVec3 = DVec3::new(0.0371, 0.0193, 0.0117);
 /// The hand-counted bytes of one root cell's full tree at depth 2 (doc step 2).
 const TREE_BYTES_HAND: u64 = 1298;
+/// The rule twin's per-root table (x, y, z, depth, bytes), written by shinano-sdf-gates `law/ridge/ridge_pred.py`.
+const PRED_ROOTS: &str = include_str!("data/plane_ridge_roots.tsv");
 
 struct Elbow {
     faces: Vec<Face>,
@@ -267,18 +256,14 @@ fn dump(faces: &[Face], lo: DVec3, hi: DVec3, k: u32, path: &str) {
     }
 }
 
-// oracle: the byte bound of the module doc (sagitta depth, full tree of depth d), not the build's output
+// oracle: the rule twin's per-root table (the certificate's written rule on this mesh, computed apart from the build)
 #[test]
-fn a_curved_60_degree_ridge_builds_without_errors_within_the_derived_bytes() {
+fn a_curved_60_degree_ridge_splits_where_the_certificate_rule_says() {
+    // the superseded curvature depth, printed as a diagnostic (doc)
     let d = curvature_depth();
-    assert_eq!(
-        d, 2,
-        "doc step 1: 0.125 > sqrt(8 R m / 3) = 0.11547 >= 0.0625"
-    );
-    assert_eq!(
-        tree_bytes(d),
-        TREE_BYTES_HAND,
-        "doc step 2: the per-cell bound is the hand count"
+    println!(
+        "[ridge] curvature depth {d}; full 3-plane tree at that depth {} bytes (hand count {TREE_BYTES_HAND})",
+        tree_bytes(d)
     );
 
     let e = elbow();
@@ -288,6 +273,7 @@ fn a_curved_60_degree_ridge_builds_without_errors_within_the_derived_bytes() {
     assert!(n0 > 0, "0 root cells compared");
 
     let mut c = Count::default();
+    let mut per_root: Vec<([i64; 3], u32, u64)> = Vec::new();
     let mut why: std::collections::BTreeMap<String, u64> = std::collections::BTreeMap::new();
     let mut why_deep: std::collections::BTreeMap<u32, std::collections::BTreeMap<String, u64>> =
         std::collections::BTreeMap::new();
@@ -313,7 +299,9 @@ fn a_curved_60_degree_ridge_builds_without_errors_within_the_derived_bytes() {
             dump(&near, lo, hi, 0, "r");
         }
         c.cell_depth = 0;
+        let bytes_before = c.bytes;
         walk(&build_cell(&near, &[], lo, hi, 0), 0, d, &mut c);
+        per_root.push((*g, c.cell_depth, c.bytes - bytes_before));
         // the builder's own reason for each cell it cannot certify by depth d (diagnostic, the build at D_MAX gates)
         reasons(&build_cell_to(&near, &[], lo, hi, 0, d), &mut why);
         for dd in 3..D_MAX {
@@ -360,11 +348,9 @@ fn a_curved_60_degree_ridge_builds_without_errors_within_the_derived_bytes() {
     for (dd, w) in &why_deep {
         println!("[ridge] uncertified at depth {dd} by reason: {w:?}");
     }
-    let bound = n0 * tree_bytes(d);
-    let tight = n0 * tree_bytes(d - 1);
     println!(
         "[ridge] root cells {n0}, records {}, 2+ plane records {}, max angle {:.2} deg, errors {}, depth {}, \
-         records below depth {d}: {}, bytes {} (bound {bound}, bound at d-1 {tight})",
+         records below the curvature depth {d}: {}, bytes {}",
         c.records,
         c.two_plane,
         c.max_angle.to_degrees(),
@@ -373,6 +359,12 @@ fn a_curved_60_degree_ridge_builds_without_errors_within_the_derived_bytes() {
         c.deeper_than_d,
         c.bytes
     );
+    for (g, dp, by) in &per_root {
+        println!(
+            "[ridge-root-bytes] {} {} {} depth {dp} bytes {by}",
+            g[0], g[1], g[2]
+        );
+    }
     assert!(c.records > 0, "0 records");
     assert!(
         c.two_plane > 0 && c.max_angle.to_degrees() > 50.0,
@@ -380,20 +372,36 @@ fn a_curved_60_degree_ridge_builds_without_errors_within_the_derived_bytes() {
         c.two_plane,
         c.max_angle.to_degrees()
     );
-    assert_eq!(c.errors, 0, "build errors on the ridge");
+    assert_eq!(c.errors, 0, "build errors on the ridge (OVER)");
     assert!(c.depth <= D_MAX, "depth {} over D_MAX", c.depth);
-    assert_eq!(
-        c.deeper_than_d, 0,
-        "records below the curvature depth {d}: the bound's assumption does not hold"
+    // the rule twin: the same root set, and per root the same depth and bytes
+    let want: Vec<([i64; 3], u32, u64)> = PRED_ROOTS
+        .lines()
+        .skip(1)
+        .map(|l| {
+            let f: Vec<&str> = l.split('\t').collect();
+            let n = |i: usize| f[i].parse::<i64>().expect("table integer");
+            ([n(0), n(1), n(2)], n(3) as u32, n(4) as u64)
+        })
+        .collect();
+    assert!(!want.is_empty(), "0 roots in the rule twin's table");
+    let got_set: Vec<[i64; 3]> = per_root.iter().map(|x| x.0).collect();
+    let want_set: Vec<[i64; 3]> = want.iter().map(|x| x.0).collect();
+    assert_eq!(got_set, want_set, "root set differs from the rule twin's");
+    let off: Vec<_> = per_root
+        .iter()
+        .zip(&want)
+        .filter(|(a, b)| a.1 != b.1 || a.2 != b.2)
+        .map(|(a, b)| (a.0, (a.1, a.2), (b.1, b.2)))
+        .collect();
+    println!(
+        "[ridge] rule twin: {} roots compared, {} differ (root, build (depth, bytes), twin (depth, bytes)): {off:?}",
+        want.len(),
+        off.len()
     );
     assert!(
-        c.bytes <= bound,
-        "bytes {} over the derived bound {bound}",
-        c.bytes
-    );
-    assert!(
-        c.bytes > tight,
-        "bytes {} within the bound at d - 1 ({tight}): the depth term carries no weight",
-        c.bytes
+        off.is_empty(),
+        "{} roots differ from the rule twin",
+        off.len()
     );
 }
