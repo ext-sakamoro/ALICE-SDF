@@ -42,6 +42,7 @@ use super::plane_cell::{
     MAX_PLANES, MAX_RIMS,
 };
 use super::{Sheet, BRICK};
+use crate::compiled::real::LawMinMax;
 use crate::provenance::{Provenance, StoredForm};
 
 /// The 4 bytes an ASPL file starts with.
@@ -849,15 +850,15 @@ fn gather_cells(
             let near: Vec<Face> = faces
                 .iter()
                 .filter(|f| {
-                    let mn = f.v[0].min(f.v[1]).min(f.v[2]);
-                    let mx = f.v[0].max(f.v[1]).max(f.v[2]);
+                    let mn = f.v[0].law_min(f.v[1]).law_min(f.v[2]);
+                    let mx = f.v[0].law_max(f.v[1]).law_max(f.v[2]);
                     mn.cmple(hi).all() && mx.cmpge(lo).all()
                 })
                 .copied()
                 .collect();
             let rs: Vec<RimSeg> = segs
                 .iter()
-                .filter(|r| r.a.min(r.b).cmple(hi).all() && r.a.max(r.b).cmpge(lo).all())
+                .filter(|r| r.a.law_min(r.b).cmple(hi).all() && r.a.law_max(r.b).cmpge(lo).all())
                 .copied()
                 .collect();
             // the counts are per thread: clear what an earlier task on this thread left, then take this cell's
@@ -1085,11 +1086,11 @@ mod tests {
         }
     }
 
+    /// The three segments of a profile (p, q, outward normal), in (u, v)
+    type ProfileSegs = [((f64, f64), (f64, f64), (f64, f64)); 3];
+
     /// The chain outline of a profile: the flat sheet z = 0 on the side opposite the outward normals, and its rim.
-    fn chain_outline(
-        segs: &[((f64, f64), (f64, f64), (f64, f64)); 3],
-        flip: bool,
-    ) -> (Vec<Face>, Vec<RimSeg>) {
+    fn chain_outline(segs: &ProfileSegs, flip: bool) -> (Vec<Face>, Vec<RimSeg>) {
         let sign = if flip { -1.0 } else { 1.0 };
         let rims: Vec<RimSeg> = segs
             .iter()
