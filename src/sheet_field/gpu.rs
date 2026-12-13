@@ -3958,7 +3958,10 @@ mod tests {
             // run 11 (y): ALICE_SDF_DIAG_NRM_LOOP=1 takes march_main's six normal samples through one sample_sheet
             // call in a loop of six (the same points, the same subtraction order), so FXC inlines sample_sheet (and
             // the kink_exact inside it) five times fewer; kink_exact itself is untouched
-            if std::env::var_os("ALICE_SDF_DIAG_NRM_LOOP").is_some() {
+            // run 11c: ALICE_SDF_DIAG_NRM_LOOP=v1 takes the six samples in the same loop without any dynamic index
+            // (six scalars set under `if (nq == k)`, the offset chosen per axis with select); v2 is v1 with the loop
+            // in a helper fn that march_main calls once; 1 or v3 is the 11b loop above (local arrays, dynamic index)
+            if let Ok(variant) = std::env::var("ALICE_SDF_DIAG_NRM_LOOP") {
                 let from = concat!(
                     "        let n = vec3<f32>(\n",
                     "            sample_sheet(own, p + vec3<f32>(e, 0.0, 0.0), 2u).s - sample_sheet(own, p - vec3<f32>(e, 0.0, 0.0), 2u).s,\n",
@@ -3980,11 +3983,47 @@ mod tests {
                     "        }\n",
                     "        let n = vec3<f32>(nrm_sp[0] - nrm_sp[1], nrm_sp[2] - nrm_sp[3], nrm_sp[4] - nrm_sp[5]);\n",
                 );
+                // the scalar loop body of v1 and v2 (`{i}` is the indent): no local array, no dynamic index
+                let scalar = |i: &str| {
+                    format!(
+                        "{i}var nrm_s0 = 0.0; var nrm_s1 = 0.0; var nrm_s2 = 0.0; var nrm_s3 = 0.0; var nrm_s4 = 0.0; var nrm_s5 = 0.0;\n\
+                         {i}let nrm_n = 6u + (U.steps >> 31u);\n\
+                         {i}for (var nq = 0u; nq < U.steps; nq = nq + 1u) {{ if (!tick()) {{ break; }}\n\
+                         {i}    if (nq >= nrm_n) {{ break; }}\n\
+                         {i}    let nax = nq / 2u;\n\
+                         {i}    let noff = vec3<f32>(select(0.0, e, nax == 0u), select(0.0, e, nax == 1u), select(0.0, e, nax == 2u));\n\
+                         {i}    let np = select(p - noff, p + noff, (nq & 1u) == 0u);\n\
+                         {i}    let sv = sample_sheet(own, np, 2u).s;\n\
+                         {i}    if (nq == 0u) {{ nrm_s0 = sv; }} else if (nq == 1u) {{ nrm_s1 = sv; }} else if (nq == 2u) {{ nrm_s2 = sv; }} \
+                         else if (nq == 3u) {{ nrm_s3 = sv; }} else if (nq == 4u) {{ nrm_s4 = sv; }} else {{ nrm_s5 = sv; }}\n\
+                         {i}}}\n"
+                    )
+                };
+                let (to, helper) = match variant.as_str() {
+                    "1" | "v3" => (to.to_string(), String::new()),
+                    "v1" => (
+                        format!(
+                            "{}        let n = vec3<f32>(nrm_s0 - nrm_s1, nrm_s2 - nrm_s3, nrm_s4 - nrm_s5);\n",
+                            scalar("        ")
+                        ),
+                        String::new(),
+                    ),
+                    "v2" => (
+                        "        let n = nrm_samples(own, p, e);\n".to_string(),
+                        format!(
+                            "\nfn nrm_samples(own: u32, p: vec3<f32>, e: f32) -> vec3<f32> {{\n{}    \
+                             return vec3<f32>(nrm_s0 - nrm_s1, nrm_s2 - nrm_s3, nrm_s4 - nrm_s5);\n}}\n",
+                            scalar("    ")
+                        ),
+                    ),
+                    _ => panic!("no nrm_loop variant {variant}"),
+                };
                 assert_eq!(out.matches(from).count(), 1, "nrm_loop: the normal block not once");
                 let before = out.matches("sample_sheet(").count();
-                out = out.replace(from, to);
+                out = out.replace(from, &to);
+                out.push_str(&helper);
                 eprintln!(
-                    "STEP nrm_loop sample_sheet calls {before} -> {}",
+                    "STEP nrm_loop {variant} sample_sheet calls {before} -> {}",
                     out.matches("sample_sheet(").count()
                 );
             }
