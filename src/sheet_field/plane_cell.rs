@@ -3676,15 +3676,43 @@ pub(crate) mod tests {
         };
         let rec = make_record(&planes, &facets, &[], lo, hi).expect("a record from the edge rule");
         certify(&rec, &facets, lo, hi).expect("the edge rule's record certifies");
+        // A record's planes are its groups' planes quantised, each moved at most pb = position_bound(h) inside the cell,
+        // and max / min are 1-Lipschitz in each term, so |s - f| <= pb for the function f the record stands for. A
+        // record is told apart from f1 and f2 only where |f1 - f2| > 2 pb; elsewhere the two are indistinguishable.
+        let pb = position_bound(max_el(hi - lo));
+        let n = 81;
+        let apart: Vec<DVec3> = (0..n * n * n)
+            .map(|t| {
+                let (i, j, k) = (t / (n * n), (t / n) % n, t % n);
+                lo + (hi - lo) * DVec3::new(f64::from(i), f64::from(j), f64::from(k))
+                    / f64::from(n - 1)
+            })
+            .filter(|x| (f1(*x) - f2(*x)).abs() > 2.0 * pb)
+            .collect();
+        eprintln!(
+            "two functions: pb {pb:.4e}, points of 81^3 where |f1 - f2| > 2 pb: {}",
+            apart.len()
+        );
+        assert!(!apart.is_empty(), "no point tells f1 from f2");
+        // the 5^3 grid used elsewhere has no such point here: on it the two combines are indistinguishable
+        let g5 = grid(lo, hi);
+        let g5_apart = g5
+            .iter()
+            .filter(|x| (f1(**x) - f2(**x)).abs() > 2.0 * pb)
+            .count();
+        assert_eq!(
+            g5_apart, 0,
+            "the 5^3 grid separates f1 and f2 at {g5_apart} points"
+        );
         let near = |r: &PlaneRecord, f: &dyn Fn(DVec3) -> f64| {
-            grid(lo, hi).iter().all(|x| (r.s(*x) - f(*x)).abs() <= QB)
+            apart.iter().all(|x| (r.s(*x) - f(*x)).abs() <= pb)
         };
         assert!(
             near(&rec, &f1),
             "the edge rule takes min(b, max(a, c)): {:?}",
             rec.combine
         );
-        // every certifying combine is one of the two hand forms, and both occur
+        // every certifying combine is one of the two hand forms, each exactly once
         let (mut is1, mut is2, mut other) = (0, 0, Vec::new());
         for cb in all_combines(3) {
             let alt = PlaneRecord {
@@ -3703,7 +3731,7 @@ pub(crate) mod tests {
         }
         eprintln!("two functions: certifying as f1 {is1}, as f2 {is2}, other {other:?}");
         assert!(
-            is1 >= 1 && is2 >= 1 && other.is_empty(),
+            is1 == 1 && is2 == 1 && other.is_empty(),
             "f1 {is1} f2 {is2} other {other:?}"
         );
         let k = certifying_functions(&rec, &facets, lo, hi, &mut NearCounts::default())
