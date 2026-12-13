@@ -3032,8 +3032,11 @@ pub(crate) mod tests {
     // oracle: a cell where two distinct functions certify, written by hand (cell [0, 0.2]^3). Planes a = 0.06 - x,
     // b = (x + y + z - 0.12) / sqrt(3), c = x - 0.13; the solid s = min(b, max(a, c)): an outside corner cut at
     // x + y + z = 0.12, then a gap slab 0.06 < x < 0.13. The facets are its zero set in the cell. The other function
-    // max(min(a, b), c) differs from it only where c > b, and there both are positive (at (0.2, 0, 0): 0.046 and 0.07),
-    // so its zero set and the plane it selects on each facet are the same and it certifies too. The independent check
+    // max(min(a, b), c) is the same solid: it differs from the first only where c > b, and there both are positive (at
+    // (0.2, 0, 0): 0.046 and 0.07), so its zero set and the plane it selects on each facet are the same and it certifies
+    // too. Only the value tells them apart, and where they differ the distance to the drawn faces is c (the c face is
+    // the nearest; the b plane has no face past x = 0.06), so the points that separate the two pick the second form,
+    // which is what the edge rule gives. The independent check
     // is tests/oracles/plane_cell_two_functions.py (a grid of 81^3 points on the unit-scale copy, no code of this
     // crate): the two differ at 1297 points with 0 sign mismatches and |f| >= 0.072 there (0.014 at this scale, over
     // EPS_SEAM / 4); each selects all three planes on its zero set; the ordering a < b < c occurs (least gap 0.024) and
@@ -3131,11 +3134,67 @@ pub(crate) mod tests {
         let near = |r: &PlaneRecord, f: &dyn Fn(DVec3) -> f64| {
             apart.iter().all(|x| (r.s(*x) - f(*x)).abs() <= pb)
         };
-        assert!(
-            near(&rec, &f1),
-            "the edge rule takes min(b, max(a, c)): {:?}",
-            rec.combine
-        );
+        // oracle: the unsigned distance to the drawn faces, by brute force over every triangle (closest point on a
+        // triangle by its Voronoi regions, Ericson 2005 5.1.5), with no plane, group or combine code of this module
+        let tri_dist = |x: DVec3, t: &[DVec3; 3]| -> f64 {
+            let (a, b, c) = (t[0], t[1], t[2]);
+            let (ab, ac, ap) = (b - a, c - a, x - a);
+            let (d1, d2) = (ab.dot(ap), ac.dot(ap));
+            if d1 <= 0.0 && d2 <= 0.0 {
+                return (x - a).length();
+            }
+            let bp = x - b;
+            let (d3, d4) = (ab.dot(bp), ac.dot(bp));
+            if d3 >= 0.0 && d4 <= d3 {
+                return (x - b).length();
+            }
+            let vc = d1 * d4 - d3 * d2;
+            if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+                return (x - (a + ab * (d1 / (d1 - d3)))).length();
+            }
+            let cp = x - c;
+            let (d5, d6) = (ab.dot(cp), ac.dot(cp));
+            if d6 >= 0.0 && d5 <= d6 {
+                return (x - c).length();
+            }
+            let vb = d5 * d2 - d1 * d6;
+            if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+                return (x - (a + ac * (d2 / (d2 - d6)))).length();
+            }
+            let va = d3 * d6 - d5 * d4;
+            if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+                let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+                return (x - (b + (c - b) * w)).length();
+            }
+            let den = 1.0 / (va + vb + vc);
+            (x - (a + ab * (vb * den) + ac * (vc * den))).length()
+        };
+        let dist = |x: DVec3| {
+            faces
+                .iter()
+                .map(|f| tri_dist(x, &f.v))
+                .fold(f64::INFINITY, f64::min)
+        };
+        // on every separating point the second form is the distance and the first is not
+        for x in &apart {
+            let d = dist(*x);
+            assert!(
+                (f2(*x) - d).abs() <= 1e-12,
+                "f2 {} vs distance {d} at {x:?}",
+                f2(*x)
+            );
+            assert!(
+                (f1(*x) - d).abs() > 2.0 * pb,
+                "f1 {} vs distance {d} at {x:?}",
+                f1(*x)
+            );
+            let s = rec.s(*x);
+            assert!(
+                s > 0.0 && (s - d).abs() <= pb,
+                "the edge rule's record {:?} gives {s} against the distance {d} at {x:?}",
+                rec.combine
+            );
+        }
         // every certifying combine is one of the two hand forms, each exactly once
         let (mut is1, mut is2, mut other) = (0, 0, Vec::new());
         for cb in all_combines(3) {
