@@ -25,7 +25,7 @@ parsers = [
 parser_crates = ["naga", "wgpu", "image", "alice-codec", "libasp", "vdb-rs"]
 
 # [boundary] is grouped by decision reason; each group starts with a comment "<count> <decision>".
-# 841 items (0 Linux-only): 99 handshake, 742 local, 0 pending. Groups (count, decision):
+# 845 items (0 Linux-only): 100 handshake, 745 local, 0 pending. Groups (count, decision):
 #      3  local: creates a device on this machine; takes a label and reads no stored form
 #      3  local: the GPU work guard; decides adapters or walks a parsed module, and parses no text
 #      1  handshake: shader_text_over_the_size_maximum_is_refused_before_parsing
@@ -188,11 +188,17 @@ parser_crates = ["naga", "wgpu", "image", "alice-codec", "libasp", "vdb-rs"]
 # 1 handshake
 "fn::Stored::judge" = "handshake: a_file_written_under_another_det_math_is_refused_naming_both_and_the_form"
 
-# 4 handshake
+# 5 handshake
+"fn::AsplFile::from_bytes" = "handshake: sheet_field_writers_store_the_identifier"
 "fn::AshfIndex::scan" = "handshake: sheet_field_writers_store_the_identifier"
 "fn::AshfIndex::read_sheets" = "handshake: sheet_field_writers_store_the_identifier"
 "fn::sheet_field::stream::march_streamed" = "handshake: sheet_field_writers_store_the_identifier"
 "fn::sheet_field::stream::march_streamed_kink" = "handshake: sheet_field_writers_store_the_identifier"
+
+# 3 local
+"fn::CellTree::from_bytes" = "local: decodes one record tree from the bytes of a plane-record file whose identifier AsplFile::from_bytes has already checked; it carries no identifier of its own"
+"fn::AsplError::message" = "local: formats this crate's own plane-record error as text; reads no stored form"
+"fn::sheet_field::plane_file::level_index_digest" = "local: hashes a sheet's own level index (lo, h, brick counts and index) for the file's index check; reads no stored form"
 
 # 1 handshake
 "fn::KinkFile::read" = "handshake: a_sidecar_carries_the_semantics_identifier_and_another_is_refused"
