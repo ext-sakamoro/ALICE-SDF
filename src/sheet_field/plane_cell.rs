@@ -22,14 +22,22 @@
 //!    same way neither (no edge, so a step stays a chain); a slab or gap thinner than [`GROUP_TOL`] is refused at once.
 //!    Beside a third plane such a pair is the third edge (a plate meeting a wall: `min(b, max(a, c))`).
 //! 5. Certificate (design §2), with margin m = [`EPS_SEAM`] / 4 and the quantisation bound pb ([`position_bound`]):
-//!    (grouping) every vertex of a group's facets is within m + pb of its plane; (coverage) each facet lies where the
-//!    combine selects its group, within m; (outline) each facet lies on the inner side of its group's rim planes,
-//!    within m; (no extra zero set) every point of a plane's zero set that the record accepts in the box is within m
-//!    of that plane's facets. Side tests are exact (TwoProduct and an expansion sum). Uncertified -> split. The
-//!    certificate also cross-checks the choice: the combines of the same planes that certify must all be one function,
-//!    else split. Two combines are one function when they pick the same plane on every ordering of the planes' values
-//!    that holds on a part of the cell with nonempty interior (`certifying_functions`), with no comparison of values;
-//!    an ordering within m of empty refuses the cell.
+//!    (grouping) every vertex of a group's facets is within m + pb of its plane; (coverage) on each facet of group i,
+//!    every other plane of the combine is on the side that lets plane i through, within the margin m (`max`: p_j <= m,
+//!    `min`: p_j >= -m, a nested combine by one of its terms), the selection as on plane i's zero set; (outline) each
+//!    facet lies on the inner side of its group's rim planes, within m; (no extra zero set) every point of a plane's
+//!    zero set that the record accepts in the box is within m of that plane's facets. Side tests are exact
+//!    (TwoProduct and an expansion sum). Uncertified -> split. The certificate also cross-checks the choice: the
+//!    combines of the same planes that certify must all be one function, else split. Two combines are one function
+//!    when they pick the same plane on every ordering of the planes' values that holds on a part of the cell with
+//!    nonempty interior (`certifying_functions`), with no comparison of values; an ordering within m of empty refuses
+//!    the cell.
+//!    What coverage and grouping bound: the half-spaces are linear, so holding at a facet's vertices they hold on the
+//!    whole facet, and with |p_i| <= dev there (dev <= m + pb) the combine s satisfies -max(dev, m) <= s <= max(dev,
+//!    m) at every point of it (`max(p_i, p_j)` with p_j <= m lies in [-dev, max(dev, m)]; `min` mirrors). The margin
+//!    m bounds the value |s|, not the distance: near an edge whose normals differ by theta the distance from a facet
+//!    point to the zero set of s is up to |s| / cos(theta / 2) (1.155 |s| at 60 degrees), and near a corner of three
+//!    planes it can be larger (sqrt(3) |s| at a right-angle corner).
 //!
 //! A cell that is still uncertified at depth [`D_MAX`] is a build error, never a fallback. The case is an apex (4 or more
 //! sharp creases meeting) or two layers of the sheet inside one cell.
@@ -1463,7 +1471,11 @@ fn dist_to_convex(x: DVec3, poly: &[DVec3], n: DVec3) -> f64 {
 /// - grouping: every facet vertex of group `i` is within `m` plus the position bound of plane `i`;
 /// - coverage: per facet polygon of group `i`, one term of the combine's selection of plane `i` holds at all its
 ///   vertices with margin `m` (linear inequalities on a convex polygon: then they hold on the whole polygon), and the
-///   sheet outline lies where its paired rim planes accept it: `d_b <= m` at every vertex;
+///   sheet outline lies where its paired rim planes accept it: `d_b <= m` at every vertex. The selection is the one on
+///   plane `i`'s zero set ([`selected_terms`]): the other planes' signs, `p_j <= m` under `max`, `p_j >= -m` under
+///   `min`, not `p_i - p_j`. With grouping (`|p_i| <= dev` on the facet) this bounds the combine on the whole facet:
+///   `|s| <= max(dev, m)` (a value bound; the distance to the surface near an edge whose normals differ by theta is
+///   up to `|s| / cos(theta / 2)`, and near a corner of three planes it can be larger);
 /// - no extra zero set: every accepted piece of plane `i`'s zero set in the box (selection and `d_b <= 0`), less the
 ///   group's facets (projected onto the plane), lies within `m` of one facet (all its vertices within `m` of that
 ///   convex facet, so the whole convex piece is). A piece near more than one facet is refused (the cell then splits).
