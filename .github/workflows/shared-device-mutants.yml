@@ -25,6 +25,8 @@
 # Windows console debugger, which names the faulting module and frames on the unhandled exception, then the same case
 # under the D3D12 debug layer with GPU-based validation. (map) the kink_exact stub padded to between the stub that
 # ran (x_ref) and the v1 form that crashed, each pad's slot count printed before it runs, with x_ref as the control.
+# Run 12b: the fault job again (run 12 did not find the test program: cargo colours its status line); the map
+# job's result is in (ran up to 52081 slots, crashed from 56001).
 # A dump-only case exits before any shader reaches the device.
 name: Shared device mutants
 on:
@@ -38,6 +40,7 @@ jobs:
     timeout-minutes: 80
     env:
       ALICE_GPU_SLOT: ci-hosted
+      CARGO_TERM_COLOR: never
     defaults:
       run:
         shell: bash
@@ -49,7 +52,8 @@ jobs:
         run: |
           set -o pipefail
           cargo test --lib --features "glsl,hlsl,gpu,texture-fit" --no-run 2>&1 | tee build.log
-          exe=$(grep -aoE 'Executable unittests src[\\/]lib.rs \([^)]*\)' build.log | sed -E 's/.*\((.*)\)/\1/' | tail -1 || true)
+          # cargo colours its status words (ESC[..m between "Executable" and "unittests"): strip them before matching
+          exe=$(sed 's/\x1b\[[0-9;]*m//g' build.log | grep -aoE 'Executable unittests src[\\/]lib.rs \([^)]*\)' | sed -E 's/.*\((.*)\)/\1/' | tail -1 || true)
           exe=$(printf '%s' "$exe" | tr '\134' '/')
           [ -n "$exe" ] && [ -f "$exe" ] || { echo "test program not found in the build output"; exit 1; }
           w=$(cygpath -w "$PWD/$exe")
@@ -105,61 +109,4 @@ jobs:
             cdb.log
             layer.log
             dumps/
-          retention-days: 30
-  map:
-    runs-on: windows-latest
-    # build 4 min; per pad a dump + FXC listing (~5 min) and a WARP case (~5 min); five pads capped at
-    # 20 + 5 x (10 + 15) = 145
-    timeout-minutes: 150
-    env:
-      ALICE_GPU_SLOT: ci-hosted
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Build the lib tests
-        run: cargo test --lib --features "glsl,hlsl,gpu,texture-fit" --no-run
-      - name: Each pad dumped and counted by FXC, then run on WARP (x_ref, pad 0, is the control that ran in run 11)
-        run: |
-          set +e
-          F="glsl,hlsl,gpu,texture-fit"; t=sheet_field::gpu::tests::diag_warp_first_march
-          FXC=$(printf '%s\n' "/c/Program Files (x86)/Windows Kits/10/bin/"10.*/x64/fxc.exe | sort -V | tail -1)
-          echo "fxc: $FXC"
-          for n in 0 60 130 200 310; do
-            c="p$n"; pad=""; [ "$n" -gt 0 ] && pad="ALICE_SDF_DIAG_PAD=$n"
-            env ALICE_SDF_DIAG_CASE=raw ALICE_SDF_DIAG_DUMP_ONLY=1 ALICE_SDF_DIAG_STUB=kink_exact $pad ALICE_SDF_DIAG_DUMP_DIR="$PWD/dump_$c" timeout 600 cargo test --lib --features "$F" "$t" -- --exact --nocapture > "dump_$c.log" 2>&1
-            [ -s "dump_$c/march.hlsl" ] && timeout 1200 "$FXC" -nologo -T cs_5_1 -E march_main -Zi -Od -Ges -Fc "dump_$c/march_od.asm" "dump_$c/march.hlsl" > "dump_$c/march_od.txt" 2>&1
-            s=$(grep -aoE 'Approximately [0-9]+ instruction slots used' "dump_$c/march_od.asm" 2>/dev/null | grep -oE '[0-9]+' || true)
-            echo "${s:-0}" > "slots_$c"
-            echo "SLOTS $c pad=$n slots=${s:-none} $(grep -aoE 'STEP pad [0-9]+ statements' "dump_$c.log" || echo 'pad none')"
-            rm -f "res_$c.txt"; s0=$(date +%s)
-            env ALICE_SDF_DIAG_CASE=bytes ALICE_SDF_DIAG_STUB=kink_exact $pad ALICE_SDF_DIAG_WAIT_MS=120000 ALICE_SDF_DIAG_RESULT_FILE="$PWD/res_$c.txt" timeout 900 cargo test --lib --features "$F" "$t" -- --exact --nocapture > "d_$c.log" 2>&1
-            rc=$?
-            if [ -s "res_$c.txt" ]; then out="ran: $(cat "res_$c.txt")"; else out="no result: $(grep -aoE 'STATUS_[A-Z_]+' "d_$c.log" | head -1 || true)"; fi
-            echo "OUTCOME $c pad=$n slots=${s:-none} exit=$rc secs=$(( $(date +%s) - s0 )) $out"
-          done
-      - name: Gate (every pad listed with a slot count, every case reached FXC; the control ran)
-        run: |
-          bad=0; n=0
-          for c in p0 p60 p130 p200 p310; do
-            s=$(cat "slots_$c" 2>/dev/null || echo 0); [ "$s" -gt 0 ] || { echo "$c: no slot count"; bad=1; }
-            grep -aq "Using FXC for shader compilation" "d_$c.log" || { echo "$c: no 'Using FXC' line"; bad=1; }
-            grep -aq "gpu-test: ran diag_warp_first_march" "d_$c.log" || { echo "$c: no 'gpu-test: ran' line"; bad=1; }
-            n=$((n + 1))
-          done
-          [ -s res_p0.txt ] || { echo "control p0 (x_ref) left no result: the environment changed, the map is not read"; bad=1; }
-          echo "pads compared: $n"; [ "$n" -eq 5 ] || bad=1
-          exit $bad
-      - name: Logs
-        if: always()
-        uses: actions/upload-artifact@v6
-        with:
-          name: map-logs
-          path: |
-            dump_*.log
-            d_*.log
-            dump_p*/march_od.txt
           retention-days: 30
