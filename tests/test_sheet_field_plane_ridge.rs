@@ -4,8 +4,8 @@
 //! concave, points). Every root cell (edge `H0 = 0.25` mm, the record level) that the crease passes through is built
 //! with [`build_cell`] at the build's [`D_MAX`].
 //!
-//! Gates: 0 build errors, depth <= [`D_MAX`], and the record bytes (counted as the census counts them) at most the
-//! bound derived below. The bound is computed from the geometry and the constants only, never from the build.
+//! Gates: 0 build errors, depth <= [`D_MAX`], and the record bytes (counted as the plane-record file stores them) at
+//! most the bound derived below. The bound is computed from the geometry and the constants only, never from the build.
 //!
 //! # The byte bound (derived before the run)
 //!
@@ -18,17 +18,24 @@
 //!    `3 s^2 / (8 R) <= m`, i.e. `s <= sqrt(8 R m / 3) = 0.11547`. The edges are `0.25, 0.125, 0.0625` at depth
 //!    `0, 1, 2`: 0.125 is above 0.11547, 0.0625 below, so `d = 2`. A cell at depth `d` holds at most 2 sides of the
 //!    crease (one plane each), within `MAX_PLANES = 3`.
-//! 2. Bytes of one root cell's tree, at most the full tree of depth `d` (census rule: 1 byte per split node,
-//!    `1 + 5 * planes` per leaf record, no rim planes here): `sum_{k < d} 8^k + 8^d * (1 + 5 * MAX_PLANES)
-//!    = (1 + 8) + 64 * 16 = 1033`.
-//! 3. Bound for the scene: `N0 * 1033`, `N0` the number of root cells the crease passes through (counted from the
+//! 2. Bytes of one root cell's tree, at most the full tree of depth `d`, counted by the plane-record file's node rule
+//!    (file format rev 7, unchanged from rev 6): a split node is 2 bytes (header, child mask); a leaf is
+//!    `1 + 5 * (s + r) + 1 + s + r` bytes for `s` surface and `r` rim planes (header, planes, combine, one rim-combine
+//!    byte per surface plane, one pairing byte per rim plane), no rim planes here. Full tree:
+//!    `2 * sum_{k < d} 8^k + 8^d * (2 + 6 * MAX_PLANES) = 2 * (1 + 8) + 64 * 20 = 1298`.
+//! 3. Bound for the scene: `N0 * 1298`, `N0` the number of root cells the crease passes through (counted from the
 //!    crease samples, not from the build).
 //!
 //! This is an upper bound under one assumption, which the run checks: no cell needs to split below `d` for a reason
 //! other than curvature (a crease crossing, a failed certificate). A tree deeper than `d` is reported, not absorbed.
 //!
 //! Teeth, by assert: the measured bytes are above the bound at `d - 1` (the depth term carries weight); the bound's
-//! per-cell tree bytes equal the hand count 1033 (a budget raised in the code goes red).
+//! per-cell tree bytes equal the hand count 1298 (a budget raised in the code goes red). The same 1298 is the byte
+//! length an independent file parser measures on a hand-made depth-2 full tree (kept with that parser), so this
+//! count and the file cannot drift apart.
+//!
+//! Diagnostics printed with the result: records by depth and plane count, and the deepest record per root cell by the
+//! crease angle in that cell (the angle between the two sides' normals at the crease samples it holds).
 
 use alice_sdf::sheet_field::plane_cell::{build_cell, Built, Face, D_MAX, EPS_SEAM, MAX_PLANES};
 use glam::DVec3;
@@ -44,11 +51,13 @@ const ARM: f64 = 1.5;
 /// Grid offset of the root cells, so no crease sample lies on a cell face by construction.
 const GRID_O: DVec3 = DVec3::new(0.0371, 0.0193, 0.0117);
 /// The hand-counted bytes of one root cell's full tree at depth 2 (doc step 2).
-const TREE_BYTES_HAND: u64 = 1033;
+const TREE_BYTES_HAND: u64 = 1298;
 
 struct Elbow {
     faces: Vec<Face>,
     crease: Vec<DVec3>,
+    /// the angle between the two sides' normals at each crease sample (rad)
+    crease_angle: Vec<f64>,
 }
 
 /// The two arms, each meshed only on its side of the mitre plane, sharing the crease vertices.
@@ -63,12 +72,15 @@ fn elbow() -> Elbow {
     let mut verts_a: Vec<Vec<DVec3>> = vec![Vec::with_capacity(N_THETA); rows + 1];
     let mut verts_b: Vec<Vec<DVec3>> = vec![Vec::with_capacity(N_THETA); rows + 1];
     let mut crease = Vec::with_capacity(N_THETA);
+    let mut crease_angle = Vec::with_capacity(N_THETA);
     for k in 0..N_THETA {
         let t = std::f64::consts::TAU * k as f64 / N_THETA as f64;
         let (c, sn) = (t.cos(), t.sin());
         let s_c = -R * c * half;
         let q = R * c * u_a + R * sn * DVec3::Z + s_c * a;
         crease.push(q);
+        let (n_a, n_b) = (c * u_a + sn * DVec3::Z, c * u_b + sn * DVec3::Z);
+        crease_angle.push(n_a.dot(n_b).clamp(-1.0, 1.0).acos());
         for j in 0..=rows {
             let off = j as f64 * AX_STEP;
             if j == 0 {
@@ -99,7 +111,11 @@ fn elbow() -> Elbow {
             }
         }
     }
-    Elbow { faces, crease }
+    Elbow {
+        faces,
+        crease,
+        crease_angle,
+    }
 }
 
 fn cell_of(p: DVec3) -> [i64; 3] {
@@ -133,7 +149,12 @@ fn curvature_depth() -> u32 {
 /// Bytes of the full tree of depth `d` with 3-plane leaves (doc step 2).
 fn tree_bytes(d: u32) -> u64 {
     let splits: u64 = (0..d).map(|k| 8u64.pow(k)).sum();
-    splits + 8u64.pow(d) * (1 + 5 * MAX_PLANES as u64)
+    2 * splits + 8u64.pow(d) * leaf_bytes(MAX_PLANES as u64, 0)
+}
+
+/// File bytes of one leaf with `s` surface and `r` rim planes (doc step 2).
+fn leaf_bytes(s: u64, r: u64) -> u64 {
+    1 + 5 * (s + r) + 1 + s + r
 }
 
 #[derive(Default)]
@@ -145,6 +166,10 @@ struct Count {
     depth: u32,
     max_angle: f64,
     deeper_than_d: u64,
+    /// records by (depth, plane count)
+    by_depth: std::collections::BTreeMap<(u32, usize), u64>,
+    /// deepest record depth in the current root cell
+    cell_depth: u32,
 }
 
 fn walk(b: &Built, depth: u32, d: u32, c: &mut Count) {
@@ -154,7 +179,9 @@ fn walk(b: &Built, depth: u32, d: u32, c: &mut Count) {
         Built::Record(r) => {
             assert!(r.rims.is_empty(), "no rim in this scene: {r:?}");
             c.records += 1;
-            c.bytes += 1 + 5 * r.planes.len() as u64;
+            c.bytes += leaf_bytes(r.planes.len() as u64, 0);
+            *c.by_depth.entry((depth, r.planes.len())).or_default() += 1;
+            c.cell_depth = c.cell_depth.max(depth);
             if depth > d {
                 c.deeper_than_d += 1;
             }
@@ -169,7 +196,7 @@ fn walk(b: &Built, depth: u32, d: u32, c: &mut Count) {
             }
         }
         Built::Split(ch) => {
-            c.bytes += 1;
+            c.bytes += 2;
             ch.iter().for_each(|x| walk(x, depth + 1, d, c));
         }
         Built::Error(_) => c.errors += 1,
@@ -197,6 +224,8 @@ fn a_curved_60_degree_ridge_builds_without_errors_within_the_derived_bytes() {
     assert!(n0 > 0, "0 root cells compared");
 
     let mut c = Count::default();
+    let mut by_angle: std::collections::BTreeMap<usize, [u64; 8]> =
+        std::collections::BTreeMap::new();
     for g in &cells {
         let lo = GRID_O + DVec3::new(g[0] as f64, g[1] as f64, g[2] as f64) * H0;
         let hi = lo + DVec3::splat(H0);
@@ -210,8 +239,34 @@ fn a_curved_60_degree_ridge_builds_without_errors_within_the_derived_bytes() {
             })
             .copied()
             .collect();
+        c.cell_depth = 0;
         walk(&build_cell(&near, &[], lo, hi, 0), 0, d, &mut c);
+        // the largest crease angle among the samples in this cell
+        let ang = e
+            .crease_angle
+            .iter()
+            .zip(&e.crease)
+            .filter(|(_, p)| cell_of(**p) == *g)
+            .map(|(a, _)| *a)
+            .fold(0.0_f64, f64::max);
+        let bin = ((ang.to_degrees() / 15.0) as usize).min(3);
+        let row = by_angle.entry(bin).or_insert([0u64; 8]);
+        row[c.cell_depth.min(7) as usize] += 1;
     }
+    let mut depth_rows = String::new();
+    for ((dp, np), k) in &c.by_depth {
+        depth_rows += &format!(" d{dp}/p{np}:{k}");
+    }
+    let mut angle_rows = String::new();
+    for (bin, row) in &by_angle {
+        angle_rows += &format!(
+            " [{}-{} deg: cells by deepest depth {row:?}]",
+            bin * 15,
+            bin * 15 + 15
+        );
+    }
+    println!("[ridge] records by depth/planes:{depth_rows}");
+    println!("[ridge] root cells by crease angle:{angle_rows}");
     let bound = n0 * tree_bytes(d);
     let tight = n0 * tree_bytes(d - 1);
     println!(
