@@ -4024,7 +4024,7 @@ mod tests {
                         super::MARCH_KERNEL,
                         &wgpu::ShaderSource::Wgsl(out.clone().into()),
                         &super::march_maxima(),
-                        super::march_ceiling(),
+                        Some(super::march_ceiling()),
                     ) {
                         Ok(r) => eprintln!("STEP loop check ok worst={}", r.worst),
                         Err(e) => eprintln!("STEP loop check refused {e}"),
