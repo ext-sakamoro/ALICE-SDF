@@ -27,17 +27,19 @@
 # ran (x_ref) and the v1 form that crashed, each pad's slot count printed before it runs, with x_ref as the control.
 # Run 12b: the fault job again (run 12 did not find the test program: cargo colours its status line); the map
 # job's result is in (ran up to 52081 slots, crashed from 56001).
+# Run 12c: the control (the kink_exact stub, unpadded) four times in one job, each output kept, with the runner image,
+# the OS build and the WARP module version printed: run 11 returned kinds 0:64 for it and run 12 7:64 on the same
+# shader hash, image and rays.
 # A dump-only case exits before any shader reaches the device.
 name: Shared device mutants
 on:
   push:
     branches: [wip/20261212-warp-step-loop-bisect]
 jobs:
-  fault:
+  control:
     runs-on: windows-latest
-    # build 4 min; under the debugger the case compiles and runs ~6 min plus symbol downloads; the debug-layer case
-    # ~6 min (a WARP case took 5-6 min in run 11d); capped 20 + 30 + 20 = 70
-    timeout-minutes: 80
+    # build 4 min; a control case took 211 s in run 12; four capped at 15 min each = 60, plus 10
+    timeout-minutes: 75
     env:
       ALICE_GPU_SLOT: ci-hosted
       CARGO_TERM_COLOR: never
@@ -46,67 +48,46 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v5
+      - name: Versions (runner image, OS build, WARP and D3D12 modules)
+        run: |
+          echo "image: ${ImageOS:-?} ${ImageVersion:-?}"
+          cmd //c ver
+          for m in d3d10warp.dll d3d12.dll d3d12core.dll dxgi.dll D3D12SDKLayers.dll; do
+            powershell -NoProfile -Command "\$f='C:\\Windows\\System32\\$m'; if (Test-Path \$f) { 'VERSION $m ' + (Get-Item \$f).VersionInfo.FileVersion } else { 'VERSION $m absent' }"
+          done
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Build the lib tests and find the test program
-        run: |
-          set -o pipefail
-          cargo test --lib --features "glsl,hlsl,gpu,texture-fit" --no-run 2>&1 | tee build.log
-          # cargo colours its status words (ESC[..m between "Executable" and "unittests"): strip them before matching
-          exe=$(sed 's/\x1b\[[0-9;]*m//g' build.log | grep -aoE 'Executable unittests src[\\/]lib.rs \([^)]*\)' | sed -E 's/.*\((.*)\)/\1/' | tail -1 || true)
-          exe=$(printf '%s' "$exe" | tr '\134' '/')
-          [ -n "$exe" ] && [ -f "$exe" ] || { echo "test program not found in the build output"; exit 1; }
-          w=$(cygpath -w "$PWD/$exe")
-          echo "exe: $w"
-          echo "EXE=$w" >> "$GITHUB_ENV"
-      - name: The v1 case under the console debugger (break on the unhandled exception, then stack, module, analysis)
+      - name: Build the lib tests
+        run: cargo test --lib --features "glsl,hlsl,gpu,texture-fit" --no-run
+      - name: The control four times, each output kept
         run: |
           set +e
-          CDB="/c/Program Files (x86)/Windows Kits/10/Debuggers/x64/cdb.exe"
-          mkdir -p dumps sym
-          if [ ! -f "$CDB" ]; then echo "cdb not found at $CDB" | tee cdb.log; ls "/c/Program Files (x86)/Windows Kits/10/" || true; exit 0; fi
-          SYM=$(cygpath -w "$PWD/sym")
-          # sxd av: break only when an access violation is unhandled (second chance), not on ones a module handles
-          cmds='sxd av; g; .echo CDB_BREAK; .lastevent; .ecxr; kv 30; .echo CDB_MODULES; lm; .echo CDB_ANALYZE; !analyze -v; .dump /mi dumps\v1.dmp; .echo CDB_END; q'
-          env ALICE_SDF_DIAG_CASE=cpu ALICE_SDF_DIAG_NRM_LOOP=v1 ALICE_SDF_DIAG_WAIT_MS=120000 \
-            ALICE_SDF_DIAG_RESULT_FILE="$PWD/res_dbg.txt" \
-            MSYS_NO_PATHCONV=1 timeout 1800 "$CDB" -G -lines -y "srv*$SYM*https://msdl.microsoft.com/download/symbols" -c "$cmds" \
-            "$EXE" sheet_field::gpu::tests::diag_warp_first_march --exact --nocapture --test-threads=1 > cdb.log 2>&1
-          echo "cdb exit=$?"
-          grep -aE 'STEP (nrm_loop|built|cpu)|gpu-test: ran|CDB_|ExceptionCode|EXCEPTION_CODE|FAULTING_|MODULE_NAME|IMAGE_NAME|FAILURE_BUCKET|SYMBOL_NAME|Last event' cdb.log | head -60
-          echo "--- stack (kv 30) ---"
-          awk '/CDB_BREAK/{f=1} /CDB_MODULES/{f=0} f' cdb.log | head -60
-          echo "--- result file ---"; cat res_dbg.txt 2>/dev/null || echo "(none)"
-      - name: The v1 case under the D3D12 debug layer and GPU-based validation
+          F="glsl,hlsl,gpu,texture-fit"; t=sheet_field::gpu::tests::diag_warp_first_march
+          for i in 1 2 3 4; do
+            c="p0_$i"; rm -f "res_$c.txt" "out_$c.bin"; s0=$(date +%s)
+            env ALICE_SDF_DIAG_CASE=bytes ALICE_SDF_DIAG_STUB=kink_exact ALICE_SDF_DIAG_WAIT_MS=120000 ALICE_SDF_DIAG_RESULT_FILE="$PWD/res_$c.txt" ALICE_SDF_DIAG_OUT_FILE="$PWD/out_$c.bin" timeout 900 cargo test --lib --features "$F" "$t" -- --exact --nocapture > "d_$c.log" 2>&1
+            rc=$?
+            h=$(sha256sum "out_$c.bin" 2>/dev/null | cut -c1-16 || true)
+            echo "CONTROL $c exit=$rc secs=$(( $(date +%s) - s0 )) hash=$(grep -aoE 'shader hash [0-9a-f]+' "d_$c.log" | head -1 || true) out_sha=${h:-none} result=$(cat "res_$c.txt" 2>/dev/null || echo none)"
+          done
+      - name: Gate (every repeat ran the recorded shader and returned the recorded kinds 0:64)
         run: |
-          set +e
-          env ALICE_SDF_DIAG_CASE=cpu ALICE_SDF_DIAG_NRM_LOOP=v1 ALICE_SDF_DIAG_WAIT_MS=120000 WGPU_VALIDATION=1 WGPU_GPU_BASED_VALIDATION=1 \
-            ALICE_SDF_DIAG_RESULT_FILE="$PWD/res_layer.txt" \
-            timeout 1200 cargo test --lib --features "glsl,hlsl,gpu,texture-fit" sheet_field::gpu::tests::diag_warp_first_march -- --exact --nocapture > layer.log 2>&1
-          echo "layer exit=$?"
-          grep -aoE 'STEP (nrm_loop|built|cpu)[^\r]*|gpu-test: [a-z]+ [a-z_]+|STATUS_[A-Z_]+|LOG [A-Z]+ [^\r]{0,300}' layer.log | grep -av 'LOG DEBUG' | head -60
-          echo "debug-layer messages: $(grep -aciE 'D3D12 (ERROR|WARNING|CORRUPTION)|GPU-BASED VALIDATION' layer.log)"
-          echo "--- result file ---"; cat res_layer.txt 2>/dev/null || echo "(none)"
-      - name: Gate (the debugger broke on an exception and named a module, or the case reached its result)
-        run: |
-          bad=0
-          grep -aq "STEP nrm_loop v1 sample_sheet calls" cdb.log || { echo "debugger case: v1 form not applied"; bad=1; }
-          grep -aq "STEP nrm_loop v1 sample_sheet calls" layer.log || { echo "layer case: v1 form not applied"; bad=1; }
-          if [ -s res_dbg.txt ]; then echo "debugger case reached its result: $(cat res_dbg.txt)"
-          else
-            grep -aq CDB_BREAK cdb.log || { echo "debugger case: no result and no break"; bad=1; }
-            m=$(grep -acE 'MODULE_NAME|IMAGE_NAME|FAULTING_MODULE' cdb.log)
-            echo "module lines: $m"; [ "$m" -gt 0 ] || { echo "debugger case: the analysis named no module"; bad=1; }
-          fi
+          bad=0; n=0
+          for i in 1 2 3 4; do
+            c="p0_$i"; n=$((n + 1))
+            grep -aq "shader hash c1aa1955a4c9684b" "d_$c.log" || { echo "$c: not the recorded shader (c1aa1955a4c9684b)"; bad=1; }
+            grep -aq "kinds=0:64" "res_$c.txt" 2>/dev/null || { echo "$c: kinds differ from the recorded 0:64: $(cat "res_$c.txt" 2>/dev/null || echo 'no result')"; bad=1; }
+          done
+          echo "repeats compared: $n"; [ "$n" -eq 4 ] || bad=1
+          echo "distinct outputs: $(sha256sum out_p0_*.bin 2>/dev/null | cut -d' ' -f1 | sort -u | wc -l)"
           exit $bad
       - name: Logs
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: fault-logs
+          name: control-logs
           path: |
-            build.log
-            cdb.log
-            layer.log
-            dumps/
+            d_p0_*.log
+            out_p0_*.bin
+            res_p0_*.txt
           retention-days: 30
