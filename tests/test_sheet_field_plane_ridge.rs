@@ -222,6 +222,51 @@ fn walk(b: &Built, depth: u32, d: u32, c: &mut Count) {
     }
 }
 
+/// Diagnostic: for one root cell, the builder's verdict on every box down the split tree (stop at a certified box).
+fn dump(faces: &[Face], lo: DVec3, hi: DVec3, k: u32, path: &str) {
+    let near: Vec<Face> = faces
+        .iter()
+        .filter(|f| {
+            let mn = f.v[0].min(f.v[1]).min(f.v[2]);
+            let mx = f.v[0].max(f.v[1]).max(f.v[2]);
+            mn.cmple(hi).all() && mx.cmpge(lo).all()
+        })
+        .copied()
+        .collect();
+    match build_cell_to(&near, &[], lo, hi, 0, 0) {
+        Built::Empty => {}
+        Built::Record(r) => println!(
+            "[ridge-dump] d{k} {path} lo {:.6} {:.6} {:.6} record planes {} normals {:?}",
+            lo.x,
+            lo.y,
+            lo.z,
+            r.planes.len(),
+            r.planes.iter().map(|p| p.n).collect::<Vec<_>>()
+        ),
+        Built::Split(_) => println!("[ridge-dump] d{k} {path} split (more than MAX_PLANES groups)"),
+        Built::Error(s) => {
+            println!(
+                "[ridge-dump] d{k} {path} lo {:.6} {:.6} {:.6} faces {} uncertified: {s}",
+                lo.x,
+                lo.y,
+                lo.z,
+                near.len()
+            );
+            if k < D_MAX {
+                let h = (hi - lo) / 2.0;
+                for i in 0..8u32 {
+                    let o = DVec3::new(
+                        f64::from(i >> 2 & 1),
+                        f64::from(i >> 1 & 1),
+                        f64::from(i & 1),
+                    ) * h;
+                    dump(&near, lo + o, lo + o + h, k + 1, &format!("{path}{i}"));
+                }
+            }
+        }
+    }
+}
+
 // oracle: the byte bound of the module doc (sagitta depth, full tree of depth d), not the build's output
 #[test]
 fn a_curved_60_degree_ridge_builds_without_errors_within_the_derived_bytes() {
@@ -261,6 +306,12 @@ fn a_curved_60_degree_ridge_builds_without_errors_within_the_derived_bytes() {
             })
             .copied()
             .collect();
+        if std::env::var("RIDGE_DUMP").is_ok_and(|v| {
+            v.split(';')
+                .any(|x| x == format!("{},{},{}", g[0], g[1], g[2]))
+        }) {
+            dump(&near, lo, hi, 0, "r");
+        }
         c.cell_depth = 0;
         walk(&build_cell(&near, &[], lo, hi, 0), 0, d, &mut c);
         // the builder's own reason for each cell it cannot certify by depth d (diagnostic, the build at D_MAX gates)
