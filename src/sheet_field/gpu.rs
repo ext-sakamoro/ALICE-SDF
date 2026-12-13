@@ -4106,6 +4106,8 @@ mod tests {
         ));
         let g = GpuSheetField::build_on(&f, &edit, false);
         step(&format!("built ok={}", g.is_ok()));
+        // run 15: the layer state as soon as the device exists, so a case that crashes later still records it
+        step(&diag_layer_state());
         let Some(g) = mark(g) else { return };
         let limits = g.context().device().limits();
         let most = super::dispatch_cap(

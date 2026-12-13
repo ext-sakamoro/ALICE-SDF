@@ -43,6 +43,10 @@
 # once, so a wrong CPU structure fails the run instead of reading as a WARP error. (optimised) a measurement, not a
 # fix: WGPU_DEBUG=0 compiles without /Od; the uncut march three times against the CPU march, and the stub three
 # times against lavapipe's output.
+# Run 15: the stub's output varied with identical inputs (run 13) while the D3D12 debug layer was on in every
+# repeat. The stub three times with the layer on and three times with WGPU_VALIDATION=0, each repeat printing whether
+# the layer's module is loaded (gated against its arm), every output compared with lavapipe's (kind, t within 1e-3);
+# lavapipe also runs an output mutant (t + 1) that the comparison must count on every ray.
 # A dump-only case exits before any shader reaches the device.
 name: Shared device mutants
 on:
@@ -51,10 +55,8 @@ on:
 jobs:
   warp:
     runs-on: windows-latest
-    # build 4 min; per step a dump + FXC listing (up to 3 min for the 449-loop shaders) and three WARP cases capped
-    # 5 min each; the march cases took 211-382 s each in runs 12/12c, six capped at 15 min; total capped
-    # 10 + 7 x 18 + 90 = 226, the job capped above the measured sum of its parts
-    timeout-minutes: 240
+    # build 4 min; a stub case took 211-382 s in runs 12/12c/13, six capped at 15 min; total capped 10 + 90
+    timeout-minutes: 110
     env:
       ALICE_GPU_SLOT: ci-hosted
       CARGO_TERM_COLOR: never
@@ -79,43 +81,17 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build the lib tests
         run: cargo test --lib --features "glsl,hlsl,gpu,texture-fit" --no-run
-      - name: Bisect steps, each listed by FXC /Od, then three WARP cases judged against the CPU
-        run: |
-          set +e
-          F="glsl,hlsl,gpu,texture-fit"; t=sheet_field::gpu::tests::diag_warp_structure_bisect
-          FXC=$(printf '%s\n' "/c/Program Files (x86)/Windows Kits/10/bin/"10.*/x64/fxc.exe | sort -V | tail -1)
-          echo "fxc: $FXC"
-          for v in 1,1,0,1,0 1,3,0,1,0 1,3,1,1,0 64,1,1,1,0 449,1,1,1,0 64,1,1,1,1508 449,2,1,1,1508; do
-            g=${v//,/_}
-            env ALICE_SDF_DIAG_BIS=$v ALICE_SDF_DIAG_DUMP_ONLY=1 ALICE_SDF_DIAG_DUMP_DIR="$PWD/dump" timeout 300 cargo test --lib --features "$F" "$t" -- --exact --nocapture > "dump_$g.log" 2>&1
-            [ -s "dump/bis_$g.hlsl" ] && timeout 600 "$FXC" -nologo -T cs_5_1 -E main -Zi -Od -Ges -Fc "dump/bis_${g}_od.asm" "dump/bis_$g.hlsl" > "dump/bis_${g}_fxc.txt" 2>&1
-            a="dump/bis_${g}_od.asm"
-            x=$(grep -ac 'dcl_indexableTemp' "$a" 2>/dev/null || true)
-            echo "${x:-0}" > "idx_$g"
-            echo "LISTED $v indexable_temps=${x:-none} $(grep -aoE 'dcl_temps [0-9]+' "$a" 2>/dev/null | head -1 || true) loops=$(grep -acE '^ *loop *$' "$a" 2>/dev/null || true) $(grep -aoE 'Approximately [0-9]+ instruction slots used' "$a" 2>/dev/null || echo 'no listing')"
-            for r in 1 2 3; do
-              c="${g}_$r"; rm -f "res_$c.txt"
-              env ALICE_SDF_DIAG_BIS=$v ALICE_SDF_DIAG_RESULT_FILE="$PWD/res_$c.txt" timeout 300 cargo test --lib --features "$F" "$t" -- --exact --nocapture > "d_$c.log" 2>&1
-              rc=$?
-              echo "BISECT $c exit=$rc $(cat "res_$c.txt" 2>/dev/null || echo 'no result') $(grep -aoE 'STATUS_[A-Z_]+' "d_$c.log" | head -1 || true)"
-            done
-          done
-          rm -f res_mut.txt
-          env ALICE_SDF_DIAG_BIS=1,1,0,1,0 ALICE_SDF_DIAG_BIS_MUT=1 ALICE_SDF_DIAG_RESULT_FILE="$PWD/res_mut.txt" timeout 300 cargo test --lib --features "$F" "$t" -- --exact --nocapture > d_mut.log 2>&1
-          echo "BISECT mut exit=$? $(cat res_mut.txt 2>/dev/null || echo 'no result')"
-      - name: Optimised build (WGPU_DEBUG=0), the uncut march against the CPU and the stub kept for lavapipe
+      - name: The stub three times with the debug layer on and three times with it off
         run: |
           set +e
           F="glsl,hlsl,gpu,texture-fit"; t=sheet_field::gpu::tests::diag_warp_first_march
-          for i in 1 2 3; do
-            c="opt_cpu_$i"; rm -f "res_$c.txt"
-            env WGPU_DEBUG=0 ALICE_SDF_DIAG_CASE=cpu ALICE_SDF_DIAG_WAIT_MS=600000 ALICE_SDF_DIAG_RESULT_FILE="$PWD/res_$c.txt" timeout 900 cargo test --lib --features "$F" "$t" -- --exact --nocapture > "d_$c.log" 2>&1
-            echo "OPT $c exit=$? $(cat "res_$c.txt" 2>/dev/null || echo 'no result') $(grep -aoE 'STATUS_[A-Z_]+' "d_$c.log" | head -1 || true)"
-          done
-          for i in 1 2 3; do
-            c="opt_stub_$i"; rm -f "res_$c.txt" "out_$c.bin"
-            env WGPU_DEBUG=0 ALICE_SDF_DIAG_CASE=bytes ALICE_SDF_DIAG_STUB=kink_exact ALICE_SDF_DIAG_WAIT_MS=600000 ALICE_SDF_DIAG_RESULT_FILE="$PWD/res_$c.txt" ALICE_SDF_DIAG_OUT_FILE="$PWD/out_$c.bin" timeout 900 cargo test --lib --features "$F" "$t" -- --exact --nocapture > "d_$c.log" 2>&1
-            echo "OPT $c exit=$? $(cat "res_$c.txt" 2>/dev/null || echo 'no result') $(grep -aoE 'bytes uniform [0-9]+ bytes' "d_$c.log" | head -1 || true)"
+          for arm in on off; do
+            for i in 1 2 3; do
+              c="${arm}_$i"; rm -f "res_$c.txt" "out_$c.bin"
+              if [ "$arm" = off ]; then v=0; else v=1; fi
+              env WGPU_VALIDATION=$v ALICE_SDF_DIAG_CASE=bytes ALICE_SDF_DIAG_STUB=kink_exact ALICE_SDF_DIAG_WAIT_MS=600000 ALICE_SDF_DIAG_RESULT_FILE="$PWD/res_$c.txt" ALICE_SDF_DIAG_OUT_FILE="$PWD/out_$c.bin" timeout 900 cargo test --lib --features "$F" "$t" -- --exact --nocapture > "d_$c.log" 2>&1
+              echo "STUB $c exit=$? $(cat "res_$c.txt" 2>/dev/null || echo 'no result') $(grep -aoE 'STATUS_[A-Z_]+' "d_$c.log" | head -1 || true)"
+            done
           done
       - name: Logs
         if: always()
@@ -123,16 +99,13 @@ jobs:
         with:
           name: warp-logs
           path: |
-            dump_*.log
             d_*.log
             res_*.txt
-            idx_*
             out_*.bin
-            dump/
           retention-days: 30
   lavapipe:
     runs-on: ubuntu-24.04
-    # run 11: build about 2 min, a march case 1-28 s on lavapipe; seven small steps and one march case
+    # run 11: build about 2 min, a march case 1-28 s on lavapipe
     timeout-minutes: 60
     env:
       WGPU_BACKEND: vulkan
@@ -161,18 +134,16 @@ jobs:
           grep -qi llvmpipe /tmp/vulkaninfo.txt
       - name: Build the lib tests
         run: cargo test --lib --features "glsl,hlsl,gpu,texture-fit" --no-run
-      - name: Every bisect step once (checks the CPU structure) and the stub's output
+      - name: The stub's output, and the output mutant
         run: |
           set +e
-          F="glsl,hlsl,gpu,texture-fit"
-          for v in 1,1,0,1,0 1,3,0,1,0 1,3,1,1,0 64,1,1,1,0 449,1,1,1,0 64,1,1,1,1508 449,2,1,1,1508; do
-            g=${v//,/_}; rm -f "lres_$g.txt"
-            env ALICE_SDF_DIAG_BIS=$v ALICE_SDF_DIAG_RESULT_FILE="$PWD/lres_$g.txt" timeout 300 cargo test --lib --features "$F" sheet_field::gpu::tests::diag_warp_structure_bisect -- --exact --nocapture > "l_$g.log" 2>&1
-            echo "LAVA $v exit=$? $(cat "lres_$g.txt" 2>/dev/null || echo 'no result')"
+          F="glsl,hlsl,gpu,texture-fit"; t=sheet_field::gpu::tests::diag_warp_first_march
+          for c in ref mut; do
+            rm -f "lres_$c.txt" "out_lava_$c.bin"
+            if [ "$c" = mut ]; then m=1; else m=; fi
+            env ${m:+ALICE_SDF_DIAG_OUT_MUT=1} ALICE_SDF_DIAG_CASE=bytes ALICE_SDF_DIAG_STUB=kink_exact ALICE_SDF_DIAG_WAIT_MS=1100000 ALICE_SDF_DIAG_RESULT_FILE="$PWD/lres_$c.txt" ALICE_SDF_DIAG_OUT_FILE="$PWD/out_lava_$c.bin" timeout 1200 cargo test --lib --features "$F" "$t" -- --exact --nocapture > "l_$c.log" 2>&1
+            echo "lavapipe $c exit=$? $(cat "lres_$c.txt" 2>/dev/null || echo 'no result')"
           done
-          rm -f lres_stub.txt out_lava_stub.bin
-          env ALICE_SDF_DIAG_CASE=bytes ALICE_SDF_DIAG_STUB=kink_exact ALICE_SDF_DIAG_WAIT_MS=1100000 ALICE_SDF_DIAG_RESULT_FILE="$PWD/lres_stub.txt" ALICE_SDF_DIAG_OUT_FILE="$PWD/out_lava_stub.bin" timeout 1200 cargo test --lib --features "$F" sheet_field::gpu::tests::diag_warp_first_march -- --exact --nocapture > l_stub.log 2>&1
-          echo "LAVA stub exit=$? $(cat lres_stub.txt 2>/dev/null || echo 'no result')"
       - name: Logs
         if: always()
         uses: actions/upload-artifact@v6
@@ -181,7 +152,7 @@ jobs:
           path: |
             l_*.log
             lres_*.txt
-            out_lava_stub.bin
+            out_lava_*.bin
           retention-days: 30
   judge:
     needs: [warp, lavapipe]
@@ -192,63 +163,58 @@ jobs:
       - uses: actions/download-artifact@v7
         with:
           path: art
-      - name: Gate (lavapipe right on every step, WARP control right 3/3, the mutant wrong 64/64, every step listed and run 3 times; the optimised cases measured)
+      - name: Gate (each repeat ran under its arm's layer state and was compared with lavapipe; the mutant differs on every ray)
         run: |
           cd art
           python3 - <<'PY'
-          import glob, os, re, struct, sys
+          import os, re, struct, sys
           W, L = "warp-logs", "lavapipe-logs"
-          steps = ["1,1,0,1,0", "1,3,0,1,0", "1,3,1,1,0", "64,1,1,1,0", "449,1,1,1,0", "64,1,1,1,1508", "449,2,1,1,1508"]
           def read(p):
               try:
                   return open(p, encoding="utf-8", errors="replace").read()
               except OSError:
                   return ""
-          bad, compared = [], 0
-          for v in steps:
-              g = v.replace(",", "_")
-              lr = read(f"{L}/lres_{g}.txt")
-              compared += 1
-              if "compared=64 mismatched=0" not in lr:
-                  bad.append(f"lavapipe {v}: {lr or 'no result'} (the CPU structure or the generator is wrong; the WARP rows are not evidence)")
-              idx = read(f"{W}/idx_{g}").strip() or "0"
-              if not idx.isdigit() or int(idx) == 0:
-                  bad.append(f"{v}: no indexable-temp count from FXC")
-              row = []
-              for r in (1, 2, 3):
-                  if "gpu-test: ran diag_warp_structure_bisect" not in read(f"{W}/d_{g}_{r}.log"):
-                      bad.append(f"{v} run {r}: not run on the device")
-                  m = re.search(r"mismatched=(\d+)", read(f"{W}/res_{g}_{r}.txt"))
-                  row.append(m.group(1) if m else "none")
-              print(f"STEP {v}: lavapipe [{lr.strip()}] warp mismatched per run {row}")
-          for r in (1, 2, 3):
-              if "compared=64 mismatched=0" not in read(f"{W}/res_1_1_0_1_0_{r}.txt"):
-                  bad.append(f"control 1,1,0,1,0 run {r} not right on WARP")
-          if "compared=64 mismatched=64" not in read(f"{W}/res_mut.txt"):
-              bad.append("mutant not caught: " + (read(f"{W}/res_mut.txt") or "no result"))
-          # optimised build: a measurement; the gate only asks that every case left a log
-          for i in (1, 2, 3):
-              print(f"OPT cpu {i}: " + (read(f"{W}/res_opt_cpu_{i}.txt").strip() or "no result"))
-          ref = open(f"{L}/out_lava_stub.bin", "rb").read() if os.path.exists(f"{L}/out_lava_stub.bin") else b""
-          for i in (1, 2, 3):
-              p = f"{W}/out_opt_stub_{i}.bin"
-              got = open(p, "rb").read() if os.path.exists(p) else b""
-              if not ref or len(got) != len(ref) or len(ref) % 64:
-                  print(f"OPT stub {i}: nothing to compare (warp {len(got)} bytes, lavapipe {len(ref)} bytes)")
-                  continue
-              n, diff = len(ref) // 64, 0
+          def blob(p):
+              return open(p, "rb").read() if os.path.exists(p) else b""
+          def differ(ref, got):
+              n = len(ref) // 64
+              d = 0
               for k in range(n):
-                  a = struct.unpack("<4f", ref[64 * k:64 * k + 16]); b = struct.unpack("<4f", got[64 * k:64 * k + 16])
+                  a = struct.unpack("<4f", ref[64 * k:64 * k + 16])
+                  b = struct.unpack("<4f", got[64 * k:64 * k + 16])
                   if a[1] != b[1] or abs(a[0] - b[0]) > 1e-3:
-                      diff += 1
-              print(f"OPT stub {i}: rays={n} differ from lavapipe (kind, or t by more than 1e-3)={diff}")
-          for i in (1, 2, 3):
-              for c in (f"opt_cpu_{i}", f"opt_stub_{i}"):
-                  if not os.path.exists(f"{W}/d_{c}.log"):
-                      bad.append(f"{c}: no log")
-          print(f"steps compared: {compared}")
-          if compared != len(steps):
-              bad.append("not every step compared")
+                      d += 1
+              return n, d
+          def kinds(c):
+              r = read(f"{W}/res_{c}.txt")
+              m = re.search(r"kinds=(\S+)", r)
+              return m.group(1) if m else "none"
+          bad, compared = [], 0
+          ref, mut = blob(f"{L}/out_lava_ref.bin"), blob(f"{L}/out_lava_mut.bin")
+          if not ref or len(ref) % 64 or len(mut) != len(ref):
+              bad.append(f"lavapipe reference {len(ref)} bytes, mutant {len(mut)} bytes: nothing to compare")
+          else:
+              n, d = differ(ref, mut)
+              print(f"MUTANT lavapipe t+1: rays={n} differ={d}")
+              if d != n:
+                  bad.append(f"mutant differs on {d} of {n} rays (the comparison has no tooth)")
+          for arm, want in (("on", "1"), ("off", "0")):
+              for i in (1, 2, 3):
+                  c = f"{arm}_{i}"
+                  log = read(f"{W}/d_{c}.log")
+                  m = re.search(r"LAYER sdk_layers_loaded=(\S+)", log)
+                  got_layer = m.group(1) if m else "none"
+                  if got_layer != want:
+                      bad.append(f"{c}: sdk_layers_loaded={got_layer}, the arm wants {want}")
+                  out = blob(f"{W}/out_{c}.bin")
+                  if ref and len(out) == len(ref):
+                      n, d = differ(ref, out)
+                      compared += 1
+                      print(f"STUB {c}: layer={got_layer} rays={n} differ_from_lavapipe={d} kinds={kinds(c)}")
+                  else:
+                      st = re.search(r"STATUS_[A-Z_]+", log)
+                      print(f"STUB {c}: layer={got_layer} no output ({len(out)} bytes) {st.group(0) if st else ''}")
+          print(f"repeats compared with lavapipe: {compared} of 6")
           for b in bad:
               print("FAIL", b)
           sys.exit(1 if bad else 0)
