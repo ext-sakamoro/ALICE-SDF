@@ -68,6 +68,8 @@
 # form of every compiled march validates and keeps its loop bounds. No Windows job in this run.
 # Run 19b: the static check lives in the shader_validate module (run 19 filtered it out, 0 tests ran), and the GPU
 # tests wait 600 s for a dispatch (lavapipe passed the 4 s production bound on 2000 rays).
+# Run 19c: run 19b gave 64000 words, 0 differ, but the read mutant (low bit of the previous g) moved no word: a
+# 1-ulp change. The mutant now flips the sign bit, which decides the step's crossing test.
 name: Shared device mutants
 on:
   push:
@@ -126,7 +128,7 @@ jobs:
                   r"SAME_LAW field=stack of 100 words=[1-9]\d* differ=0",
                   r"SAME_LAW field=stack of 64 \(max_live exactly\) words=[1-9]\d* differ=0",
                   r"SAME_LAW compared=[1-9]\d*",
-                  r"SAME_LAW mutant one scratch word flipped: red",
+                  r"SAME_LAW mutant one scratch word sign-flipped: red",
                   r"SAME_LAW mutant every ray on one slice: red"],
               "the_scratch_is_never_read_before_it_is_written": [
                   r"ZERO_INIT words=[1-9]\d* differ=0",

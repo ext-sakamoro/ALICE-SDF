@@ -207,7 +207,9 @@ pub(crate) fn march_shader_scratch(local: &str, max_live: u32) -> Result<String,
     let once = |s: &mut String, from: &str, to: &str| -> Result<(), String> {
         let n = s.matches(from).count();
         if n != 1 {
-            return Err(format!("scratch form: `{from}` found {n} times, expected once"));
+            return Err(format!(
+                "scratch form: `{from}` found {n} times, expected once"
+            ));
         }
         *s = s.replacen(from, to, 1);
         Ok(())
@@ -219,17 +221,17 @@ pub(crate) fn march_shader_scratch(local: &str, max_live: u32) -> Result<String,
     }
     once(
         &mut s,
-        &format!("fn live_sheets(p: vec3<f32>, L: ptr<function, array<u32, {max_live}>>) -> u32 {{"),
+        &format!(
+            "fn live_sheets(p: vec3<f32>, L: ptr<function, array<u32, {max_live}>>) -> u32 {{"
+        ),
         "fn live_sheets(p: vec3<f32>) -> u32 {",
     )?;
-    once(
-        &mut s,
-        "    *L = LL;\n",
-        "",
-    )?;
+    once(&mut s, "    *L = LL;\n", "")?;
     let calls = s.matches(", &lv)").count();
     if calls != 2 {
-        return Err(format!("scratch form: {calls} calls of live_sheets(.., &lv), expected 2"));
+        return Err(format!(
+            "scratch form: {calls} calls of live_sheets(.., &lv), expected 2"
+        ));
     }
     s = s.replace(", &lv)", ")");
     once(
@@ -238,8 +240,12 @@ pub(crate) fn march_shader_scratch(local: &str, max_live: u32) -> Result<String,
         "fn march_main(@builtin(global_invocation_id) gid: vec3<u32>) {\n    let i = gid.x;\n    if (i >= U.count) { return; }\n    scr_base = i * (SCR_REGIONS * MAX_LIVE);\n",
     )?;
     // the list accesses, inside live_sheets .. the end of march_main only
-    let start = s.find("fn live_sheets(").ok_or("scratch form: live_sheets not found")?;
-    let head = s.find("fn march_main(").ok_or("scratch form: march_main not found")?;
+    let start = s
+        .find("fn live_sheets(")
+        .ok_or("scratch form: live_sheets not found")?;
+    let head = s
+        .find("fn march_main(")
+        .ok_or("scratch form: march_main not found")?;
     let end = head
         + matching_brace_end(&s[head..]).ok_or("scratch form: march_main has no closing brace")?;
     let (pre, rest) = s.split_at(start);
@@ -282,7 +288,9 @@ pub(crate) fn march_shader_scratch(local: &str, max_live: u32) -> Result<String,
     let mut out = format!("{pre}{body}{post}");
     let n = out.matches(out_decl).count();
     if n != 1 || total == 0 {
-        return Err(format!("scratch form: OUT binding found {n} times, {total} list uses"));
+        return Err(format!(
+            "scratch form: OUT binding found {n} times, {total} list uses"
+        ));
     }
     out = out.replacen(out_decl, &format!("{out_decl}{decl}"), 1);
     Ok(out)
@@ -1466,7 +1474,10 @@ fn compile_unscoped(
                 cache: None,
             });
         if timed {
-            eprintln!("STEP pipeline {entry_point} ms={}", t0.elapsed().as_millis());
+            eprintln!(
+                "STEP pipeline {entry_point} ms={}",
+                t0.elapsed().as_millis()
+            );
         }
         p
     };
@@ -2122,7 +2133,8 @@ impl GpuSheetField {
         #[cfg(test)]
         if march {
             if let Ok(mut c) = self.control.lock() {
-                c.raw_out.push(out.iter().flat_map(|v| v.map(f32::to_bits)).collect());
+                c.raw_out
+                    .push(out.iter().flat_map(|v| v.map(f32::to_bits)).collect());
             }
         }
         // the first vec4 of each result is written by every path of both kernels (eval and march, overflow included)
@@ -3689,7 +3701,11 @@ mod tests {
             }
         };
         let g = mark(GpuSheetField::build_on(f, &edit, true))?;
-        assert_eq!(g.scratch_per_ray > 0, scratch, "the program's form is not the one asked for");
+        assert_eq!(
+            g.scratch_per_ray > 0,
+            scratch,
+            "the program's form is not the one asked for"
+        );
         // a software device takes longer than the production wait bound for one dispatch of thousands of rays; the
         // wait bound does not change any output word
         g.set_dispatch_wait(std::time::Duration::from_secs(600));
@@ -3734,7 +3750,7 @@ mod tests {
     /// Same law, checked independently of WARP: on a device where both forms run, the march program with its live
     /// lists in function-local arrays and with them in the per-ray storage scratch give bit-equal output words (every
     /// word of every dispatch, the per-ray work counters included) on each test field. Teeth: one scratch word read
-    /// with its low bit flipped, and every ray on the same slice (the slice base not set), both change the words.
+    /// with its sign bit flipped (the sign decides the crossing), and every ray on the same slice (the slice base not set), both change the words.
     /// Oracle: the local form (the production program), not the CPU march.
     #[test]
     fn the_scratch_lists_give_the_local_lists_words_bit_for_bit() {
@@ -3768,7 +3784,7 @@ mod tests {
             assert_eq!(s.matches(from).count(), 1, "mutant anchor");
             s.replace(
                 from,
-                "fn prev_g_get(j: u32) -> f32 { return bitcast<f32>(SCR[scr_at(2u, j)] ^ 1u); }",
+                "fn prev_g_get(j: u32) -> f32 { return bitcast<f32>(SCR[scr_at(2u, j)] ^ 0x80000000u); }",
             )
         };
         let shared = |s: String| {
@@ -3777,12 +3793,17 @@ mod tests {
             s.replace(from, "")
         };
         for (what, m) in [
-            ("one scratch word flipped", &flip as &dyn Fn(String) -> String),
+            (
+                "one scratch word sign-flipped",
+                &flip as &dyn Fn(String) -> String,
+            ),
             ("every ray on one slice", &shared),
         ] {
             let g = gpu_form_or_skip(f, true, m).unwrap();
             let differ = match march_words(&g, &os) {
-                Ok((_, w)) => w.iter().zip(&wl).filter(|(a, b)| a != b).count() + wl.len().abs_diff(w.len()),
+                Ok((_, w)) => {
+                    w.iter().zip(&wl).filter(|(a, b)| a != b).count() + wl.len().abs_diff(w.len())
+                }
                 Err(e) => {
                     println!("SAME_LAW mutant {what}: refused: {e}");
                     usize::MAX
@@ -3804,7 +3825,11 @@ mod tests {
         let run = |fill: u32, m: &dyn Fn(String) -> String| -> Option<Vec<u32>> {
             let g = gpu_form_or_skip(&f, true, m)?;
             g.control.lock().expect("control").scratch_fill = fill;
-            Some(march_words(&g, &os).unwrap_or_else(|e| panic!("fill {fill:#x}: {e}")).1)
+            Some(
+                march_words(&g, &os)
+                    .unwrap_or_else(|e| panic!("fill {fill:#x}: {e}"))
+                    .1,
+            )
         };
         let Some(zero) = run(0, &|s| s) else {
             return;
@@ -3812,7 +3837,11 @@ mod tests {
         let ones = run(u32::MAX, &|s| s).expect("second build");
         assert!(!zero.is_empty(), "no word compared");
         let differ = zero.iter().zip(&ones).filter(|(a, b)| a != b).count();
-        assert_eq!((zero.len(), differ), (ones.len(), 0), "sentinel-filled scratch");
+        assert_eq!(
+            (zero.len(), differ),
+            (ones.len(), 0),
+            "sentinel-filled scratch"
+        );
         println!("ZERO_INIT words={} differ=0", zero.len());
         let past = |s: String| {
             let from = "        n_prev = n_cur;\n";
@@ -3821,8 +3850,12 @@ mod tests {
         };
         let mz = run(0, &past).expect("mutant build");
         let mo = run(u32::MAX, &past).expect("mutant build");
-        let differ = mz.iter().zip(&mo).filter(|(a, b)| a != b).count() + mz.len().abs_diff(mo.len());
-        assert!(differ > 0, "mutant reading past the written count: zero and sentinel runs agree");
+        let differ =
+            mz.iter().zip(&mo).filter(|(a, b)| a != b).count() + mz.len().abs_diff(mo.len());
+        assert!(
+            differ > 0,
+            "mutant reading past the written count: zero and sentinel runs agree"
+        );
         println!("ZERO_INIT mutant read past count: red ({differ} words differ)");
     }
 
@@ -3837,7 +3870,13 @@ mod tests {
         assert_eq!(super::live_bound(&f), 64);
         assert_eq!(super::max_live_for(64).unwrap(), 64);
         let os: Vec<Vec3> = (0..640)
-            .map(|i| Vec3::new(-4.0 + 8.0 * (i % 32) as f32 / 32.0, -4.0 + 8.0 * (i / 32) as f32 / 20.0, 5.0))
+            .map(|i| {
+                Vec3::new(
+                    -4.0 + 8.0 * (i % 32) as f32 / 32.0,
+                    -4.0 + 8.0 * (i / 32) as f32 / 20.0,
+                    5.0,
+                )
+            })
             .collect();
         // independent count: the most sheet boxes holding one point of a ray, on a 1e-3 grid in z
         let most = os
@@ -3861,8 +3900,15 @@ mod tests {
             return;
         };
         let (r, w) = march_words(&g, &os).unwrap();
-        assert!(r.contains("Hit") && !w.is_empty(), "no hits: the scene is wrong");
-        println!("MAX_LIVE_EXACT rays={} words={} guard=intact", os.len(), w.len());
+        assert!(
+            r.contains("Hit") && !w.is_empty(),
+            "no hits: the scene is wrong"
+        );
+        println!(
+            "MAX_LIVE_EXACT rays={} words={} guard=intact",
+            os.len(),
+            w.len()
+        );
         let shift = |s: String| {
             let from = "    scr_base = i * (SCR_REGIONS * MAX_LIVE);\n";
             assert_eq!(s.matches(from).count(), 1, "mutant anchor");
@@ -3870,7 +3916,10 @@ mod tests {
         };
         let m = gpu_form_or_skip(&f, true, &shift).unwrap();
         let e = march_words(&m, &os).expect_err("a slice shifted into the guard was not refused");
-        assert!(format!("{e}").contains("wrote past its list scratch"), "{e}");
+        assert!(
+            format!("{e}").contains("wrote past its list scratch"),
+            "{e}"
+        );
         println!("MAX_LIVE_EXACT mutant shifted slice: refused ({e})");
     }
 
@@ -4381,7 +4430,10 @@ mod tests {
             if std::env::var_os("ALICE_SDF_DIAG_OUT_MUT").is_some() {
                 let line = "    OUT[4u * i] = vec4<f32>(t, f32(kind), f32(own), miss);";
                 assert_eq!(out.matches(line).count(), 1, "the march output line moved");
-                out = out.replace(line, "    OUT[4u * i] = vec4<f32>(t + 1.0, f32(kind), f32(own), miss);");
+                out = out.replace(
+                    line,
+                    "    OUT[4u * i] = vec4<f32>(t + 1.0, f32(kind), f32(own), miss);",
+                );
                 eprintln!("STEP out mutant applied");
             }
             // run 10 (b): ALICE_SDF_DIAG_LV_PTR=1 takes the three LEVELS[i] loads through a pointer, so the
@@ -4396,7 +4448,8 @@ mod tests {
                 let b = out.as_bytes();
                 let mut i = 0usize;
                 while i < b.len() {
-                    let word_start = i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_');
+                    let word_start =
+                        i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_');
                     if word_start && out[i..].starts_with("lv.") {
                         s2.push_str("(*lv).");
                         i += 3;
@@ -4457,7 +4510,11 @@ mod tests {
                 .and_then(|v| v.parse::<usize>().ok())
             {
                 let stub = "fn kink_exact(hdr: u32, rc: vec4<u32>, pw: vec3<f32>) -> vec4<f32> { return vec4<f32>(0.0); }";
-                assert_eq!(out.matches(stub).count(), 1, "pad: the kink_exact stub not once");
+                assert_eq!(
+                    out.matches(stub).count(),
+                    1,
+                    "pad: the kink_exact stub not once"
+                );
                 let mut body = String::from("fn kink_exact(hdr: u32, rc: vec4<u32>, pw: vec3<f32>) -> vec4<f32> {\n    var pad_acc = pw.x;\n");
                 for j in 0..n {
                     let c = if j % 2 == 0 { "pw.y" } else { "pw.z" };
@@ -4552,7 +4609,11 @@ mod tests {
                     ),
                     _ => panic!("no nrm_loop variant {variant}"),
                 };
-                assert_eq!(out.matches(from).count(), 1, "nrm_loop: the normal block not once");
+                assert_eq!(
+                    out.matches(from).count(),
+                    1,
+                    "nrm_loop: the normal block not once"
+                );
                 let before = out.matches("sample_sheet(").count();
                 out = out.replace(from, &to);
                 out.push_str(&helper);
@@ -4575,7 +4636,8 @@ mod tests {
                 out = super::march_shader_scratch(&out, m).unwrap_or_else(|e| panic!("{e}"));
                 eprintln!(
                     "STEP list scratch max_live={m} local arrays of {m} left: {}",
-                    out.matches(&format!("<u32, {m}>")).count() + out.matches(&format!("<f32, {m}>")).count()
+                    out.matches(&format!("<u32, {m}>")).count()
+                        + out.matches(&format!("<f32, {m}>")).count()
                 );
             }
             use std::hash::{Hash, Hasher};
@@ -4653,7 +4715,11 @@ mod tests {
         let g = GpuSheetField::build_on(&f, &edit, false);
         building.store(false, std::sync::atomic::Ordering::Relaxed);
         let _ = beat.join();
-        step(&format!("built ok={} build_ms={}", g.is_ok(), t_build.elapsed().as_millis()));
+        step(&format!(
+            "built ok={} build_ms={}",
+            g.is_ok(),
+            t_build.elapsed().as_millis()
+        ));
         // run 15: the layer state as soon as the device exists, so a case that crashes later still records it
         step(&diag_layer_state());
         let Some(g) = mark(g) else { return };
@@ -4752,8 +4818,11 @@ mod tests {
                                 }
                             }
                         }
-                        step(&format!("CPU_CMP compared={compared} hits={hits} mismatched={bad}"));
-                        result = format!("ran CPU_CMP compared={compared} hits={hits} mismatched={bad}");
+                        step(&format!(
+                            "CPU_CMP compared={compared} hits={hits} mismatched={bad}"
+                        ));
+                        result =
+                            format!("ran CPU_CMP compared={compared} hits={hits} mismatched={bad}");
                     }
                 }
             }
@@ -4778,7 +4847,9 @@ mod tests {
                     let steps = crate::sheet_field::decided_steps(10.0).unwrap();
                     os.iter()
                         .copied()
-                        .filter(|o| matches!(f.march(*o, -Vec3::Z, 10.0, steps), MarchResult::Hit(_)))
+                        .filter(|o| {
+                            matches!(f.march(*o, -Vec3::Z, 10.0, steps), MarchResult::Hit(_))
+                        })
                         .take(k)
                         .collect()
                 } else {
@@ -4799,7 +4870,11 @@ mod tests {
                     .chunks(4)
                     .map(|w| format!("{:08x}", u32::from_le_bytes([w[0], w[1], w[2], w[3]])))
                     .collect();
-                step(&format!("bytes uniform {} bytes {}", ub.len(), words.join(" ")));
+                step(&format!(
+                    "bytes uniform {} bytes {}",
+                    ub.len(),
+                    words.join(" ")
+                ));
                 match g.run(&g.march_pipeline, &input, 4, u) {
                     Ok(v) => {
                         let bytes: Vec<u8> = v
@@ -4818,7 +4893,11 @@ mod tests {
                         if let Ok(p) = std::env::var("ALICE_SDF_DIAG_OUT_FILE") {
                             std::fs::write(&p, &bytes).expect("out file");
                         }
-                        let line = format!("BYTES_OUT rays={k} bytes={} kinds={}", bytes.len(), kinds.join(","));
+                        let line = format!(
+                            "BYTES_OUT rays={k} bytes={} kinds={}",
+                            bytes.len(),
+                            kinds.join(",")
+                        );
                         step(&line);
                         result = format!("ran {line}");
                     }
@@ -4859,7 +4938,10 @@ mod tests {
     /// dependent chain, so FXC inlines N copies. 64 threads; each output is compared with the same chain on the CPU.
     /// ALICE_SDF_DIAG_MIN_MUT=1 adds 1 to every output (the comparison must then count 64 mismatches). Not for main.
     #[test]
-    #[allow(clippy::disallowed_methods, reason = "wip diagnostic: a module outside the sheet field's checks")]
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "wip diagnostic: a module outside the sheet field's checks"
+    )]
     fn diag_min_struct_copies() {
         let Some(n) = std::env::var("ALICE_SDF_DIAG_MIN_N")
             .ok()
@@ -4883,7 +4965,9 @@ mod tests {
                     if w < 4 {
                         (r as f32 + w as f32 * 0.25).to_bits()
                     } else {
-                        r.wrapping_mul(2654435761).wrapping_add(w.wrapping_mul(40503)) >> 7
+                        r.wrapping_mul(2654435761)
+                            .wrapping_add(w.wrapping_mul(40503))
+                            >> 7
                     }
                 })
             })
@@ -4920,9 +5004,15 @@ mod tests {
              \x20   var acc = gid.x;\n",
         );
         for _ in 0..n {
-            src.push_str(&format!("    acc = acc * 3u + get(acc % {M}u, acc % 8u);\n"));
+            src.push_str(&format!(
+                "    acc = acc * 3u + get(acc % {M}u, acc % 8u);\n"
+            ));
         }
-        src.push_str(if mutant { "    OUT[gid.x] = acc + 1u;\n}\n" } else { "    OUT[gid.x] = acc;\n}\n" });
+        src.push_str(if mutant {
+            "    OUT[gid.x] = acc + 1u;\n}\n"
+        } else {
+            "    OUT[gid.x] = acc;\n}\n"
+        });
         struct ErrLog;
         impl log::Log for ErrLog {
             fn enabled(&self, m: &log::Metadata) -> bool {
@@ -4975,7 +5065,11 @@ mod tests {
         eprintln!("gpu-test: ran diag_min_struct_copies");
         let device = ctx.device();
         let queue = ctx.queue();
-        step(&format!("min adapter {:?} src {} chars", ctx.adapter_info().name, src.len()));
+        step(&format!(
+            "min adapter {:?} src {} chars",
+            ctx.adapter_info().name,
+            src.len()
+        ));
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("diag min"),
             source: wgpu::ShaderSource::Wgsl(src.into()),
@@ -5011,11 +5105,19 @@ mod tests {
             label: Some("diag min"),
             layout: &pipeline.get_bind_group_layout(0),
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: b_lv.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: b_out.as_entire_binding() },
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: b_lv.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: b_out.as_entire_binding(),
+                },
             ],
         });
-        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("diag min") });
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("diag min"),
+        });
         {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("diag min"),
@@ -5034,13 +5136,19 @@ mod tests {
         slice.map_async(wgpu::MapMode::Read, move |r| {
             let _ = sender.send(r);
         });
-        if let Err(e) = ctx.wait_for_mapping_within(&receiver, std::time::Duration::from_secs(300)) {
+        if let Err(e) = ctx.wait_for_mapping_within(&receiver, std::time::Duration::from_secs(300))
+        {
             step(&format!("min wait error {e}"));
             return;
         }
         let got: Vec<u32> = bytemuck::cast_slice(&slice.get_mapped_range()).to_vec();
         let bad = got.iter().zip(&cpu).filter(|(a, b)| a != b).count();
-        step(&format!("MIN_CMP n={n} compared={} mismatched={bad} out0={:08x} cpu0={:08x}", got.len(), got[0], cpu[0]));
+        step(&format!(
+            "MIN_CMP n={n} compared={} mismatched={bad} out0={:08x} cpu0={:08x}",
+            got.len(),
+            got[0],
+            cpu[0]
+        ));
     }
 
     /// wip branch only, run 13: how many separately indexed local arrays WARP's shader JIT translates correctly.
@@ -5049,7 +5157,10 @@ mod tests {
     /// same chain on the CPU (the outcome is the comparison, not whether the dispatch returned).
     /// ALICE_SDF_DIAG_IX_MUT=1 adds 1 to every output (the comparison must then count 64 mismatches). Not for main.
     #[test]
-    #[allow(clippy::disallowed_methods, reason = "wip diagnostic: a module outside the sheet field's checks")]
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "wip diagnostic: a module outside the sheet field's checks"
+    )]
     fn diag_warp_indexable_sweep() {
         let Some(n) = std::env::var("ALICE_SDF_DIAG_IX_N")
             .ok()
@@ -5071,7 +5182,9 @@ mod tests {
                 for i in 0..n {
                     let mut a = [0u32; 2];
                     a[(acc & 1) as usize] = acc.wrapping_add(i);
-                    acc = acc.wrapping_mul(3).wrapping_add(a[((acc >> 1) & 1) as usize]);
+                    acc = acc
+                        .wrapping_mul(3)
+                        .wrapping_add(a[((acc >> 1) & 1) as usize]);
                 }
                 acc
             })
@@ -5087,7 +5200,11 @@ mod tests {
                 "    var a{i} = array<u32, 2>(0u, 0u);\n    a{i}[acc & 1u] = acc + {i}u;\n    acc = acc * 3u + a{i}[(acc >> 1u) & 1u];\n"
             ));
         }
-        src.push_str(if mutant { "    OUT[gid.x] = acc + 1u;\n}\n" } else { "    OUT[gid.x] = acc;\n}\n" });
+        src.push_str(if mutant {
+            "    OUT[gid.x] = acc + 1u;\n}\n"
+        } else {
+            "    OUT[gid.x] = acc;\n}\n"
+        });
         struct ErrLog;
         impl log::Log for ErrLog {
             fn enabled(&self, m: &log::Metadata) -> bool {
@@ -5144,7 +5261,11 @@ mod tests {
         eprintln!("gpu-test: ran diag_warp_indexable_sweep");
         let device = ctx.device();
         let queue = ctx.queue();
-        step(&format!("ix adapter {:?} src {} chars", ctx.adapter_info().name, src.len()));
+        step(&format!(
+            "ix adapter {:?} src {} chars",
+            ctx.adapter_info().name,
+            src.len()
+        ));
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("diag ix"),
             source: wgpu::ShaderSource::Wgsl(src.into()),
@@ -5173,9 +5294,14 @@ mod tests {
         let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("diag ix"),
             layout: &pipeline.get_bind_group_layout(0),
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: b_out.as_entire_binding() }],
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: b_out.as_entire_binding(),
+            }],
         });
-        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("diag ix") });
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("diag ix"),
+        });
         {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("diag ix"),
@@ -5194,7 +5320,8 @@ mod tests {
         slice.map_async(wgpu::MapMode::Read, move |r| {
             let _ = sender.send(r);
         });
-        if let Err(e) = ctx.wait_for_mapping_within(&receiver, std::time::Duration::from_secs(300)) {
+        if let Err(e) = ctx.wait_for_mapping_within(&receiver, std::time::Duration::from_secs(300))
+        {
             step(&format!("ix wait error {e}"));
             return;
         }
@@ -5208,7 +5335,10 @@ mod tests {
             cpu[0]
         ));
         if let Ok(path) = std::env::var("ALICE_SDF_DIAG_RESULT_FILE") {
-            let _ = std::fs::write(path, format!("IX_CMP n={n} compared={} mismatched={bad}", got.len()));
+            let _ = std::fs::write(
+                path,
+                format!("IX_CMP n={n} compared={} mismatched={bad}", got.len()),
+            );
         }
     }
 
@@ -5221,7 +5351,10 @@ mod tests {
     /// every output (the comparison must then count 64 mismatches). Not for main.
     /// wip branch only, run 15: whether the D3D12 debug layer's module is loaded in this process, and the validation
     /// flags requested through the environment, printed per case so each repeat records the layer state it ran under.
-    #[allow(clippy::disallowed_methods, reason = "wip diagnostic: reads the environment and the loaded modules")]
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "wip diagnostic: reads the environment and the loaded modules"
+    )]
     fn diag_layer_state() -> String {
         #[cfg(windows)]
         let loaded = {
@@ -5232,7 +5365,11 @@ mod tests {
             let name: Vec<u16> = "D3D12SDKLayers.dll\0".encode_utf16().collect();
             // SAFETY: a NUL-terminated UTF-16 name; the call only looks up an already loaded module
             let h = unsafe { GetModuleHandleW(name.as_ptr()) };
-            if h.is_null() { "0" } else { "1" }
+            if h.is_null() {
+                "0"
+            } else {
+                "1"
+            }
         };
         #[cfg(not(windows))]
         let loaded = "n/a";
@@ -5247,12 +5384,18 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::disallowed_methods, reason = "wip diagnostic: a module outside the sheet field's checks")]
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "wip diagnostic: a module outside the sheet field's checks"
+    )]
     fn diag_warp_structure_bisect() {
         let Ok(spec) = std::env::var("ALICE_SDF_DIAG_BIS") else {
             return;
         };
-        let v: Vec<u32> = spec.split(',').map(|x| x.trim().parse().expect("ALICE_SDF_DIAG_BIS: L,D,F,A,R")).collect();
+        let v: Vec<u32> = spec
+            .split(',')
+            .map(|x| x.trim().parse().expect("ALICE_SDF_DIAG_BIS: L,D,F,A,R"))
+            .collect();
         assert_eq!(v.len(), 5, "ALICE_SDF_DIAG_BIS: L,D,F,A,R");
         let (l_n, d_n, helper, a_n, r_n) = (v[0], v[1], v[2] != 0, v[3], v[4]);
         assert!(l_n >= 1 && d_n >= 1 && a_n >= 1, "L, D and A start at 1");
@@ -5263,13 +5406,18 @@ mod tests {
             eprintln!("STEP {s}");
             let _ = std::io::stderr().flush();
         };
-        step(&format!("bis start L={l_n} D={d_n} F={} A={a_n} R={r_n} mutant={mutant}", u32::from(helper)));
+        step(&format!(
+            "bis start L={l_n} D={d_n} F={} A={a_n} R={r_n} mutant={mutant}",
+            u32::from(helper)
+        ));
         // the CPU side of the same structure
         let body = |mut acc: u32, i: u32| -> u32 {
             for j in 0..a_n {
                 let mut a = [0u32; 2];
                 a[(acc & 1) as usize] = acc.wrapping_add(i).wrapping_add(j);
-                acc = acc.wrapping_mul(3).wrapping_add(a[((acc >> 1) & 1) as usize]);
+                acc = acc
+                    .wrapping_mul(3)
+                    .wrapping_add(a[((acc >> 1) & 1) as usize]);
             }
             acc
         };
@@ -5307,7 +5455,8 @@ mod tests {
                 "    {{ var a = array<u32, 2>(0u, 0u); a[acc & 1u] = acc + i + {j}u; acc = acc * 3u + a[(acc >> 1u) & 1u]; }}\n"
             ));
         }
-        let mut src = String::from("@group(0) @binding(0) var<storage, read_write> OUT: array<u32>;\n");
+        let mut src =
+            String::from("@group(0) @binding(0) var<storage, read_write> OUT: array<u32>;\n");
         if helper {
             src.push_str(&format!("fn body(acc_in: u32, i: u32) -> u32 {{\n    var acc = acc_in;\n{body_src}    return acc;\n}}\n"));
         }
@@ -5315,7 +5464,10 @@ mod tests {
             "@compute @workgroup_size(64)\nfn main(@builtin(global_invocation_id) gid: vec3<u32>) {\n    var acc = gid.x;\n",
         );
         for j in 0..r_n {
-            src.push_str(&format!("    var r{j} = gid.x ^ {}u;\n", j.wrapping_mul(2654435761)));
+            src.push_str(&format!(
+                "    var r{j} = gid.x ^ {}u;\n",
+                j.wrapping_mul(2654435761)
+            ));
         }
         for l in 0..l_n {
             let mut open = String::new();
@@ -5342,7 +5494,11 @@ mod tests {
         for j in 0..r_n {
             src.push_str(&format!("    acc = acc ^ r{j};\n"));
         }
-        src.push_str(if mutant { "    OUT[gid.x] = acc + 1u;\n}\n" } else { "    OUT[gid.x] = acc;\n}\n" });
+        src.push_str(if mutant {
+            "    OUT[gid.x] = acc + 1u;\n}\n"
+        } else {
+            "    OUT[gid.x] = acc;\n}\n"
+        });
         if let Ok(dir) = std::env::var("ALICE_SDF_DIAG_DUMP_DIR") {
             std::fs::create_dir_all(&dir).expect("dump dir");
             let tag = spec.replace(',', "_");
@@ -5388,7 +5544,11 @@ mod tests {
         step(&diag_layer_state());
         let device = ctx.device();
         let queue = ctx.queue();
-        step(&format!("bis adapter {:?} src {} chars", ctx.adapter_info().name, src.len()));
+        step(&format!(
+            "bis adapter {:?} src {} chars",
+            ctx.adapter_info().name,
+            src.len()
+        ));
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("diag bis"),
             source: wgpu::ShaderSource::Wgsl(src.into()),
@@ -5417,9 +5577,14 @@ mod tests {
         let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("diag bis"),
             layout: &pipeline.get_bind_group_layout(0),
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: b_out.as_entire_binding() }],
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: b_out.as_entire_binding(),
+            }],
         });
-        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("diag bis") });
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("diag bis"),
+        });
         {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("diag bis"),
@@ -5441,7 +5606,10 @@ mod tests {
         // run 16: the wait comes from ALICE_SDF_DIAG_WAIT_MS (default 300 s); a thread prints a heartbeat every 30 s
         // so a log shows whether the device was still working, and a wait that runs out writes a TIMEOUT line
         // (inconclusive: slow or hung, not a wrong result)
-        let wait_ms: u64 = std::env::var("ALICE_SDF_DIAG_WAIT_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(300_000);
+        let wait_ms: u64 = std::env::var("ALICE_SDF_DIAG_WAIT_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(300_000);
         let waiting = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
         let beat = {
             let waiting = std::sync::Arc::clone(&waiting);
@@ -5456,13 +5624,20 @@ mod tests {
                 }
             })
         };
-        let waited = ctx.wait_for_mapping_within(&receiver, std::time::Duration::from_millis(wait_ms));
+        let waited =
+            ctx.wait_for_mapping_within(&receiver, std::time::Duration::from_millis(wait_ms));
         waiting.store(false, std::sync::atomic::Ordering::Relaxed);
         let _ = beat.join();
         if let Err(e) = waited {
             step(&format!("bis wait error {e}"));
             if let Ok(path) = std::env::var("ALICE_SDF_DIAG_RESULT_FILE") {
-                let _ = std::fs::write(path, format!("TIMEOUT spec={spec} waited_ms={wait_ms} {}", diag_layer_state()));
+                let _ = std::fs::write(
+                    path,
+                    format!(
+                        "TIMEOUT spec={spec} waited_ms={wait_ms} {}",
+                        diag_layer_state()
+                    ),
+                );
             }
             return;
         }
@@ -5853,7 +6028,8 @@ mod shader_validate {
         while ml <= super::MAX_LIVE_CAP {
             for margin in [0.0, crate::sheet_field::kink::KINK_STEP_MARGIN] {
                 let local = super::march_shader_margin(ml, margin);
-                let s = super::march_shader_scratch(&local, ml).unwrap_or_else(|e| panic!("{ml}: {e}"));
+                let s =
+                    super::march_shader_scratch(&local, ml).unwrap_or_else(|e| panic!("{ml}: {e}"));
                 let module = wgpu::naga::front::wgsl::parse_str(&s)
                     .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&s)));
                 wgpu::naga::valid::Validator::new(
@@ -5870,8 +6046,15 @@ mod shader_validate {
                 assert!(r.bound <= c.max_trip_product, "{ml}: {r:?}");
                 for ty in ["u32", "f32"] {
                     let a = format!("array<{ty}, {ml}>");
-                    assert_eq!(s.matches(&a).count(), 0, "{ml}: {a} left in the scratch form");
-                    assert!(local.matches(&a).count() > 0, "{ml}: the local form has no {a}");
+                    assert_eq!(
+                        s.matches(&a).count(),
+                        0,
+                        "{ml}: {a} left in the scratch form"
+                    );
+                    assert!(
+                        local.matches(&a).count() > 0,
+                        "{ml}: the local form has no {a}"
+                    );
                 }
                 let uses: usize = super::SCRATCH_LISTS
                     .iter()
@@ -5879,14 +6062,22 @@ mod shader_validate {
                     .sum();
                 let calls = s.matches("_get(").count() + s.matches("_set(").count();
                 // each accessor is also declared once (a get and a set a list)
-                assert_eq!(calls, uses + 2 * super::SCRATCH_LISTS.len(), "{ml}: accessor calls");
+                assert_eq!(
+                    calls,
+                    uses + 2 * super::SCRATCH_LISTS.len(),
+                    "{ml}: accessor calls"
+                );
                 compared += 1;
             }
             ml *= 2;
         }
         assert_eq!(compared, 10);
         let local = super::march_shader_margin(super::MAX_LIVE_SHEETS, 0.0);
-        let moved = local.replacen("var prev_g: array<f32, 64>;", "var prev_gg: array<f32, 64>;", 1);
+        let moved = local.replacen(
+            "var prev_g: array<f32, 64>;",
+            "var prev_gg: array<f32, 64>;",
+            1,
+        );
         let e = super::march_shader_scratch(&moved, 64).expect_err("a moved list was rewritten");
         assert!(e.contains("prev_g"), "{e}");
     }
