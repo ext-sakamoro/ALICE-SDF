@@ -187,12 +187,15 @@ const RAYS: &[([f32; 3], [f32; 3])] = &[
         [0.8955334, -0.44499296, -0.0011708236],
     ),
 ];
-/// The GPU's work per ray at [`MARCH_WORK_BUDGET_CAP`], in the order of `RAYS` (measured on the A6000, 2026-11-24)
+/// The GPU's work per ray at [`MARCH_WORK_BUDGET_CAP`], in the order of `RAYS` (measured on the A6000, 2026-11-24;
+/// the rays that miss, 1 3 7 15 24 25 28 31, are 256 more since the march samples the end of its window: one more
+/// iteration at `o + d * tmax`, 3 loop ticks and the union's BVH walk there, 253 ticks over the 63 nodes of this
+/// stack; derived and counted without the device in `test_sheet_field_window_end_work.rs`)
 const T_TABLE: [u32; 32] = [
-    3783143, 4882709, 3942006, 3261072, 4623273, 2489785, 2697860, 6459483, 4636166, 9045629,
-    6853053, 4912660, 2258361, 4060834, 4005774, 8301422, 3117975, 4095192, 6513761, 4967001,
-    3802124, 3649921, 3809246, 3732550, 8377420, 2568863, 2932548, 5240046, 5411894, 4708048,
-    6934871, 2563007,
+    3783143, 4882965, 3942006, 3261328, 4623273, 2489785, 2697860, 6459739, 4636166, 9045629,
+    6853053, 4912660, 2258361, 4060834, 4005774, 8301678, 3117975, 4095192, 6513761, 4967001,
+    3802124, 3649921, 3809246, 3732550, 8377676, 2569119, 2932548, 5240046, 5412150, 4708048,
+    6934871, 2563263,
 ];
 
 fn gpu(f: &SheetField) -> Option<GpuSheetField> {
