@@ -102,4 +102,5 @@ suite test_sheet_field_resume 5
 suite test_sheet_field_rim 4
 suite test_sheet_field_speed_source 1
 suite test_sheet_field_stream 9
+suite test_sheet_field_window_end 4
 suite test_sheet_field_work_budget 5

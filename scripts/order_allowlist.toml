@@ -163,6 +163,10 @@
     "db6939245db838e03b7f5afd37569686420644467b5795e6ebdbfb6d3e410d0d", # .par_chunks_mut(width)
     "db6939245db838e03b7f5afd37569686420644467b5795e6ebdbfb6d3e410d0d", # .par_chunks_mut(width)
 ], reason = "each item is computed on its own and an indexed parallel map collects the results in input order; nothing is combined across items; the images write per-row slots" }
+"src/sheet_field/plane_file.rs::parallel" = { count = 2, lines = [
+    "bbef5897b670253dbae5f0572a5fbcd6a96df7a626792cd336705a6031f28990", # use rayon::prelude::*;
+    "d31830b757bd9edc6c0b954c2afbb630e0530f077e5ceedc26a9ece07104d7b0", # .into_par_iter()
+], reason = "each record cell is built on its own and an indexed parallel map collects the cells in index order; the near-ordering counts are integers summed afterwards in that order" }
 "src/shell.rs::parallel" = { count = 3, lines = [
     "bbef5897b670253dbae5f0572a5fbcd6a96df7a626792cd336705a6031f28990", # use rayon::prelude::*;
     "0f38d06567533df0f87d70197380733dea9a244cd493458362fa1e96bd6a2cdd", # .par_iter()
