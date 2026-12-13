@@ -1,16 +1,18 @@
-//! plane_census <field.ashf> <geom.asgm> [eps]: how the plane records would cover a field's s cells. Per sheet, every s
-//! cell (`kink_build::s_cell_boxes`, the cells where the trilinear `s` cannot follow the surface within `eps`) gets
-//! `plane_cell::build_cell` from the sheet's faces near it. Reports, over all sheets: s cells, leaf records, planes,
-//! records per plane count (1 / 2 / 3), the deepest split per cell (0..=D_MAX), build errors with their first reasons, and
-//! the ASKC bytes the records stand for (the s cells' entries and references), and the bytes of the records (5 per surface or rim plane + 1 combine byte per record + 1 rim combine byte per surface plane
-//! with rim planes + 1 child mask per split node). The geometry file is
-//! the one askc_build reads (ASGM v1 / v2).
+//! plane_census <field.ashf> <geom.asgm> [eps]: how the plane records would cover a field's record cells. Per sheet,
+//! the record cells (`kink_build::record_cells`: the s cells, where the trilinear `s` cannot follow the surface within
+//! `eps`, and the d_b cells around the rim) are built by `plane_file::sheet_cells_to`, the function the ASPL writer
+//! builds with (to `PLANE_D_MAX`, default `D_MAX`). Reports, over all sheets: record cells, leaf records, planes,
+//! records per plane count (1 / 2 / 3), the deepest split per cell (0..=D_MAX), build errors with their first reasons,
+//! the near orderings of the build, the ASKC bytes the records stand for (the same cells' entries and references), and
+//! the bytes of the records (5 per surface or rim plane + 1 combine byte per record + 1 rim combine byte per surface
+//! plane with rim planes + 1 child mask per split node). The geometry file is the one askc_build reads (ASGM v1 / v2).
 
 use std::io::{BufReader, Read};
 
-use alice_sdf::sheet_field::kink::CELL_S;
+use alice_sdf::sheet_field::kink::{CELL_DB, CELL_S};
 use alice_sdf::sheet_field::kink_build::{kink_sheet, s_cell_boxes, SheetGeom};
-use alice_sdf::sheet_field::plane_cell::{build_cell_to, Built, Face, RimSeg, D_MAX};
+use alice_sdf::sheet_field::plane_cell::{child_box, Built, D_MAX};
+use alice_sdf::sheet_field::plane_file::sheet_cells_to;
 use alice_sdf::sheet_field::stream::AshfIndex;
 use glam::DVec3;
 use rayon::prelude::*;
@@ -78,21 +80,9 @@ impl Tally {
             }
             Built::Split(c) => {
                 self.bytes += 1;
-                let m = 0.5 * (lo + hi);
                 for (k, x) in c.iter().enumerate() {
-                    let pick = |bit: usize, a: usize| {
-                        if k >> bit & 1 == 0 {
-                            (lo[a], m[a])
-                        } else {
-                            (m[a], hi[a])
-                        }
-                    };
-                    let (px, py, pz) = (pick(2, 0), pick(1, 1), pick(0, 2));
-                    self.walk(
-                        x,
-                        DVec3::new(px.0, py.0, pz.0),
-                        DVec3::new(px.1, py.1, pz.1),
-                    );
+                    let (clo, chi) = child_box(lo, hi, k);
+                    self.walk(x, clo, chi);
                 }
             }
             Built::Error(e) => {
@@ -133,6 +123,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut cell_h: std::collections::BTreeMap<u64, usize> = std::collections::BTreeMap::new();
     // the ASKC bytes the records stand for: the s cells' entries (12 bytes) and their references (4 bytes each)
     let (mut askc_cells, mut askc_refs) = (0usize, 0usize);
+    // near orderings of the build: seen, resolved, refused
+    let mut tot_near = [0usize; 3];
+    let mut s_cells = 0usize;
     for sh in &sheets {
         let slab = f64_at(&g, &mut o);
         let nv = u32_at(&g, &mut o) as usize;
@@ -162,75 +155,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             uv: None,
             nrm: None,
         };
-        let boxes = s_cell_boxes(&geom, sh, eps);
-        for &(_, h) in &boxes {
+        // the record cells (s cells and the d_b cells around the rim) from the level index, built as the ASPL writer
+        // builds them (the same production function), to this census's split depth
+        let (cells, near) = sheet_cells_to(&geom, sh, eps, d_max)?;
+        // the s cells alone (the cells the trilinear s cannot follow), with their edge length h
+        for (_, h) in s_cell_boxes(&geom, sh, eps) {
+            s_cells += 1;
             *cell_h.entry(h.to_bits()).or_default() += 1;
         }
-        if boxes.is_empty() {
+        for (t, v) in tot_near.iter_mut().zip(near) {
+            *t += v;
+        }
+        if cells.is_empty() {
             continue;
         }
         if let (Some(rec), _) = kink_sheet(&geom, sh, eps) {
-            let (n, r) = rec.flagged_cells(CELL_S);
+            let (n, r) = rec.flagged_cells(CELL_S | CELL_DB);
             askc_cells += n;
             askc_refs += r;
         }
-        let fl: Vec<Face> = faces
-            .iter()
-            .map(|t| {
-                Face::new(
-                    verts[t[0] as usize],
-                    verts[t[1] as usize],
-                    verts[t[2] as usize],
-                )
-            })
-            .collect();
-        // each rim edge with its one face (the face holding both ends): that face's normal and its third corner
-        let segs: Vec<RimSeg> = rim
-            .iter()
-            .filter_map(|e| {
-                let t = faces
-                    .iter()
-                    .find(|t| t.contains(&e[0]) && t.contains(&e[1]))?;
-                let third = *t.iter().find(|&&v| v != e[0] && v != e[1])?;
-                let f = Face::new(
-                    verts[t[0] as usize],
-                    verts[t[1] as usize],
-                    verts[t[2] as usize],
-                );
-                Some(RimSeg {
-                    a: verts[e[0] as usize],
-                    b: verts[e[1] as usize],
-                    n: f.n,
-                    inner: verts[third as usize],
-                })
-            })
-            .collect();
-        assert_eq!(segs.len(), rim.len(), "a rim edge without its face");
-        let part: Tally = boxes
+        let part: Tally = cells
             .par_iter()
-            .map(|&(lo, h)| {
-                let hi = lo + DVec3::splat(h);
-                let near: Vec<Face> = fl
-                    .iter()
-                    .filter(|f| {
-                        let mn = f.v[0].min(f.v[1]).min(f.v[2]);
-                        let mx = f.v[0].max(f.v[1]).max(f.v[2]);
-                        mn.cmple(hi).all() && mx.cmpge(lo).all()
-                    })
-                    .copied()
-                    .collect();
-                let rs: Vec<RimSeg> = segs
-                    .iter()
-                    .filter(|s| s.a.min(s.b).cmple(hi).all() && s.a.max(s.b).cmpge(lo).all())
-                    .copied()
-                    .collect();
-                let b = build_cell_to(&near, &rs, lo, hi, 0, d_max);
+            .map(|c| {
                 let mut t = Tally {
                     cells: 1,
                     ..Tally::default()
                 };
-                t.by_depth[b.stats().depth as usize] += 1;
-                t.walk(&b, lo, hi);
+                t.by_depth[c.built.stats().depth as usize] += 1;
+                t.walk(&c.built, c.lo, c.hi);
                 t
             })
             .reduce(Tally::default, |mut x, y| {
@@ -243,15 +195,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err(format!("geometry: {} trailing bytes", g.len() - o).into());
     }
     println!(
-        "[plane_census] {ns} sheets: s cells {}, records {}, planes {}, records by planes 1/2/3 {}/{}/{}, build errors {}, record bytes {}",
+        "[plane_census] {ns} sheets: record cells (s and d_b) {}, records {}, planes {}, records by planes 1/2/3 {}/{}/{}, build errors {}, record bytes {}",
         tot.cells, tot.records, tot.planes, tot.by_planes[1], tot.by_planes[2], tot.by_planes[3], tot.errors, tot.bytes
     );
     println!(
-        "[plane_census] replaced ASKC: s cells {askc_cells}, references {askc_refs}, bytes {} (12 per cell + 4 per reference)",
+        "[plane_census] replaced ASKC: s and d_b cells {askc_cells}, references {askc_refs}, bytes {} (12 per cell + 4 per reference)",
         12 * askc_cells + 4 * askc_refs
     );
     println!(
-        "[plane_census] record cell h: {}",
+        "[plane_census] near orderings: seen {}, resolved {}, refused {}",
+        tot_near[0], tot_near[1], tot_near[2]
+    );
+    println!(
+        "[plane_census] s cells {s_cells}, s cell h: {}",
         cell_h
             .iter()
             .map(|(b, n)| format!("{} x {n}", f64::from_bits(*b)))

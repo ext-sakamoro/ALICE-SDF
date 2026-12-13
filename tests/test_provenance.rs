@@ -4125,12 +4125,13 @@ fn only_64_lower_case_hex_digits_ending_the_value_are_read() {
     ));
 }
 
-/// The sheet field files (ASHF, its ASKC kink sidecar) store the identifier after the version and their own readers
-/// refuse another one
+/// The sheet field files (ASHF, its ASKC kink sidecar and its ASPL plane record sidecar) store the identifier after the
+/// version and their own readers refuse another one
 #[test]
 fn sheet_field_writers_store_the_identifier() {
     use alice_sdf::sheet_field::kink::KinkFile;
     use alice_sdf::sheet_field::kink_build::{write_askc, write_askc_with_provenance};
+    use alice_sdf::sheet_field::plane_file::{write_aspl, write_aspl_with_provenance, AsplFile};
     use alice_sdf::sheet_field::stream::{write_ashf, write_ashf_with_provenance, AshfIndex};
     use alice_sdf::sheet_field::{SheetField, ValidRule};
     type SheetWrite = fn(&Path, Option<&Provenance>);
@@ -4159,6 +4160,17 @@ fn sheet_field_writers_store_the_identifier() {
                 };
             },
         ),
+        (
+            "src/sheet_field/plane_file.rs::write_aspl",
+            "f.aspl",
+            |p, id| {
+                let mut out = std::fs::File::create(p).unwrap();
+                match id {
+                    None => write_aspl(&mut out, &[]).unwrap(),
+                    Some(id) => write_aspl_with_provenance(&mut out, &[], id).unwrap(),
+                };
+            },
+        ),
     ];
     let mut compared = 0;
     for &(name, file, write) in SHEET_WRITERS {
@@ -4167,6 +4179,8 @@ fn sheet_field_writers_store_the_identifier() {
             let bytes = std::fs::read(path).unwrap();
             if file.ends_with(".ashf") {
                 AshfIndex::scan(&mut std::io::Cursor::new(bytes)).is_ok()
+            } else if file.ends_with(".aspl") {
+                AsplFile::from_bytes(&bytes).is_ok()
             } else {
                 KinkFile::read(&mut bytes.as_slice()).is_ok()
             }

@@ -165,6 +165,8 @@ pub enum StoredForm {
     SheetField,
     /// ASKC kink cell sidecar (`.askc`, the 32 bytes after the version)
     KinkCells,
+    /// ASPL plane record sidecar (`.aspl`, the 32 bytes after the version)
+    PlaneRecords,
 }
 
 impl StoredForm {
@@ -202,6 +204,7 @@ impl StoredForm {
             Self::Sidecar => "sidecar",
             Self::SheetField => "ashf",
             Self::KinkCells => "askc",
+            Self::PlaneRecords => "aspl",
         }
     }
 
@@ -763,11 +766,11 @@ pub fn from_bytes(bytes: &[u8]) -> Result<Stored, ProvenanceError> {
     found_in(bytes).map(|(form, f)| f.of(form))
 }
 
-/// ASHF and ASKC: the versions that carry the identifier hold it in the 32 bytes after the version
+/// ASHF, ASKC and ASPL: the versions that carry the identifier hold it in the 32 bytes after the version
 /// word; an earlier version carries none, a version this crate does not know is refused rather
 /// than read at that offset
 fn sheet_slot(bytes: &[u8]) -> Result<(StoredForm, Found), ProvenanceError> {
-    use crate::sheet_field::{kink, stream};
+    use crate::sheet_field::{kink, plane_file, stream};
     let ashf = bytes.starts_with(&stream::ASHF_MAGIC);
     let (form, format, carries, earlier) = if ashf {
         (
@@ -775,6 +778,13 @@ fn sheet_slot(bytes: &[u8]) -> Result<(StoredForm, Found), ProvenanceError> {
             "ASHF",
             stream::ASHF_VERSION..=stream::ASHF_VERSION_BAND,
             1..stream::ASHF_VERSION,
+        )
+    } else if bytes.starts_with(&plane_file::ASPL_MAGIC) {
+        (
+            StoredForm::PlaneRecords,
+            "ASPL",
+            plane_file::ASPL_VERSION..=plane_file::ASPL_VERSION,
+            1..plane_file::ASPL_VERSION,
         )
     } else {
         (
@@ -829,7 +839,7 @@ fn found_in(bytes: &[u8]) -> Result<(StoredForm, Found), ProvenanceError> {
             .unwrap();
         return Ok((StoredForm::Asdf, Found::slot(id)));
     }
-    if bytes.starts_with(b"ASHF") || bytes.starts_with(b"ASKC") {
+    if bytes.starts_with(b"ASHF") || bytes.starts_with(b"ASKC") || bytes.starts_with(b"ASPL") {
         return sheet_slot(bytes);
     }
     if bytes.starts_with(PNG_SIGNATURE) {

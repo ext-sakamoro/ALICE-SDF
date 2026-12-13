@@ -615,6 +615,65 @@ fn mark_s_cells(
     }
 }
 
+/// The box of level cell `g` (the cell's integer coordinates on its level): per axis `lo = f64(level.lo) + f64(g) *
+/// f64(level.h)` (the product rounded, then the sum) and `hi = lo + f64(level.h)`. Every record cell is built and read
+/// back in this box, so the plane codes stored for it decode to the same bits in the builder and in a reader.
+#[must_use]
+pub fn cell_box(lv: &super::Level, g: [i64; 3]) -> (DVec3, DVec3) {
+    let h = f64::from(lv.h);
+    let lo = lv.lo.as_dvec3() + DVec3::new(g[0] as f64, g[1] as f64, g[2] as f64) * h;
+    (lo, lo + DVec3::splat(h))
+}
+
+/// The level cell of cell `cell` (`x * 64 + y * 8 + z`) of active brick `brick`, `None` when the level has no such
+/// active brick or the cell number is past the brick.
+#[must_use]
+pub fn brick_cell(lv: &super::Level, brick: usize, cell: usize) -> Option<[i64; 3]> {
+    let b = BRICK;
+    if cell >= b * b * b {
+        return None;
+    }
+    let p = lv
+        .index
+        .iter()
+        .position(|&k| usize::try_from(k).ok() == Some(brick))?;
+    let (n1, n2) = (lv.nb[1] as usize, lv.nb[2] as usize);
+    let bxyz = [p / (n1 * n2), (p / n2) % n1, p % n2];
+    let cxyz = [cell / (b * b), (cell / b) % b, cell % b];
+    Some([0, 1, 2].map(|i| (bxyz[i] * b + cxyz[i]) as i64))
+}
+
+/// A sheet's record cells, the cells a plane record covers: every s cell (the trilinear `s` cannot follow the surface
+/// within `eps`) and every `d_b` cell around the rim, as (level, active brick, level cell), in level, brick, cell order
+/// (the order of the ASKC and ASPL indexes).
+#[must_use]
+pub fn record_cells(geom: &SheetGeom, sheet: &Sheet, eps: f64) -> Vec<(usize, usize, [i64; 3])> {
+    if geom.faces.is_empty() {
+        return Vec::new();
+    }
+    let (fnrm, _, _) = derived_normals(geom);
+    let mut cells: KinkCells = BTreeMap::new();
+    let mut st = KinkStats::default();
+    mark_x1(&mut cells, geom.verts, &sheet.levels, geom.rim, CELL_DB);
+    mark_s_cells(
+        &mut cells,
+        &mut st,
+        geom.verts,
+        geom.faces,
+        &fnrm,
+        &sheet.levels,
+        eps,
+    );
+    let b = BRICK as i64;
+    let mut out: Vec<(usize, usize, [i64; 3])> = cells
+        .into_iter()
+        .filter(|(_, (_, flags))| flags & (CELL_S | CELL_DB) != 0)
+        .map(|((li, g), (k, _))| (li, k, g))
+        .collect();
+    out.sort_by_key(|&(li, k, g)| (li, k, g.map(|q| q - floor_div(q, b) * b)));
+    out
+}
+
 /// The boxes (lower corner, size) of a sheet's s cells, the cells where the trilinear `s` cannot follow the surface
 /// within `eps`: the cells a surface record must cover. In level, cell order.
 #[must_use]
@@ -638,11 +697,7 @@ pub fn s_cell_boxes(geom: &SheetGeom, sheet: &Sheet, eps: f64) -> Vec<(DVec3, f6
         .keys()
         .map(|&(li, g)| {
             let lv = &sheet.levels[li];
-            let h = f64::from(lv.h);
-            (
-                lv.lo.as_dvec3() + DVec3::new(g[0] as f64, g[1] as f64, g[2] as f64) * h,
-                h,
-            )
+            (cell_box(lv, g).0, f64::from(lv.h))
         })
         .collect()
 }
