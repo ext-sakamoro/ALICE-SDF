@@ -4338,17 +4338,17 @@ mod tests {
                     Some(head.len() + 1),
                     "march_main does not start with the count check"
                 );
-                let body = "    let o = INPUT[2u * i];\n    \
-                     var b = vec4<f32>(0.0);\n    \
-                     if (o.w == 12345.0) {\n        \
-                     let s0 = SHEETS[i % max(U.n_sheets, 1u)];\n        \
-                     let l0 = LEVELS[s0.level_start];\n        \
-                     b = vec4<f32>(s0.hc + l0.h + SC[i] + U.tmax, f32(IX[i] ^ QW[i]), f32(l0.rows_off[1].x), 1.0);\n    \
+                let body = "    let ctl_o = INPUT[2u * i];\n    \
+                     var ctl_b = vec4<f32>(0.0);\n    \
+                     if (ctl_o.w == 12345.0) {\n        \
+                     let ctl_s = SHEETS[i % max(U.n_sheets, 1u)];\n        \
+                     let ctl_l = LEVELS[ctl_s.level_start];\n        \
+                     ctl_b = vec4<f32>(ctl_s.hc + ctl_l.h + SC[i] + U.tmax, f32(IX[i] ^ QW[i]), f32(ctl_l.rows_off[1].x), 1.0);\n    \
                      }\n    \
-                     OUT[4u * i] = vec4<f32>(f32(i), 77.0, o.x, 0.0);\n    \
+                     OUT[4u * i] = vec4<f32>(f32(i), 77.0, ctl_o.x, 0.0);\n    \
                      OUT[4u * i + 1u] = vec4<f32>(0.0);\n    \
                      OUT[4u * i + 2u] = vec4<f32>(0.0);\n    \
-                     OUT[4u * i + 3u] = b;\n    \
+                     OUT[4u * i + 3u] = ctl_b;\n    \
                      if (gid.x < 0xffffffffu) { return; }\n";
                 let cut_at = at + head.len() + 1 + count_check.len();
                 format!("{}{body}{}", &src[..cut_at], &src[cut_at..])
