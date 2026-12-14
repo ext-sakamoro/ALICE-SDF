@@ -210,7 +210,7 @@ reference_repo = "ALICE-DB"
 [G15]
 status = "pass"
 evidence = [
-    "scripts/surface_claims.sh: ALICE-Law's scripts/surface_claims_check.py fetched at .github/surface-claims-pin (rev 616619eb636d900e1efd548eebfa0dbc0ee13c3f, SHA-256 40eea5594cd1dad638e74e39071dcbe3263e8a36900f56e76256f91de11b9841), run on this repository with no baseline: a finding fails (exit 1), nothing compared or a failed fetch fails (exit 2); measured 2026-12-14: compared 73, findings 0",
+    "scripts/surface_claims.sh: ALICE-Law's scripts/surface_claims_check.py fetched at the revision .github/surface-claims-pin names and refused unless its SHA-256 is the one written there, run on this repository with no baseline: a finding fails (exit 1), nothing compared or a failed fetch fails (exit 2); measured 2026-12-14: compared 73, findings 0",
     ".github/workflows/ci.yml wiring-guard job, step \"ALICE-Law G15 surface claims\" (scripts/test_surface_claims.py, then scripts/surface_claims.sh), and scripts/preflight.sh",
     "declarations: Cargo.toml surfaces = rust, c, browser, wasi, python, unity, unreal; examples/wasm-demo/Cargo.toml surfaces = rust, browser; the README.md and README_JP.md surface tables list the same set",
     "browser built and run: ci.yml wasm job builds the wasm feature for wasm32-unknown-unknown, wasm-bindgen (the CLI at the version Cargo.lock resolves) makes a node module of it, and tests/wasm_node/sdf_exports.test.mjs compares sdf_sphere, sdf_box, sdf_torus_w, sdf_cylinder_w, sphere_batch_flat at 80 points, op_union / op_intersection / op_subtraction on 25 pairs and alice_sdf_version with closed forms written in the test (476 comparisons, the count asserted; no package fails)",
