@@ -602,6 +602,7 @@ fn empty_box_face_refusals_are_counted_per_scene() {
     let mut paths = [0usize; 4];
     let mut reach_zero = 0usize;
     let mut fallback_skips = 0usize;
+    let (mut face_fallbacks, mut face_fallback_accepts) = (0usize, 0usize);
     let (mut all_restarts, mut all_bit_equal) = (0usize, 0usize);
     let mut max_dev = 0.0f64;
     for sc in scenes().0 {
@@ -707,6 +708,8 @@ fn empty_box_face_refusals_are_counted_per_scene() {
         let acc = cost.bracket_accepts;
         let rz = cost.reach_zero_refusals;
         fallback_skips += cost.fallback_record_skips;
+        face_fallbacks += cost.fallback_face_crossings;
+        face_fallback_accepts += cost.fallback_face_accepts;
         for (a, b) in paths.iter_mut().zip(acc) {
             *a += b;
         }
@@ -741,6 +744,20 @@ fn empty_box_face_refusals_are_counted_per_scene() {
         "start invariance over all scenes: {all_restarts} compared, {all_bit_equal} bit-equal, largest difference {max_dev:e}"
     );
     assert!(all_restarts > 0, "start invariance compared nothing");
+    // the walk fallback's skip of a record cell reads the side its f32 crossing point rounds to; across a record /
+    // non-record face that is a coin flip, harmless only while the bracket accepts none of those crossings (the walk's
+    // face rule has already decided that face). Pinned so a change that lets one through goes red here
+    println!(
+        "fallback brackets across a record / non-record face: {face_fallbacks}, accepted {face_fallback_accepts}"
+    );
+    assert!(
+        face_fallbacks > 0,
+        "no fallback bracket across a record / non-record face was judged"
+    );
+    assert_eq!(
+        face_fallback_accepts, 0,
+        "fallback brackets across a record / non-record face accepted"
+    );
     // after the sign fix (g carries s's sign on a leaf face) no bracket stays inside one leaf of one sign
     assert_eq!(reach_zero, 0, "reach-zero refusals over the scenes");
     // the walk fallback is removed in record cells (contract: a clear walk means no accepted record root in its
