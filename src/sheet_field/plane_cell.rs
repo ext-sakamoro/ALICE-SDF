@@ -24,7 +24,11 @@
 //! 5. Certificate (design §2), with margin m = [`EPS_SEAM`] / 4 and the quantisation bound pb ([`position_bound`]):
 //!    (grouping) every vertex of a group's facets is within m + pb of its plane; (coverage) on each facet of group i,
 //!    every other plane of the combine is on the side that lets plane i through, within the margin m (`max`: p_j <= m,
-//!    `min`: p_j >= -m, a nested combine by one of its terms), the selection as on plane i's zero set; (outline) each
+//!    `min`: p_j >= -m), the selection as on plane i's zero set, and one term holds at every vertex of the facet. For
+//!    the nested combines: in `MaxMin(a, b, c)` = max(p_a, min(p_b, p_c)) plane a is let through when p_b <= m at
+//!    every vertex or p_c <= m at every vertex (one of the two at all vertices, not a mix), and plane b when
+//!    p_c >= -m and p_a <= m at every vertex (c likewise with b); `MinMax(a, b, c)` = min(p_a, max(p_b, p_c)) mirrors
+//!    it with the signs swapped; (outline) each
 //!    facet lies on the inner side of its group's rim planes, within m; (no extra zero set) every point of a plane's
 //!    zero set that the record accepts in the box is within m of that plane's facets. Side tests are exact
 //!    (TwoProduct and an expansion sum). Uncertified -> split. The certificate also cross-checks the choice: the
@@ -35,9 +39,12 @@
 //!    What coverage and grouping bound: the half-spaces are linear, so holding at a facet's vertices they hold on the
 //!    whole facet, and with |p_i| <= dev there (dev <= m + pb) the combine s satisfies -max(dev, m) <= s <= max(dev,
 //!    m) at every point of it (`max(p_i, p_j)` with p_j <= m lies in [-dev, max(dev, m)]; `min` mirrors). The margin
-//!    m bounds the value |s|, not the distance: near an edge whose normals differ by theta the distance from a facet
-//!    point to the zero set of s is up to |s| / cos(theta / 2) (1.155 |s| at 60 degrees), and near a corner of three
-//!    planes it can be larger (sqrt(3) |s| at a right-angle corner).
+//!    m bounds the value |s|, not the distance. The distance from a point to the zero set of s is at most |s| / rho,
+//!    where rho is the distance from 0 to the convex hull of the unit normals of the planes active there: an edge
+//!    whose normals differ by theta gives rho = cos(theta / 2) (1.155 |s| at 60 degrees), a right-angle corner of
+//!    three planes rho = 1 / sqrt(3). rho goes to 0 at knife edges and at saddle or sharp corners, so there the
+//!    distance is not bounded by |s| at all. The m-certificate bounds the value only; a distance guarantee would need
+//!    a per-record bound rho_min.
 //!
 //! A cell that is still uncertified at depth [`D_MAX`] is a build error, never a fallback. The case is an apex (4 or more
 //! sharp creases meeting) or two layers of the sheet inside one cell.
@@ -1474,8 +1481,9 @@ fn dist_to_convex(x: DVec3, poly: &[DVec3], n: DVec3) -> f64 {
 ///   sheet outline lies where its paired rim planes accept it: `d_b <= m` at every vertex. The selection is the one on
 ///   plane `i`'s zero set ([`selected_terms`]): the other planes' signs, `p_j <= m` under `max`, `p_j >= -m` under
 ///   `min`, not `p_i - p_j`. With grouping (`|p_i| <= dev` on the facet) this bounds the combine on the whole facet:
-///   `|s| <= max(dev, m)` (a value bound; the distance to the surface near an edge whose normals differ by theta is
-///   up to `|s| / cos(theta / 2)`, and near a corner of three planes it can be larger);
+///   `|s| <= max(dev, m)` (a value bound only; the distance to the surface is at most `|s| / rho`, rho the distance
+///   from 0 to the convex hull of the active unit normals, which goes to 0 at knife edges and saddle or sharp
+///   corners). A term is one alternative of [`selected_terms`]; one term has to hold at every vertex of the facet;
 /// - no extra zero set: every accepted piece of plane `i`'s zero set in the box (selection and `d_b <= 0`), less the
 ///   group's facets (projected onto the plane), lies within `m` of one facet (all its vertices within `m` of that
 ///   convex facet, so the whole convex piece is). A piece near more than one facet is refused (the cell then splits).
