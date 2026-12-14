@@ -14,8 +14,10 @@ use alice_sdf::sheet_field::kink::{CELL_DB, CELL_S};
 use alice_sdf::sheet_field::kink_build::{
     kink_sheet, record_s_cell_boxes, s_cell_boxes, SheetGeom,
 };
-use alice_sdf::sheet_field::plane_cell::{child_box, Built, D_MAX};
-use alice_sdf::sheet_field::plane_file::sheet_cells_to;
+use alice_sdf::sheet_field::plane_cell::{
+    build_cell_counted, child_box, Built, Face, RimSeg, D_MAX,
+};
+use alice_sdf::sheet_field::plane_file::{sheet_cells_to, sheet_faces};
 use alice_sdf::sheet_field::stream::AshfIndex;
 use glam::DVec3;
 use rayon::prelude::*;
@@ -99,6 +101,53 @@ impl Tally {
     }
 }
 
+/// Records built in the given s cell boxes (the faces and rim segments meeting each box, gathered as the ASPL writer
+/// gathers them), tallied, with the wall time of the build (gathering included).
+fn build_boxes(
+    boxes: &[(DVec3, f64)],
+    faces: &[Face],
+    segs: &[RimSeg],
+    d_max: u32,
+) -> (Tally, f64) {
+    // the wall clock is reported only (a census of build cost), never compared
+    #[allow(clippy::disallowed_methods)]
+    let t0 = std::time::Instant::now();
+    let t = boxes
+        .par_iter()
+        .map(|&(lo, size)| {
+            let hi = lo + DVec3::splat(size);
+            let near: Vec<Face> = faces
+                .iter()
+                .filter(|f| {
+                    let mn = f.v[0].min(f.v[1]).min(f.v[2]);
+                    let mx = f.v[0].max(f.v[1]).max(f.v[2]);
+                    mn.cmple(hi).all() && mx.cmpge(lo).all()
+                })
+                .copied()
+                .collect();
+            let rs: Vec<RimSeg> = segs
+                .iter()
+                .filter(|r| r.a.min(r.b).cmple(hi).all() && r.a.max(r.b).cmpge(lo).all())
+                .copied()
+                .collect();
+            let built = build_cell_counted(&near, &rs, lo, hi, 0, d_max).0;
+            let mut t = Tally {
+                cells: 1,
+                ..Tally::default()
+            };
+            t.by_depth[built.stats().depth as usize] += 1;
+            t.walk(&built, lo, hi);
+            t
+        })
+        .reduce(Tally::default, |mut x, y| {
+            x.add(&y);
+            x
+        });
+    #[allow(clippy::disallowed_methods)]
+    let dt = t0.elapsed().as_secs_f64();
+    (t, dt)
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let a: Vec<String> = std::env::args().collect();
     if a.len() < 3 {
@@ -131,6 +180,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut s_cells = 0usize;
     // the ASKC kink cover's s cells at `eps`, for comparison with the records' own cover
     let mut askc_s_cells = 0usize;
+    // PLANE_CENSUS_COMPARE=1: build records on the s cells of both covers (position_bound(h) and the ASKC eps) with the
+    // same builder, and report each cover's records, splits, errors, bytes and build time
+    let compare = std::env::var("PLANE_CENSUS_COMPARE").is_ok_and(|v| v == "1");
+    let (mut cmp_s1, mut cmp_eps) = (Tally::default(), Tally::default());
+    let (mut dt_s1, mut dt_eps) = (0.0f64, 0.0f64);
     for sh in &sheets {
         let slab = f64_at(&g, &mut o);
         let nv = u32_at(&g, &mut o) as usize;
@@ -169,6 +223,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             *cell_h.entry(h.to_bits()).or_default() += 1;
         }
         askc_s_cells += s_cell_boxes(&geom, sh, eps).len();
+        if compare {
+            let (fs, rs) = sheet_faces(&geom)?;
+            let (t1, d1) = build_boxes(&record_s_cell_boxes(&geom, sh), &fs, &rs, d_max);
+            let (t0, d0) = build_boxes(&s_cell_boxes(&geom, sh, eps), &fs, &rs, d_max);
+            cmp_s1.add(&t1);
+            cmp_eps.add(&t0);
+            dt_s1 += d1;
+            dt_eps += d0;
+        }
         for (t, v) in tot_near.iter_mut().zip(near) {
             *t += v;
         }
@@ -226,6 +289,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     for r in &tot.reasons {
         println!("[plane_census] error: {r}");
+    }
+    if compare {
+        for (name, t, dt) in [
+            ("position_bound(h)", &cmp_s1, dt_s1),
+            (&*format!("eps {eps}"), &cmp_eps, dt_eps),
+        ] {
+            println!(
+                "[plane_census] s cover {name}: cells {}, records {}, records by planes 1/2/3 {}/{}/{}, build errors {}, record bytes {}, deepest split per cell {:?}, build wall {dt:.1} s",
+                t.cells, t.records, t.by_planes[1], t.by_planes[2], t.by_planes[3], t.errors, t.bytes,
+                &t.by_depth[..=d_max as usize]
+            );
+        }
     }
     if let Ok(path) = std::env::var("PLANE_CENSUS_ERRORS") {
         let txt = tot.errs.iter().fold(String::new(), |mut acc, (lo, h, e)| {
