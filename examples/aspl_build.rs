@@ -1,5 +1,5 @@
-//! aspl_build <field.ashf> <geom.asgm> <out.aspl> [eps]: the plane records of every sheet of a field (design: the s
-//! cells and the d_b cells around the rim, `kink_build::record_cells`, each built in its box from the level index by
+//! aspl_build <field.ashf> <geom.asgm> <out.aspl>: the plane records of every sheet of a field (design: the s
+//! cells, at the records' own cover bound `position_bound(h)` per level, and the d_b cells around the rim, `kink_build::record_cells`, each built in its box from the level index by
 //! `plane_file::sheet_cells`), written as an ASPL sidecar under this crate's semantics identifier. The file is then
 //! read back onto the field's level index (`AsplSheet::cell_boxes`) and every record compared with what was built
 //! (`plane_file::same_records`: planes bit for bit, and `s`, `d_b` and the acceptance at 125 points per leaf); any
@@ -29,10 +29,11 @@ fn f64_at(b: &[u8], o: &mut usize) -> f64 {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let a: Vec<String> = std::env::args().collect();
-    if a.len() < 4 {
-        return Err("usage: aspl_build <field.ashf> <geom.asgm> <out.aspl> [eps]".into());
+    // the cover is derived from each level's cell size (record_cells); a fifth argument (the old constant eps) is
+    // refused rather than ignored
+    if a.len() != 4 {
+        return Err("usage: aspl_build <field.ashf> <geom.asgm> <out.aspl> (the record cover is position_bound(h) per level; no eps argument)".into());
     }
-    let eps: f64 = a.get(4).map_or(Ok(0.01), |s| s.parse())?;
     if std::path::Path::new(&a[3]).exists() {
         return Err(format!("{} exists (never overwritten)", a[3]).into());
     }
@@ -87,7 +88,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             uv: None,
             nrm: None,
         };
-        let (built, n) = sheet_cells(&geom, sh, eps)?;
+        let (built, n) = sheet_cells(&geom, sh)?;
         cells += built.len();
         for (t, v) in near.iter_mut().zip(n) {
             *t += v;
@@ -138,7 +139,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("no record cell compared".into());
     }
     println!(
-        "[aspl_build] {ns} sheets: record cells {cells}, stored {leaves_cells}, near orderings seen {} resolved {} refused {}, {} bytes, eps {eps}",
+        "[aspl_build] {ns} sheets: record cells {cells}, stored {leaves_cells}, near orderings seen {} resolved {} refused {}, {} bytes, cover position_bound(h) per level",
         near[0], near[1], near[2], n
     );
     println!("[aspl_build] read back: {leaves_cells} cells and {points} points bit-equal");
