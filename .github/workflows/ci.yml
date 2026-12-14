@@ -283,6 +283,14 @@ jobs:
             python3 scripts/libtest_count.py "counted-$name.log" --min "${spec#*:}" --what "$name"
           done
 
+      # the record march with the triangle path compiled out (plane records, design R5): the plane-record tests with the
+      # default features and with triangle-cells off give the same digest of the hits; 0 passed tests, an off run that
+      # built the feature, or a different digest fail (scripts/triangle_cells_off_check.py)
+      - name: Test (record march with triangle-cells off, compared)
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: scripts/triangle_cells_off_lane.sh
+
       # feature-gated integration oracles (svo: tests/test_svo_query_oracle.rs)
       - name: Test (integration, feature-gated oracles — svo / texture-fit)
         run: cargo test --features "svo,texture-fit" --test test_svo_query_oracle --test test_texture_fit_oracle
@@ -1266,7 +1274,7 @@ jobs:
       # every feature of Cargo.toml except `wasm`, which builds for wasm32 only and is
       # linted by the wasm32 step below; scripts/clippy_feature_coverage.py checks
       # that the two together name every feature
-      LINT_FEATURES: "aaa,all-shaders,asdf,asp,blinkscript,cli,codec,destruction,ffi,font,gi,glsl,godot,gpu,gpu-mesh,gpu-slot-guard,hlsl,test-hooks,image,jit,msl,openvdb,physics,python,rust,sdf-cache,svo,svo-gpu,terrain,texture-fit,unity,unreal,volume"
+      LINT_FEATURES: "aaa,all-shaders,asdf,asp,blinkscript,cli,codec,destruction,ffi,font,gi,glsl,godot,gpu,gpu-mesh,gpu-slot-guard,hlsl,test-hooks,image,jit,msl,openvdb,physics,python,rust,sdf-cache,svo,svo-gpu,terrain,texture-fit,triangle-cells,unity,unreal,volume"
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
