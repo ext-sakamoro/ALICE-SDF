@@ -804,7 +804,18 @@ impl Sheet {
         }
         let (f, g, masked) = if let Some(v) = record {
             let f = v.reach as f32;
-            (f, if s < 0.0 { -f } else { f }, false)
+            // g carries the sign of s also where the reach is 0 (on a leaf box's face): -f would be -0 there, which
+            // every sign test of the march, (g < 0), reads as not negative, so a bisection was steered to the face and
+            // a root of s in the same step was skipped. Only record cells take this branch, so no other sheet's g moves
+            (
+                f,
+                if s < 0.0 {
+                    -f.law_max(f32::MIN_POSITIVE)
+                } else {
+                    f
+                },
+                false,
+            )
         } else if rule == ValidRule::CellV1 && c.umin > HALF_DIAG * c.h + c.q0 {
             let v = (c.umin - c.q0 - HALF_DIAG * c.h)
                 .law_max(c.ucorner - c.q0)

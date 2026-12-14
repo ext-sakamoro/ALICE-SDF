@@ -135,6 +135,36 @@ pub fn take_root_work() -> (usize, usize) {
     ROOT_WORK.with(|c| c.replace((0, 0)))
 }
 
+/// The record march's cost report: what this thread's marches refused, accepted and searched since the last
+/// [`take_record_march_cost`] (ruling 12: the refusals belong to the cost a run reports).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RecordMarchCost {
+    /// Bisected sign changes refused with one end in an empty box of a record cell.
+    pub empty_face_refusals: usize,
+    /// Bisected brackets refused because the record leaf's `s` kept its sign across them.
+    pub reach_zero_refusals: usize,
+    /// Accepted bisected crossings per [`BracketPath`] (fixed step, floor sub-step, walk fallback, plain).
+    pub bracket_accepts: [usize; 4],
+    /// Cell walks run.
+    pub walks: usize,
+    /// Exact `s` evaluations by the cell root search.
+    pub exact_samples: usize,
+}
+
+/// This thread's [`RecordMarchCost`] since the last call (or since the separate `take_*` counters were read), and
+/// reset every counter in it.
+#[must_use]
+pub fn take_record_march_cost() -> RecordMarchCost {
+    let (walks, exact_samples) = take_root_work();
+    RecordMarchCost {
+        empty_face_refusals: take_empty_face_refusals(),
+        reach_zero_refusals: take_reach_zero_refusals(),
+        bracket_accepts: take_bracket_accepts(),
+        walks,
+        exact_samples,
+    }
+}
+
 /// Count one accepted bisected crossing on `path` (diagnostic only; never read by the march).
 pub(crate) fn count_bracket_accept(path: BracketPath) {
     BRACKET_ACCEPTS.with(|c| {
