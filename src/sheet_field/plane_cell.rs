@@ -1969,6 +1969,18 @@ struct Tally {
     junction: JunctionCounts,
 }
 
+/// The polygons of `faces` inside the box `lo`..`hi`, in the faces' order, with each face's normal: the clip and the
+/// filter (at least 3 vertices and a positive area) the build hands to [`group`].
+fn cell_polys(faces: &[Face], lo: DVec3, hi: DVec3) -> Vec<(Vec<DVec3>, DVec3)> {
+    faces
+        .iter()
+        .filter_map(|f| {
+            let p = clip_box(&f.v, lo, hi);
+            (p.len() >= 3 && area(&p) > 0.0).then_some((p, f.n))
+        })
+        .collect()
+}
+
 fn build_into(
     faces: &[Face],
     rim_segs: &[RimSeg],
@@ -1978,13 +1990,7 @@ fn build_into(
     d_max: u32,
     t: &mut Tally,
 ) -> Built {
-    let polys: Vec<(Vec<DVec3>, DVec3)> = faces
-        .iter()
-        .filter_map(|f| {
-            let p = clip_box(&f.v, lo, hi);
-            (p.len() >= 3 && area(&p) > 0.0).then_some((p, f.n))
-        })
-        .collect();
+    let polys = cell_polys(faces, lo, hi);
     if polys.is_empty() && depth > 0 {
         // a child of a split with no face: no surface there
         return Built::Empty;
@@ -2355,13 +2361,7 @@ pub(crate) mod tests {
                     let (lo, hi) = (DVec3::splat(-0.1) - off, DVec3::splat(0.1) - off);
                     let b = build_cell(&faces, &[], lo, hi, 0);
                     let st = b.stats();
-                    let polys: Vec<(Vec<DVec3>, DVec3)> = faces
-                        .iter()
-                        .filter_map(|f| {
-                            let p = clip_box(&f.v, lo, hi);
-                            (p.len() >= 3 && area(&p) > 0.0).then_some((p, f.n))
-                        })
-                        .collect();
+                    let polys = cell_polys(&faces, lo, hi);
                     let facets: Vec<Vec<Vec<DVec3>>> =
                         group(polys, lo, hi).into_iter().map(|g| g.polys).collect();
                     let certifying = match &b {
@@ -2584,14 +2584,10 @@ pub(crate) mod tests {
 
     /// The facets of the groups of `faces` in the box, as the build reads them.
     fn facets_in(faces: &[Face], lo: DVec3, hi: DVec3) -> Vec<Vec<Vec<DVec3>>> {
-        let polys: Vec<(Vec<DVec3>, DVec3)> = faces
-            .iter()
-            .filter_map(|f| {
-                let p = clip_box(&f.v, lo, hi);
-                (p.len() >= 3 && area(&p) > 0.0).then_some((p, f.n))
-            })
-            .collect();
-        group(polys, lo, hi).into_iter().map(|g| g.polys).collect()
+        group(cell_polys(faces, lo, hi), lo, hi)
+            .into_iter()
+            .map(|g| g.polys)
+            .collect()
     }
 
     /// The rectangle `z = z0 + tilt * x` for x in `xs`, y in [-1, 1], facing `up` (+z) or down.
@@ -3309,14 +3305,7 @@ pub(crate) mod tests {
 
     /// The groups of the polygons of `faces` in the box, as the build makes them.
     fn groups_in(faces: &[Face], lo: DVec3, hi: DVec3) -> Vec<Group> {
-        let polys: Vec<(Vec<DVec3>, DVec3)> = faces
-            .iter()
-            .filter_map(|f| {
-                let p = clip_box(&f.v, lo, hi);
-                (p.len() >= 3 && area(&p) > 0.0).then_some((p, f.n))
-            })
-            .collect();
-        group(polys, lo, hi)
+        group(cell_polys(faces, lo, hi), lo, hi)
     }
 
     /// The junction of the two groups of `faces` in the box (asserting there are 2).
@@ -3550,6 +3539,12 @@ pub(crate) mod tests {
             checked.0
         );
         assert_eq!(jc.crossings, 0, "no crossing below the least angle");
+        assert!(checked.0 > 0, "no record to re-certify: {:?}", b.stats());
+        assert_eq!(
+            b.stats().errors,
+            0,
+            "the pair below the least angle splits to records: {why:?}"
+        );
         assert!(
             checked.1.is_empty(),
             "uncertified records: {:#?}",
@@ -3573,13 +3568,27 @@ pub(crate) mod tests {
         ));
         let smin = sin_theta_min(edge_band(max_el(thi - tlo)), max_el(thi - tlo));
         let mut sum = JunctionCounts::default();
-        for (name, faces, l, u) in [
-            ("X", x_of(0.004, 0.003), lo, hi),
-            ("T", t, lo, hi),
-            ("X at 0.9 theta_min", shallow_x(0.9 * smin), tlo, thi),
+        // each scene meets its rule at the root cell only (refused there, or split once there into children that
+        // certify), so its own count is 1 and the others 0
+        let one = |crossings, junctions_k3, no_single_side_splits| JunctionCounts {
+            crossings,
+            junctions_k3,
+            no_single_side_splits,
+        };
+        for (name, faces, l, u, want) in [
+            ("X", x_of(0.004, 0.003), lo, hi, one(1, 0, 0)),
+            ("T", t, lo, hi, one(0, 1, 0)),
+            (
+                "X at 0.9 theta_min",
+                shallow_x(0.9 * smin),
+                tlo,
+                thi,
+                one(0, 0, 1),
+            ),
         ] {
             let jc = build_cell_census(&faces, &[], l, u, 0, D_MAX).2;
             eprintln!("{name}: {jc:?}");
+            assert_eq!(jc, want, "{name}");
             sum.crossings += jc.crossings;
             sum.junctions_k3 += jc.junctions_k3;
             sum.no_single_side_splits += jc.no_single_side_splits;
@@ -3660,14 +3669,10 @@ pub(crate) mod tests {
         let facets = facets_in(&faces, lo, hi);
         assert_eq!(facets.len(), 3, "three groups");
         let planes: Vec<Plane> = {
-            let polys: Vec<(Vec<DVec3>, DVec3)> = faces
+            group(cell_polys(&faces, lo, hi), lo, hi)
                 .iter()
-                .filter_map(|f| {
-                    let q = clip_box(&f.v, lo, hi);
-                    (q.len() >= 3 && area(&q) > 0.0).then_some((q, f.n))
-                })
-                .collect();
-            group(polys, lo, hi).iter().map(|g| g.plane).collect()
+                .map(|g| g.plane)
+                .collect()
         };
         let rec = make_record(&planes, &facets, &[], lo, hi).expect("a record from the edge rule");
         certify(&rec, &facets, lo, hi).expect("the edge rule's record certifies");
@@ -3776,13 +3781,7 @@ pub(crate) mod tests {
 
     /// The polygons of `faces` in the box, in the faces' order, as the build hands them to [`group`].
     fn polys_in(faces: &[Face], lo: DVec3, hi: DVec3) -> Vec<(Vec<DVec3>, DVec3)> {
-        faces
-            .iter()
-            .filter_map(|f| {
-                let p = clip_box(&f.v, lo, hi);
-                (p.len() >= 3 && area(&p) > 0.0).then_some((p, f.n))
-            })
-            .collect()
+        cell_polys(faces, lo, hi)
     }
 
     /// The tip of a 45 degree square pyramid (base [0, 2]^2, apex (1, 1, 1)) and a box of edge 0.0047 around it, off
