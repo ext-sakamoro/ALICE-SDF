@@ -212,7 +212,13 @@ impl Sheet {
                     }
                 }
                 let tm = l.midpoint(r) as f32;
-                if self.crossing_accepted(o + d * tm, rule) {
+                // ruling 12: a sign change whose bracket touches an empty box of a record cell is the empty box's
+                // +bd against a leaf's s, never a crossing; it is refused and the search goes on from the far end
+                // of the bracket with that end's sign (the leaf's own root is then found inside the leaf)
+                if self.record_empty_at(o + d * l as f32) || self.record_empty_at(o + d * r as f32)
+                {
+                    super::plane_march::count_empty_face_refusal();
+                } else if self.crossing_accepted(o + d * tm, rule) {
                     return ExactRoot::Root(tm);
                 }
             }
@@ -313,9 +319,15 @@ impl Sheet {
                         && sp.abs() <= f64::from(JUMP_S)
                         && s_in.abs() <= f64::from(JUMP_S)
                     {
-                        let tm = self.face_crossing(o, d, tp as f32, t as f32, rule);
-                        if self.crossing_accepted(o + d * tm, rule) {
-                            return Walk::Root(tm);
+                        // ruling 12: refused when either side is an empty box of a record cell; the walk then
+                        // searches this cell from its entry with the entry's own sign (exact_cell_root below)
+                        if self.record_empty_at(o + d * tp as f32) || self.record_empty_at(p) {
+                            super::plane_march::count_empty_face_refusal();
+                        } else {
+                            let tm = self.face_crossing(o, d, tp as f32, t as f32, rule);
+                            if self.crossing_accepted(o + d * tm, rule) {
+                                return Walk::Root(tm);
+                            }
                         }
                     }
                 }
