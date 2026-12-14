@@ -953,9 +953,10 @@ fn the_leaf_root_just_past_an_empty_face_is_found_after_the_refusal() {
     );
 }
 
-// the empty-box refusal of a bisected bracket (ruling 12's literal), called directly: in the march it is shadowed by the
-// reach-zero refusal (a g-bisection of an empty box against a leaf converges inside the leaf, whose g is -0 at its face),
-// so only this test reaches it. The fold -135 scene, x = -0.0005: z < -0.707 is an empty box beside the face x = -0.0005,
+// the empty-box refusal of a bisected bracket (ruling 12's literal), called directly: in the march no bracket with an
+// end in an empty box reaches it (record cells skip the g-bisection fallback after a clear walk, and the walk and the
+// cell search refuse the empty box's face themselves; the mutant accepting an empty end is red only here), so only this
+// test reaches it. The fold -135 scene, x = -0.0005: z < -0.707 is an empty box beside the face x = -0.0005,
 // z >= -0.707 a record leaf whose s is about -0.0166 at its face and crosses 0 at z = y = -0.6835.
 #[test]
 fn a_bracket_with_one_end_in_an_empty_box_is_refused_where_called_directly() {
