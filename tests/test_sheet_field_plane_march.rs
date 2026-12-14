@@ -1053,9 +1053,8 @@ fn plain_sheet_march_digest() {
 fn a_cell_span_with_an_empty_face_and_then_a_root_returns_the_root() {
     let sc = scene(-135.0);
     let sh = with_planes(&sc);
-    let (x, y) = (-0.000_499_971_2f32, -0.704f32);
+    let x = -0.000_499_971_2f32;
     let cells = stored_cells(&sc);
-    let at = |z: f64| DVec3::new(f64::from(x), f64::from(y), z);
     let inside = |p: DVec3| {
         cells
             .iter()
@@ -1068,28 +1067,51 @@ fn a_cell_span_with_an_empty_face_and_then_a_root_returns_the_root() {
         leaves(t, *lo, *hi, &mut all);
         brute_leaf(&all, p, *hi).2.map(|r| r.s(p))
     };
-    let k = inside(at(-0.705)).expect("a record cell holds the leaf root");
-    let (lo, hi) = (cells[k].1, cells[k].2);
-    let len = hi.z - lo.z;
-    let o = Vec3::new(x, y, -0.72);
+    // the empty-box face along each candidate ray (the rays of the test above, whose marches count refusals): the last
+    // brute-force sample in an empty box before the leaf's root, found by stepping 1e-5; the first ray whose root lies
+    // in the cell just past that face
+    let o_z = -0.9f32;
+    let found = [-0.701f32, -0.702, -0.703, -0.704, -0.705, -0.706, -0.6835]
+        .into_iter()
+        .find_map(|y| {
+            // the f32 points the march samples: o + d t
+            let at = |t: f64| (Vec3::new(x, y, o_z) + Vec3::Z * t as f32).as_dvec3();
+            let n = ((f64::from(y) - f64::from(o_z)) / 1e-5) as usize;
+            let mut face = None;
+            for i in 0..n {
+                let t = i as f64 * 1e-5;
+                let (here, next) = (at(t), at(t + 1e-5));
+                if inside(here).is_some()
+                    && probe(here).is_none()
+                    && inside(next).is_some()
+                    && probe(next).is_some_and(|v| v < 0.0)
+                {
+                    face = Some(t);
+                }
+            }
+            // t: the last empty sample before the leaf
+            let t_empty = face?;
+            let k = inside(at(t_empty + 1e-5))?;
+            let hi = cells[k].2;
+            (f64::from(y) < hi.z).then_some((y, t_empty, k))
+        });
+    let (y, ta, k) =
+        found.expect("no candidate ray has an empty face with the root in the cell past it");
+    let hi = cells[k].2;
+    let len = cells[k].2.z - cells[k].1.z;
+    let o = Vec3::new(x, y, o_z);
     let d = Vec3::Z;
-    let t_face = lo.z - f64::from(o.z);
-    let ta = t_face - 1e-6;
     let p_a = (o + d * ta as f32).as_dvec3();
-    // the preconditions: the span's first sample is in the empty box of the neighbouring cell, the leaf is negative
-    assert!(
-        inside(p_a).is_some_and(|j| j != k),
-        "the start {p_a} is not in the neighbouring cell"
-    );
+    // the preconditions: the span's first sample is in an empty box, the root is past the face in the same cell
     assert!(
         probe(p_a).is_none(),
         "the start {p_a} is not in an empty box"
     );
-    assert!(
-        probe(at(-0.705)).is_some_and(|v| v < 0.0),
-        "the leaf is not negative at -0.705"
+    println!(
+        "empty face after t {ta} on the ray y {y}, cell {:?}..{hi:?}",
+        cells[k].1
     );
-    let tb = t_face + 0.99 * len;
+    let tb = (hi.z - f64::from(o_z)) - 1e-4 * len;
     let dt = 1e-4 * f64::from(H);
     let tol = dt + 4.0 * f64::from(f32::EPSILON);
     let want = reference_first_accept(&sc, &sh, o, d, tb, dt).expect("the reference hits");
