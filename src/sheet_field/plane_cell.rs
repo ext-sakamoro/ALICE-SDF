@@ -3252,4 +3252,114 @@ pub(crate) mod tests {
             );
         }
     }
+
+    // diagnostic only (never landed): the square pyramid's tip cell, its leaves and the tip leaf's groups and record
+    fn apex_walk(
+        b: &Built,
+        lo: DVec3,
+        hi: DVec3,
+        depth: u32,
+        out: &mut Vec<(u32, DVec3, DVec3, String)>,
+    ) {
+        match b {
+            Built::Split(k) => {
+                for (i, c) in k.iter().enumerate() {
+                    let (clo, chi) = child_box(lo, hi, i);
+                    apex_walk(c, clo, chi, depth + 1, out);
+                }
+            }
+            Built::Error(e) => out.push((depth, lo, hi, e.clone())),
+            Built::Record(r) => out.push((
+                depth,
+                lo,
+                hi,
+                format!("record {:?} planes {}", r.combine, r.planes.len()),
+            )),
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn diag_apex_tip() {
+        let p = |x: f64, y: f64, z: f64| DVec3::new(x, y, z);
+        let v = [
+            p(0., 0., 0.),
+            p(2., 0., 0.),
+            p(2., 2., 0.),
+            p(0., 2., 0.),
+            p(1., 1., 1.),
+        ];
+        let faces: Vec<Face> = [[0, 1, 4], [1, 2, 4], [2, 3, 4], [3, 0, 4]]
+            .iter()
+            .map(|t| Face::new(v[t[0]], v[t[1]], v[t[2]]))
+            .collect();
+        let tip = p(1., 1., 1.);
+        let lo = DVec3::new(
+            f64::from(-1.013f32),
+            f64::from(-1.021f32),
+            f64::from(-1.007f32),
+        ) + DVec3::splat(6.0 * f64::from(0.3f32));
+        let hi = lo + DVec3::splat(f64::from(0.3f32));
+        eprintln!(
+            "APEX D_MAX {D_MAX} cell {lo:?}..{hi:?} tip inside {}",
+            (tip.cmpge(lo) & tip.cmple(hi)).all()
+        );
+        let b = build_cell(&faces, &[], lo, hi, 0);
+        let mut leaves = Vec::new();
+        apex_walk(&b, lo, hi, 0, &mut leaves);
+        let errs = leaves.iter().filter(|l| !l.3.starts_with("record")).count();
+        eprintln!("APEX leaves {} errors {errs}", leaves.len());
+        for (d, llo, lhi, e) in &leaves {
+            let has_tip = (tip.cmpge(*llo) & tip.cmple(*lhi)).all();
+            if has_tip || !e.starts_with("record") {
+                eprintln!(
+                    "APEX leaf depth {d} width {:.6e} tip {has_tip}: {e}",
+                    lhi.x - llo.x
+                );
+            }
+        }
+        for (_, llo, lhi, _) in leaves
+            .iter()
+            .filter(|l| (tip.cmpge(l.1) & tip.cmple(l.2)).all())
+        {
+            let polys: Vec<(Vec<DVec3>, DVec3)> = faces
+                .iter()
+                .filter_map(|f| {
+                    let q = clip_box(&f.v, *llo, *lhi);
+                    (q.len() >= 3 && area(&q) > 0.0).then_some((q, f.n))
+                })
+                .collect();
+            let gs = group(polys);
+            let (c, h) = cell_centre_size(*llo, *lhi);
+            let planes: Vec<Plane> = gs
+                .iter()
+                .filter_map(|g| quantise(&g.plane, c, h).map(|x| x.1))
+                .collect();
+            let facets: Vec<Vec<Vec<DVec3>>> = gs.iter().map(|g| g.polys.clone()).collect();
+            eprintln!(
+                "APEX tip leaf groups {} quantised {}",
+                gs.len(),
+                planes.len()
+            );
+            if planes.len() == gs.len() {
+                let mr = make_record(&planes, &facets, &[], *llo, *lhi);
+                eprintln!(
+                    "APEX tip leaf make_record: {:?}",
+                    mr.as_ref().map(|r| r.combine)
+                );
+                for cb in all_combines(planes.len()) {
+                    let rec = PlaneRecord {
+                        planes: planes.clone(),
+                        combine: cb,
+                        rims: Vec::new(),
+                        rim_combine: vec![RimSide::Inside; planes.len()],
+                    };
+                    eprintln!(
+                        "APEX   {cb:?}: certify {:?}",
+                        certify(&rec, &facets, *llo, *lhi)
+                    );
+                }
+            }
+        }
+    }
 }
