@@ -16,8 +16,8 @@
 //!   cells, records built on another level index, and a file with fewer sheets.
 
 use alice_sdf::sheet_field::build::{level_from_fn, sheet};
-use alice_sdf::sheet_field::kink::KinkSheet;
-use alice_sdf::sheet_field::kink_build::SheetGeom;
+use alice_sdf::sheet_field::kink::{KinkFile, KinkSheet};
+use alice_sdf::sheet_field::kink_build::{kink_sheet, write_askc, SheetGeom};
 use alice_sdf::sheet_field::plane_cell::{
     build_cell, child_box, Built, Face, PlaneRecord, D_B_OUTSIDE, EPS_SEAM,
 };
@@ -581,4 +581,40 @@ fn record_march_hits_digest_for_the_feature_off_comparison() {
         "R5 digest {hex} rays {rays} hits {hits} triangle-cells {}",
         cfg!(feature = "triangle-cells")
     );
+}
+
+// the kink file refuses a sheet that already holds plane records (the mirror of `attach_planes` refusing a sheet that
+// holds kink cells): one source per sheet, whichever sidecar is attached second
+#[test]
+fn kink_attach_refuses_a_sheet_that_holds_plane_records() {
+    let sc = scene(60.0);
+    let (v, f, rim) = fold(60f64.to_radians());
+    let geom = SheetGeom {
+        verts: &v,
+        faces: &f,
+        rim: &rim,
+        slab: 2.0 * f64::from(H),
+        uv: None,
+        nrm: None,
+    };
+    let (rec, _) = kink_sheet(&geom, &sc.sheet, 0.01);
+    assert!(rec.is_some(), "the fold has kink cells to write");
+    let mut bytes = Vec::new();
+    write_askc(
+        &mut bytes,
+        &[(rec, 2.0 * f64::from(H), sc.sheet.levels.len())],
+    )
+    .expect("write");
+    let kf = KinkFile::read(&mut &bytes[..]).expect("read");
+    // the plain sheet takes the kink file (the refusal is the records' doing, not the file's)
+    let mut plain = sc.sheet.clone();
+    kf.attach(std::slice::from_mut(&mut plain), 0)
+        .expect("a sheet without records");
+    assert!(plain.kink.is_some());
+    let mut recorded = with_planes(&sc);
+    let e = kf
+        .attach(std::slice::from_mut(&mut recorded), 0)
+        .expect_err("records and kink cells");
+    assert!(e.to_string().contains("never both"), "{e}");
+    assert!(recorded.kink.is_none());
 }

@@ -972,6 +972,11 @@ impl KinkFile {
         for (i, sh) in sheets.iter_mut().enumerate() {
             let k = first + i;
             let ks = self.sheets[k].clone();
+            if ks.is_some() && sh.planes.is_some() {
+                return Err(KinkError::Format(format!(
+                    "sheet {k}: holds plane records; never both"
+                )));
+            }
             if let Some(ks) = &ks {
                 if ks.levels.len() != sh.levels.len() {
                     return Err(KinkError::Format(format!(
