@@ -1,6 +1,7 @@
 //! plane_census <field.ashf> <geom.asgm> [eps]: how the plane records would cover a field's record cells. Per sheet,
 //! the record cells (`kink_build::record_cells`: the s cells, where the trilinear `s` cannot follow the surface within
-//! `eps`, and the d_b cells around the rim) are built by `plane_file::sheet_cells_to`, the function the ASPL writer
+//! `position_bound(h)` of the cell's level, and the d_b cells around the rim; `eps` is only the ASKC kink cover the
+//! records are compared with, default 0.01) are built by `plane_file::sheet_cells_to`, the function the ASPL writer
 //! builds with (to `PLANE_D_MAX`, default `D_MAX`). Reports, over all sheets: record cells, leaf records, planes,
 //! records per plane count (1 / 2 / 3), the deepest split per cell (0..=D_MAX), build errors with their first reasons,
 //! the near orderings of the build, the ASKC bytes the records stand for (the same cells' entries and references), and
@@ -10,7 +11,7 @@
 use std::io::{BufReader, Read};
 
 use alice_sdf::sheet_field::kink::{CELL_DB, CELL_S};
-use alice_sdf::sheet_field::kink_build::{kink_sheet, s_cell_boxes, SheetGeom};
+use alice_sdf::sheet_field::kink_build::{kink_sheet, record_s_cell_boxes, SheetGeom};
 use alice_sdf::sheet_field::plane_cell::{child_box, Built, D_MAX};
 use alice_sdf::sheet_field::plane_file::sheet_cells_to;
 use alice_sdf::sheet_field::stream::AshfIndex;
@@ -157,9 +158,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         // the record cells (s cells and the d_b cells around the rim) from the level index, built as the ASPL writer
         // builds them (the same production function), to this census's split depth
-        let (cells, near) = sheet_cells_to(&geom, sh, eps, d_max)?;
-        // the s cells alone (the cells the trilinear s cannot follow), with their edge length h
-        for (_, h) in s_cell_boxes(&geom, sh, eps) {
+        let (cells, near) = sheet_cells_to(&geom, sh, d_max)?;
+        // the record s cells alone (the trilinear s cannot follow the surface within position_bound(h)), with their edge h
+        for (_, h) in record_s_cell_boxes(&geom, sh) {
             s_cells += 1;
             *cell_h.entry(h.to_bits()).or_default() += 1;
         }

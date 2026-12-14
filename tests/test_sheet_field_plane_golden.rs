@@ -73,7 +73,7 @@ fn scene_file(phi_deg: f64) -> (Vec<u8>, usize) {
     )
     .expect("level");
     let sh = sheet(vec![lv]).expect("sheet");
-    let (cells, _) = sheet_cells(&geom, &sh, 0.01).expect("cells");
+    let (cells, _) = sheet_cells(&geom, &sh).expect("cells");
     let stored_cells = cells
         .iter()
         .filter(|c| !matches!(c.built, Built::Empty))
