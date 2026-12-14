@@ -420,8 +420,9 @@ cargo test --lib --features "glsl,hlsl,gpu,texture-fit" || LIB_FAILED="$LIB_FAIL
 step "test: cargo fetch --locked (the offline metadata lookup of the metal guard test)"
 cargo fetch --locked
 
-step "test: cargo test --tests (integration)"
-cargo test --tests
+# --no-fail-fast: `--tests` adds the lib unit tests and cargo stops at the first failing target
+step "test: cargo test --tests --no-fail-fast (integration)"
+cargo test --tests --no-fail-fast
 
 step "stack-budget: tree walkers' stack per level in native debug / release and wasm32 release (ci.yml stack-budget)"
 scripts/stack_budget.sh
