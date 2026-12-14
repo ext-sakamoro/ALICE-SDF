@@ -2557,9 +2557,10 @@ pub(crate) mod tests {
             assert!(want(&r.combine), "{name}: {:?}", r.combine);
             let k = certifying_functions(
                 r,
-                &facets_in(&faces, lo, hi, &mut NearCounts::default()),
+                &facets_in(&faces, lo, hi),
                 lo,
                 hi,
+                &mut NearCounts::default(),
             )
             .expect("orderings");
             assert_eq!(k, 1, "{name}: {k} functions certify");
