@@ -1444,20 +1444,33 @@ impl SheetField {
                                     }
                                 }
                                 let tm = f32::midpoint(a, b);
+                                // a bracket across a record / non-record face: its crossing point's f32 rounding
+                                // picks the side (skipped on the record side); counted so a test can pin that the
+                                // bracket accepts none of these
+                                let face = sh.record_value_at(point_at(origin, dir, a)).is_some()
+                                    != sh.record_value_at(point_at(origin, dir, b)).is_some();
                                 if sh.record_value_at(point_at(origin, dir, tm)).is_some() {
                                     plane_march::count_fallback_record_skip();
-                                } else if tm < thit
-                                    && sh.bracket_crossing_inside(
-                                        point_at(origin, dir, a),
-                                        point_at(origin, dir, b),
-                                        point_at(origin, dir, tm),
-                                        self.rule,
-                                        plane_march::BracketPath::WalkFallback,
-                                    )
-                                {
-                                    thit = tm;
-                                    khit = k;
-                                    by_hit = DecidedBy::EndSign;
+                                    if face {
+                                        plane_march::count_fallback_face(false);
+                                    }
+                                } else {
+                                    let accepted = tm < thit
+                                        && sh.bracket_crossing_inside(
+                                            point_at(origin, dir, a),
+                                            point_at(origin, dir, b),
+                                            point_at(origin, dir, tm),
+                                            self.rule,
+                                            plane_march::BracketPath::WalkFallback,
+                                        );
+                                    if face {
+                                        plane_march::count_fallback_face(accepted);
+                                    }
+                                    if accepted {
+                                        thit = tm;
+                                        khit = k;
+                                        by_hit = DecidedBy::EndSign;
+                                    }
                                 }
                             }
                         }

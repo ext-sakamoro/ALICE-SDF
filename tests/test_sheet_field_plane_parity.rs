@@ -26,7 +26,7 @@ use alice_sdf::sheet_field::kink::{KinkFile, KinkSheet};
 use alice_sdf::sheet_field::kink_build::{kink_sheet, write_askc, SheetGeom};
 use alice_sdf::sheet_field::plane_cell::{position_bound, EPS_SEAM};
 use alice_sdf::sheet_field::plane_file::{sheet_cells, write_aspl, AsplFile, AsplSheet};
-use alice_sdf::sheet_field::plane_march::{attach_planes, EvalSource};
+use alice_sdf::sheet_field::plane_march::{attach_planes, take_record_march_cost, EvalSource};
 use alice_sdf::sheet_field::{MarchResult, RootMode, Sheet, SheetField, ValidRule};
 use glam::{DVec3, Vec3};
 
@@ -525,6 +525,7 @@ fn past_rim_rays(up: f32, lift: f32) -> Vec<(Vec3, Vec3, f32, f64)> {
 fn record_hits_past_the_rim_stay_within_eps_seam() {
     let (mut judged, mut near_hits, mut far) = (0usize, 0usize, 0usize);
     let mut rows = Vec::new();
+    let _ = take_record_march_cost();
     for (name, mesh) in parity_scenes() {
         let up = if name.ends_with("_mirror") { -1.0 } else { 1.0 };
         let lift = if up < 0.0 { 0.086 } else { 0.0 };
@@ -556,5 +557,20 @@ fn record_hits_past_the_rim_stay_within_eps_seam() {
     assert_eq!(
         far, 0,
         "record hits past the rim beyond EPS_SEAM from the mesh"
+    );
+    let cost = take_record_march_cost();
+    // the walk fallback across a record / non-record face: its skip reads the side the f32 crossing rounds to, so it
+    // is pinned that the bracket accepts none (the lol bundle pins the same)
+    println!(
+        "fallback brackets across a record / non-record face: {}, accepted {}",
+        cost.fallback_face_crossings, cost.fallback_face_accepts
+    );
+    assert!(
+        cost.fallback_face_crossings > 0,
+        "no fallback bracket across a record / non-record face was judged"
+    );
+    assert_eq!(
+        cost.fallback_face_accepts, 0,
+        "fallback brackets across a record / non-record face accepted"
     );
 }
