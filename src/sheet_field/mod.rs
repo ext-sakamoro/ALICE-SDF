@@ -561,7 +561,9 @@ impl Sheet {
     /// every leaf box face): refused (and counted) when either end lies in an empty box (ruling 12: the empty box's
     /// `+bd` against a leaf's `s` is no crossing), and when both ends lie in record leaves whose `s` keeps its sign
     /// across the bracket (a leaf's face, or a split plane between two leaves of one sign); otherwise
-    /// [`Self::crossing_inside`] at the midpoint.
+    /// [`Self::crossing_inside`] at the midpoint. The empty-box refusal is ruling 12's literal; in the march it is
+    /// shadowed by the reach-zero refusal (a `g`-bisection of an empty box against a leaf converges inside the leaf,
+    /// whose `g` is `-0` at its face), so its own test calls it directly ([`Self::bracket_crossing_inside_hook`]).
     fn bracket_crossing_inside(
         &self,
         pa: Vec3,
@@ -586,6 +588,22 @@ impl Sheet {
             plane_march::count_bracket_accept(path);
         }
         ok
+    }
+
+    /// [`Self::bracket_crossing_inside`] on a constructed bracket, for the test of its empty-box refusal (shadowed in
+    /// the march by the reach-zero refusal).
+    #[doc(hidden)]
+    #[must_use]
+    #[cfg(feature = "test-hooks")]
+    // ALLOW-UNWIRED: test hook compiled only with the test-hooks feature, called by the plane march tests
+    pub fn bracket_crossing_inside_hook(
+        &self,
+        pa: Vec3,
+        pb: Vec3,
+        pm: Vec3,
+        rule: ValidRule,
+    ) -> bool {
+        self.bracket_crossing_inside(pa, pb, pm, rule, plane_march::BracketPath::Plain)
     }
 
     /// The record value at `p` when `p` lies in a plane-record cell.
