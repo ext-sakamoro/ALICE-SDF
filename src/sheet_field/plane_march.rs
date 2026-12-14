@@ -89,7 +89,6 @@ pub(crate) fn count_empty_face_refusal() {
 /// march sees a sign change, bisects it to the face and refuses it (`d_b` there is the empty box's outside constant or
 /// the leaf's `s` is not near 0). This count is the cost of that rule, reported per scene.
 #[must_use]
-// ALLOW-UNWIRED: wiring debt plane-record-march-cost, oracle tests/test_sheet_field_plane_lol.rs::empty_box_face_refusals_are_counted_per_scene
 pub fn take_empty_face_refusals() -> usize {
     EMPTY_FACE_REFUSALS.with(|c| c.replace(0))
 }
@@ -139,7 +138,6 @@ pub(crate) fn count_root_work(calls: usize, samples: usize) {
 
 /// This thread's (cell walks, exact `s` evaluations by the cell root search) since the last call, and reset them.
 #[must_use]
-// ALLOW-UNWIRED: wiring debt plane-record-march-cost, oracle tests/test_sheet_field_plane_lol.rs::empty_box_face_refusals_are_counted_per_scene
 pub fn take_root_work() -> (usize, usize) {
     ROOT_WORK.with(|c| c.replace((0, 0)))
 }
@@ -149,7 +147,6 @@ pub fn take_root_work() -> (usize, usize) {
 /// What this thread's marches refused, accepted and searched since the last [`take_record_march_cost`] (ruling 12:
 /// the refusals belong to the cost a run reports).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-// ALLOW-UNWIRED: wiring debt plane-record-march-cost, oracle tests/test_sheet_field_plane_lol.rs::empty_box_face_refusals_are_counted_per_scene
 pub struct RecordMarchCost {
     /// Bisected sign changes refused with one end in an empty box of a record cell.
     pub empty_face_refusals: usize,
@@ -386,6 +383,7 @@ impl PlaneSheet {
 /// # Errors
 /// The file has fewer sheets than asked; a sheet already holds kink cells (records and triangles are never mixed in a
 /// sheet); a sheet's records were built on another level index.
+// ALLOW-UNWIRED: wiring debt plane-record-attach, oracle tests/test_sheet_field_plane_march.rs::attach_refuses_mixed_foreign_and_short_files
 pub fn attach_planes(file: &AsplFile, sheets: &mut [Sheet], first: usize) -> Result<(), String> {
     if first + sheets.len() > file.sheets.len() {
         return Err(format!(
