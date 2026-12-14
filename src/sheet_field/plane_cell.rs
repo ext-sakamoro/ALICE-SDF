@@ -21,7 +21,7 @@
 //!    almost parallel) is read by its whole faces: a slab's two faces are convex, a gap's concave, two faces facing the
 //!    same way neither (no edge, so a step stays a chain); a slab or gap thinner than m(h) is refused at once.
 //!    Beside a third plane such a pair is the third edge (a plate meeting a wall: `min(b, max(a, c))`).
-//! 5. Certificate (design §2), with margin m = [`margin`]`(h)` and the quantisation bound pb ([`position_bound`]):
+//! 5. Certificate (design §2), with margin m = `margin(h)` ([`margin`]) and the quantisation bound pb ([`position_bound`]):
 //!    (grouping) every vertex of a group's facets is within m + pb of its plane; (coverage) each facet lies where the
 //!    combine selects its group, within m; (outline) each facet lies on the inner side of its group's rim planes,
 //!    within m; (no extra zero set) every point of a plane's zero set that the record accepts in the box is within m
@@ -43,13 +43,16 @@ use crate::compiled::real::{law_max_f64, law_min_f64, LawMinMax};
 
 /// The one geometric seam tolerance (mm): the width below which two surfaces are the same surface for the gate.
 pub const EPS_SEAM: f64 = 0.01;
-/// The slope of the certificate's margin in the cell edge `h` ([`margin`]): the quantisation bound is
-/// [`position_bound`]`(h)` = 1.3642e-3 h, so `position_bound(h) <= margin(h) / 4` needs at least 4 x 1.3642e-3 =
-/// 5.457e-3. A dropped piece of surface wider than `MARGIN_K * h` fails the certificate.
+/// The slope of the certificate's margin in the cell edge `h` ([`margin`]).
+///
+/// The quantisation bound is `position_bound(h)` ([`position_bound`]) = 1.3642e-3 h, so
+/// `position_bound(h) <= margin(h) / 4` needs at least 4 x 1.3642e-3 = 5.457e-3. A dropped piece of surface wider than `MARGIN_K * h` fails the certificate.
 pub const MARGIN_K: f64 = 5.5e-3;
 
-/// The certificate's margin m for a cell of edge `h`: `min(EPS_SEAM / 4, MARGIN_K * h)`. Grouping, the edge rule, the
-/// orderings and the certificate all read this one number, from the box they are given (no other state).
+/// The certificate's margin m for a cell of edge `h`: `min(EPS_SEAM / 4, MARGIN_K * h)`.
+///
+/// Grouping, the edge rule, the orderings and the certificate all read this one number, from the box they are
+/// given (no other state).
 #[must_use]
 pub fn margin(h: f64) -> f64 {
     (MARGIN_K * h).law_min(EPS_SEAM / 4.0)
