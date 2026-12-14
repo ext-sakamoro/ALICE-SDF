@@ -126,9 +126,19 @@ pub(crate) fn count_walk_face_refusal() {
 
 thread_local! {
     static FALLBACK_RECORD_SKIPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Fallback bisections whose bracket ends lie one in a record cell and one not: (seen, accepted).
+    static FALLBACK_FACE: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
 }
 
 /// Count one clear walk whose fallback bisection was skipped in a record cell (diagnostic only).
+pub(crate) fn count_fallback_face(accepted: bool) {
+    FALLBACK_FACE.with(|c| {
+        let (n, a) = c.get();
+        c.set((n + 1, a + usize::from(accepted)));
+    });
+}
+
+/// Count one fallback bisection skipped because its crossing lies in a record cell.
 pub(crate) fn count_fallback_record_skip() {
     FALLBACK_RECORD_SKIPS.with(|c| c.set(c.get() + 1));
 }
@@ -169,6 +179,12 @@ pub struct RecordMarchCost {
     /// Clear cell walks whose step ends' `g` changed sign at a point of a record cell: the march's fallback bisection
     /// is not taken there (a clear walk means no accepted record root in the span).
     pub fallback_record_skips: usize,
+    /// Fallback bisections whose bracket straddles a record / non-record cell face (its ends read a record on one
+    /// side only). Whether one is skipped depends on which side its f32 crossing point rounds to, so the march stays
+    /// determinate only while the bracket accepts none of them ([`Self::fallback_face_accepts`]).
+    pub fallback_face_crossings: usize,
+    /// Of those, the ones the bracket accepted (a hit decided by the rounding of the crossing point to a side).
+    pub fallback_face_accepts: usize,
     /// Cell walks run.
     pub walks: usize,
     /// Exact `s` evaluations by the cell root search.
@@ -187,6 +203,8 @@ pub fn take_record_march_cost() -> RecordMarchCost {
         reach_zero_refusals: take_reach_zero_refusals(),
         bracket_accepts: take_bracket_accepts(),
         fallback_record_skips: FALLBACK_RECORD_SKIPS.with(|c| c.replace(0)),
+        fallback_face_crossings: FALLBACK_FACE.with(|c| c.get().0),
+        fallback_face_accepts: FALLBACK_FACE.with(|c| c.replace((0, 0)).1),
         walks,
         exact_samples,
     }
