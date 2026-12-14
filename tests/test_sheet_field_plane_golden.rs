@@ -91,8 +91,28 @@ fn hex(bytes: &[u8]) -> String {
 /// (fold angle in degrees, SHA-256 of the ASPL file, stored record cells), measured on arm64.
 /// Angles: shallow, right, obtuse convex folds and the mirrored fold (negative angle: the second strip below the
 /// first), so both signs of every normal component and of the offsets are written.
-const GOLDEN: &[(f64, &str, usize)] =
-    &[(20.0, "", 0), (60.0, "", 0), (120.0, "", 0), (-60.0, "", 0)];
+const GOLDEN: &[(f64, &str, usize)] = &[
+    (
+        20.0,
+        "9fcada1d33a7911ca9881941ced9b90bbc1fbd76371823eeb7b5ca67b473a874",
+        66,
+    ),
+    (
+        60.0,
+        "3b61e65b6307e3ddfe3224a5745d9b2923a1442337be81b3fada0dd21fd0b9ef",
+        92,
+    ),
+    (
+        120.0,
+        "66f2aa9ad3f55f30e055421e2b6da371320337f74d5d3a22eadf1e5d3f4889c7",
+        85,
+    ),
+    (
+        -60.0,
+        "8fed034ac6626a6aaa095ba48465360aa4a958de62cf55699e937e81bcf9b9e1",
+        85,
+    ),
+];
 
 #[test]
 fn aspl_bytes_of_the_fold_scenes_match_the_golden_values() {
