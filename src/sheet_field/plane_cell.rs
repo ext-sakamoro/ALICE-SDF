@@ -31,6 +31,9 @@
 //!    that holds on a part of the cell with nonempty interior (`certifying_functions`), with no comparison of values;
 //!    an ordering within m of empty refuses the cell.
 //!
+//! Before 3-5, a pair of groups whose edge line has 3 or 4 half-sheets (a junction, a crossing) sharing a stretch longer
+//! than how far the line's place is uncertain is refused at once: no record represents it and no split separates it.
+//!
 //! A cell that is still uncertified at depth [`D_MAX`] is a build error, never a fallback. The case is an apex (4 or more
 //! sharp creases meeting) or two layers of the sheet inside one cell.
 //!
@@ -81,6 +84,20 @@ impl NearCounts {
     pub const fn as_array(self) -> [usize; 3] {
         [self.seen, self.resolved, self.refused]
     }
+}
+
+/// Refused junctions and splits after no single side of a build ([`build_cell_census`]).
+///
+/// A refused junction is a cell where two surface groups meet at an edge line with 4 half-sheets (a crossing) or 3
+/// (a junction, k = 3) sharing a stretch of it. A value the build fills and returns: two builds never share it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct JunctionCounts {
+    /// Cells refused as a crossing (4 half-sheets).
+    pub crossings: usize,
+    /// Cells refused as a junction of 3 half-sheets.
+    pub junctions_k3: usize,
+    /// Cells split because a pair of groups had no single side at their edge.
+    pub no_single_side_splits: usize,
 }
 
 /// The most surface planes one record holds.
@@ -456,7 +473,8 @@ pub enum Built {
     Record(PlaneRecord),
     /// Eight children in x-major order (`x * 4 + y * 2 + z`).
     Split(Vec<Self>),
-    /// Uncertified at [`D_MAX`]: why.
+    /// Uncertified at [`D_MAX`], or refused at once (a reason starting `refused: `): why. A file is never made of a
+    /// tree with one (`CellTree::from_built` fails the build).
     Error(String),
 }
 
@@ -831,7 +849,10 @@ fn edge_convexity(
         hi,
     } = r;
     let u = pa.n.cross(pb.n);
-    if !line_meets_box(pa, pb, u, lo, hi) {
+    // below the least angle (sin = 2 band / h) the line's place in a facet is known only to more than the cell, so
+    // the pair is read as parallel and the line is never solved ill-conditioned
+    let below_min = along && u.length() < sin_theta_min(band, max_el(hi - lo));
+    if below_min || !line_meets_box(pa, pb, u, lo, hi) {
         return if parallel {
             parallel_convexity(pa, ea, pb, eb, box_margin(lo, hi))
         } else {
@@ -876,6 +897,134 @@ fn edge_convexity(
         return Ok(None);
     }
     Ok(Some(below))
+}
+
+/// The least sine of the angle between two surface planes at which their edge line is read in a cell of size `h`
+/// with the band `t` ([`edge_band`]): `2 t / h`. Below it a facet's place along the line is uncertain by more than
+/// `h` (the stretch `2 t / sin` of [`junction`]).
+fn sin_theta_min(t: f64, h: f64) -> f64 {
+    2.0 * t / h
+}
+
+/// How many half-sheets of two surface groups share a stretch of their edge line in the box, when 3 or 4 do.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Junction {
+    /// Half-sheets sharing the stretch: 4 a crossing, 3 a junction.
+    k: usize,
+    /// The longest stretch they share.
+    stretch: f64,
+    /// The least stretch that counts, `2 T / sin`.
+    s: f64,
+}
+
+/// The half-sheets of two surface groups at their edge line in the box `lo`..`hi`, with the band T of
+/// [`edge_band`] at the box size h: a polygon of group a is on side a+ when a vertex reads past `T` on plane b and on a- when one
+/// reads below `-T` (a polygon across the line is on both), and its contact is the stretch along the line of its
+/// part within `T` of plane b ([`span_near`]); the same for b on plane a. A stretch counts when it is longer than
+/// `2 T / sin`, how far the line's place in a facet is uncertain. None: fewer than 3 half-sheets share a stretch
+/// that long, the pair is below the least angle ([`sin_theta_min`]), or its line misses the box.
+fn junction(
+    pa: &Plane,
+    ea: &[Vec<DVec3>],
+    pb: &Plane,
+    eb: &[Vec<DVec3>],
+    lo: DVec3,
+    hi: DVec3,
+) -> Option<Junction> {
+    let h = max_el(hi - lo);
+    let t = edge_band(h);
+    let u = pa.n.cross(pb.n);
+    let sin = u.length();
+    if sin < sin_theta_min(t, h) || !line_meets_box(pa, pb, u, lo, hi) {
+        return None;
+    }
+    let d = u / sin;
+    // half-sheets 0 a+, 1 a-, 2 b+, 3 b-: their contact stretches along the line
+    let mut iv: [Vec<(f64, f64)>; 4] = Default::default();
+    for (k, (es, other)) in [(ea, pb), (eb, pa)].into_iter().enumerate() {
+        for p in es {
+            let Some(span) = span_near(p, other, d, t) else {
+                continue;
+            };
+            if p.iter().any(|v| other.eval(*v) > t) {
+                iv[2 * k].push(span);
+            }
+            if p.iter().any(|v| other.eval(*v) < -t) {
+                iv[2 * k + 1].push(span);
+            }
+        }
+    }
+    let mut xs: Vec<f64> = iv.iter().flatten().flat_map(|&(a, b)| [a, b]).collect();
+    xs.sort_by(f64::total_cmp);
+    xs.dedup();
+    // the elementary pieces of the line between consecutive ends, with the half-sheets covering each
+    let pieces: Vec<(f64, u8)> = xs
+        .windows(2)
+        .map(|w| {
+            let mid = w[0].midpoint(w[1]);
+            let cover = (0..4)
+                .filter(|&i| iv[i].iter().any(|&(a, b)| a <= mid && mid <= b))
+                .fold(0u8, |m, i| m | (1 << i));
+            (w[1] - w[0], cover)
+        })
+        .collect();
+    let longest = |need: u8| {
+        let (mut best, mut run) = (0.0_f64, 0.0_f64);
+        for &(len, cover) in &pieces {
+            if cover & need == need {
+                run += len;
+                best = best.law_max(run);
+            } else {
+                run = 0.0;
+            }
+        }
+        best
+    };
+    let s = 2.0 * t / sin;
+    let l4 = longest(0b1111);
+    if l4 > s {
+        return Some(Junction {
+            k: 4,
+            stretch: l4,
+            s,
+        });
+    }
+    let l3 = [0b0111, 0b1011, 0b1101, 0b1110]
+        .map(longest)
+        .into_iter()
+        .fold(0.0, law_max_f64);
+    (l3 > s).then_some(Junction {
+        k: 3,
+        stretch: l3,
+        s,
+    })
+}
+
+/// The refusal of a cell where a pair of its surface groups is a crossing or a junction ([`junction`]): no record
+/// kind represents 3 or 4 half-sheets at a line and no split separates them, so the cell is refused ([`REFUSED`])
+/// with the cell size, and the count goes to `jc`.
+fn refuse_junction(gs: &[Group], lo: DVec3, hi: DVec3, jc: &mut JunctionCounts) -> Option<String> {
+    let h = max_el(hi - lo);
+    for i in 0..gs.len() {
+        for j in i + 1..gs.len() {
+            let (a, b) = (&gs[i], &gs[j]);
+            let Some(jn) = junction(&a.plane, &a.polys, &b.plane, &b.polys, lo, hi) else {
+                continue;
+            };
+            let what = if jn.k == 4 {
+                jc.crossings += 1;
+                "crossing: no signed record".to_string()
+            } else {
+                jc.junctions_k3 += 1;
+                format!("junction: {} half-sheets, no signed record", jn.k)
+            };
+            return Some(format!(
+                "{REFUSED}{what} (groups {i} and {j} share {:.3e} of their edge line, over 2T/sin = {:.3e}; cell size {h:.3e})",
+                jn.stretch, jn.s
+            ));
+        }
+    }
+    None
 }
 
 /// Whether the line where planes `pa` and `pb` meet (direction `u = n_a x n_b`) passes through the box `lo`..`hi`.
@@ -940,6 +1089,9 @@ fn parallel_convexity(
     }
     Ok(Some(below))
 }
+
+/// Why a record is not made when a pair of surface groups has no convex or concave reading at its edge (the cell splits).
+const NO_SINGLE_SIDE: &str = "a pair of groups has no single side at a shared edge in the cell";
 
 /// The prefix of a build error no split can cure: the cell is refused at once, not split to [`D_MAX`].
 const REFUSED: &str = "refused: ";
@@ -1674,7 +1826,7 @@ fn make_record(
             hi,
         },
     )?
-    .ok_or("a pair of groups has no single side at a shared edge in the cell")?;
+    .ok_or(NO_SINGLE_SIDE)?;
     let q: Vec<Plane> = planes
         .iter()
         .map(|p| quantise(p, c, h).map(|x| x.1))
@@ -1791,9 +1943,30 @@ pub fn build_cell_counted(
     depth: u32,
     d_max: u32,
 ) -> (Built, NearCounts) {
-    let mut nc = NearCounts::default();
-    let b = build_into(faces, rim_segs, lo, hi, depth, d_max, &mut nc);
+    let (b, nc, _) = build_cell_census(faces, rim_segs, lo, hi, depth, d_max);
     (b, nc)
+}
+
+/// [`build_cell_counted`] with the refused junctions and the splits after no single side ([`JunctionCounts`]).
+#[must_use]
+pub fn build_cell_census(
+    faces: &[Face],
+    rim_segs: &[RimSeg],
+    lo: DVec3,
+    hi: DVec3,
+    depth: u32,
+    d_max: u32,
+) -> (Built, NearCounts, JunctionCounts) {
+    let mut t = Tally::default();
+    let b = build_into(faces, rim_segs, lo, hi, depth, d_max, &mut t);
+    (b, t.near, t.junction)
+}
+
+/// The counts one build fills as it goes.
+#[derive(Default)]
+struct Tally {
+    near: NearCounts,
+    junction: JunctionCounts,
 }
 
 fn build_into(
@@ -1803,7 +1976,7 @@ fn build_into(
     hi: DVec3,
     depth: u32,
     d_max: u32,
-    nc: &mut NearCounts,
+    t: &mut Tally,
 ) -> Built {
     let polys: Vec<(Vec<DVec3>, DVec3)> = faces
         .iter()
@@ -1875,7 +2048,9 @@ fn build_into(
         }
     } else {
         let gs = group(polys, lo, hi);
-        if gs.len() > MAX_PLANES {
+        if let Some(why) = refuse_junction(&gs, lo, hi, &mut t.junction) {
+            Err(why)
+        } else if gs.len() > MAX_PLANES {
             Err(format!("{} planes", gs.len()))
         } else {
             let planes: Vec<Plane> = gs.iter().map(|g| g.plane).collect();
@@ -1903,7 +2078,7 @@ fn build_into(
             make_record(&planes, &facets, &clipped, lo, hi)
                 .and_then(|rec| certify(&rec, &facets, lo, hi).map(|()| rec))
                 .and_then(
-                    |rec| match certifying_functions(&rec, &facets, lo, hi, nc)? {
+                    |rec| match certifying_functions(&rec, &facets, lo, hi, &mut t.near)? {
                         1 => Ok(rec),
                         k => Err(format!("{k} distinct functions certify")),
                     },
@@ -1917,10 +2092,13 @@ fn build_into(
     if depth >= d_max || why.starts_with(REFUSED) {
         return Built::Error(why);
     }
+    if why == NO_SINGLE_SIDE {
+        t.junction.no_single_side_splits += 1;
+    }
     let kids = (0..8)
         .map(|k| {
             let (clo, chi) = child_box(lo, hi, k);
-            build_into(faces, rim_segs, clo, chi, depth + 1, d_max, nc)
+            build_into(faces, rim_segs, clo, chi, depth + 1, d_max, t)
         })
         .collect();
     Built::Split(kids)
@@ -3012,24 +3190,20 @@ pub(crate) mod tests {
     }
 
     // a sheet crossing itself (an X of two planes, z = 0.003 facing +z and y = 0.004 facing +y, through the whole box,
-    // crossing off the split grid) has no convex or concave pair until the cell is below the margin, where max of the two
-    // planes stays within 2 m of both facets, so the X certifies at depth (measured before the ordering form:
-    // depth 5, 0 errors)
+    // crossing off the split grid): 4 half-sheets share the line, so the cell is refused as a crossing at the depth it
+    // is first seen, never split to D_MAX (before this rule it split to depth 6 and failed there with no single side)
     #[test]
-    fn a_self_crossing_certifies_at_depth() {
+    fn a_self_crossing_is_refused_as_a_crossing() {
         let (lo, hi) = LAYER_CELL;
-        let mut x = layer(0.003, true);
-        let (a, b2, c, d) = (
-            DVec3::new(-1.0, 0.004, -1.0),
-            DVec3::new(2.0, 0.004, -1.0),
-            DVec3::new(2.0, 0.004, 2.0),
-            DVec3::new(-1.0, 0.004, 2.0),
-        );
-        x.extend(quad(a, d, c, b2));
+        let x = x_of(0.004, 0.003);
         assert!(x[2].n.y > 0.99, "the second plane's normal is +y");
-        let st = build_cell(&x, &[], lo, hi, 0).stats();
-        eprintln!("self-crossing X: {st:?}");
-        assert!(st.errors == 0 && st.depth >= 1, "{st:?}");
+        let (b, _, jc) = build_cell_census(&x, &[], lo, hi, 0, D_MAX);
+        let st = b.stats();
+        let mut why = Vec::new();
+        errors_of(&b, &mut why);
+        eprintln!("self-crossing X: {st:?}, {jc:?}, {why:?}");
+        assert!(st.errors > 0 && jc.crossings == st.errors, "{st:?} {jc:?}");
+        assert!(why.iter().all(|w| w.starts_with(CROSSING)), "{why:?}");
     }
 
     // oracle: exact rational arithmetic outside the crate (Python fractions, the vertices of the region listed by
@@ -3074,10 +3248,10 @@ pub(crate) mod tests {
 
     // the X at offsets of its crossing line (y0, z0) against the split grid of LAYER_CELL (walls at multiples of
     // 0.1 / 2^k in y and at -0.05 + 0.1 j / 2^k in z): the original, just past a depth-5 wall, a depth-5 cell centre,
-    // and three off-grid places. Each must build with 0 errors; a failing offset is printed with its error reasons and
-    // the number of offsets run
+    // and three off-grid places. Each must be refused as a crossing (every error leaf, at least one), never split to
+    // D_MAX; each prints its depth, its error count and the refused count, and the number of offsets run is asserted
     #[test]
-    fn a_self_crossing_certifies_at_every_offset_against_the_grid() {
+    fn a_self_crossing_is_refused_at_every_offset_against_the_grid() {
         let (lo, hi) = LAYER_CELL;
         let offsets = [
             ("original", 0.004, 0.003),
@@ -3090,29 +3264,330 @@ pub(crate) mod tests {
         let mut failed = Vec::new();
         let mut run = 0;
         for (name, y0, z0) in offsets {
-            let mut x = layer(z0, true);
-            x.extend(quad(
-                DVec3::new(-1.0, y0, -1.0),
-                DVec3::new(-1.0, y0, 2.0),
-                DVec3::new(2.0, y0, 2.0),
-                DVec3::new(2.0, y0, -1.0),
-            ));
-            let (b, nc) = build_cell_counted(&x, &[], lo, hi, 0, D_MAX);
+            let x = x_of(y0, z0);
+            let (b, nc, jc) = build_cell_census(&x, &[], lo, hi, 0, D_MAX);
             let st = b.stats();
             let [seen, resolved, refused] = nc.as_array();
-            eprintln!("X {name} (y {y0}, z {z0}): {st:?}, near orderings seen {seen} resolved {resolved} refused {refused}");
+            eprintln!(
+                "X {name} (y {y0}, z {z0}): {st:?}, {jc:?}, near orderings seen {seen} resolved {resolved} refused {refused}"
+            );
             run += 1;
-            if st.errors != 0 {
-                let mut why = Vec::new();
-                errors_of(&b, &mut why);
-                failed.push(format!("{name}: {st:?} {why:?}"));
+            let mut why = Vec::new();
+            errors_of(&b, &mut why);
+            if st.errors == 0
+                || jc.crossings != st.errors
+                || !why.iter().all(|w| w.starts_with(CROSSING))
+            {
+                failed.push(format!("{name}: {st:?} {jc:?} {why:?}"));
             }
         }
-        assert!(run > 0, "no offset ran");
+        assert_eq!(run, offsets.len(), "offsets run");
         assert!(
             failed.is_empty(),
-            "{} of {run} offsets failed: {failed:#?}",
+            "{} of {run} offsets not refused as a crossing: {failed:#?}",
             failed.len()
+        );
+    }
+
+    /// The reason prefix of a refused crossing.
+    const CROSSING: &str = "refused: crossing: no signed record";
+    /// The reason prefix of a refused junction of 3 half-sheets.
+    const JUNCTION3: &str = "refused: junction: 3 half-sheets, no signed record";
+
+    /// The X of `a_self_crossing_is_refused_as_a_crossing` with its line at (y0, z0): the floor z = z0 facing +z
+    /// and the wall y = y0 facing +y, both through the whole cell.
+    fn x_of(y0: f64, z0: f64) -> Vec<Face> {
+        let mut x = layer(z0, true);
+        x.extend(quad(
+            DVec3::new(-1.0, y0, -1.0),
+            DVec3::new(-1.0, y0, 2.0),
+            DVec3::new(2.0, y0, 2.0),
+            DVec3::new(2.0, y0, -1.0),
+        ));
+        x
+    }
+
+    /// The groups of the polygons of `faces` in the box, as the build makes them.
+    fn groups_in(faces: &[Face], lo: DVec3, hi: DVec3) -> Vec<Group> {
+        let polys: Vec<(Vec<DVec3>, DVec3)> = faces
+            .iter()
+            .filter_map(|f| {
+                let p = clip_box(&f.v, lo, hi);
+                (p.len() >= 3 && area(&p) > 0.0).then_some((p, f.n))
+            })
+            .collect();
+        group(polys, lo, hi)
+    }
+
+    /// The junction of the two groups of `faces` in the box (asserting there are 2).
+    fn junction_of(faces: &[Face], lo: DVec3, hi: DVec3) -> Option<Junction> {
+        let gs = groups_in(faces, lo, hi);
+        assert_eq!(gs.len(), 2, "two groups in the cell");
+        junction(
+            &gs[0].plane,
+            &gs[0].polys,
+            &gs[1].plane,
+            &gs[1].polys,
+            lo,
+            hi,
+        )
+    }
+
+    /// Each record leaf of `b` (cell `lo`..`hi`) re-certified on its own box from `faces`: (records, failures).
+    fn recertify(b: &Built, faces: &[Face], lo: DVec3, hi: DVec3, out: &mut (usize, Vec<String>)) {
+        match b {
+            Built::Split(kids) => {
+                for (k, kid) in kids.iter().enumerate() {
+                    let (clo, chi) = child_box(lo, hi, k);
+                    recertify(kid, faces, clo, chi, out);
+                }
+            }
+            Built::Record(r) => {
+                out.0 += 1;
+                let facets: Vec<Vec<Vec<DVec3>>> = groups_in(faces, lo, hi)
+                    .into_iter()
+                    .map(|g| g.polys)
+                    .collect();
+                if facets.len() != r.planes.len() {
+                    out.1.push(format!(
+                        "{lo:?}: {} groups, {} planes",
+                        facets.len(),
+                        r.planes.len()
+                    ));
+                } else if let Err(e) = certify(r, &facets, lo, hi) {
+                    out.1.push(format!("{lo:?}: {e}"));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // the X triangulated along its line (each sheet as two quads that meet on the line, so every facet is on one side
+    // and touches the line with an edge): refused as a crossing, with the depth and count printed
+    #[test]
+    fn a_self_crossing_triangulated_along_its_line_is_refused() {
+        let (lo, hi) = LAYER_CELL;
+        let (y0, z0) = (0.0371, 0.0123);
+        let mut x = quad(
+            DVec3::new(-1.0, -1.0, z0),
+            DVec3::new(2.0, -1.0, z0),
+            DVec3::new(2.0, y0, z0),
+            DVec3::new(-1.0, y0, z0),
+        )
+        .to_vec();
+        x.extend(quad(
+            DVec3::new(-1.0, y0, z0),
+            DVec3::new(2.0, y0, z0),
+            DVec3::new(2.0, 2.0, z0),
+            DVec3::new(-1.0, 2.0, z0),
+        ));
+        for (za, zb) in [(-1.0, z0), (z0, 2.0)] {
+            x.extend(quad(
+                DVec3::new(-1.0, y0, za),
+                DVec3::new(-1.0, y0, zb),
+                DVec3::new(2.0, y0, zb),
+                DVec3::new(2.0, y0, za),
+            ));
+        }
+        assert!(x.iter().take(4).all(|f| f.n.z > 0.99) && x.iter().skip(4).all(|f| f.n.y > 0.99));
+        let (b, _, jc) = build_cell_census(&x, &[], lo, hi, 0, D_MAX);
+        let st = b.stats();
+        let mut why = Vec::new();
+        errors_of(&b, &mut why);
+        eprintln!("X triangulated along its line: {st:?}, {jc:?}, {why:?}");
+        assert!(st.errors > 0 && jc.crossings == st.errors, "{st:?} {jc:?}");
+        assert!(why.iter().all(|w| w.starts_with(CROSSING)), "{why:?}");
+    }
+
+    // the T: the floor z = 0.003 across the cell and a wall y = 0.004 (+y) rising from the floor only: three
+    // half-sheets on the line (the floor on both sides of the wall, the wall above it), refused as a junction of 3
+    // (before this rule it split to D_MAX and failed there with no single side: 64 error leaves at depth 6)
+    #[test]
+    fn a_t_junction_is_refused_as_a_junction_of_three() {
+        let (lo, hi) = LAYER_CELL;
+        let mut t = layer(0.003, true);
+        t.extend(quad(
+            DVec3::new(-1.0, 0.004, 0.003),
+            DVec3::new(-1.0, 0.004, 2.0),
+            DVec3::new(2.0, 0.004, 2.0),
+            DVec3::new(2.0, 0.004, 0.003),
+        ));
+        assert!(t.last().is_some_and(|f| f.n.y > 0.99), "the wall faces +y");
+        let (b, _, jc) = build_cell_census(&t, &[], lo, hi, 0, D_MAX);
+        let st = b.stats();
+        let mut why = Vec::new();
+        errors_of(&b, &mut why);
+        eprintln!("T: {st:?}, {jc:?}, {why:?}");
+        assert!(
+            st.errors > 0 && jc.junctions_k3 == st.errors && jc.crossings == 0,
+            "{st:?} {jc:?}"
+        );
+        assert!(why.iter().all(|w| w.starts_with(JUNCTION3)), "{why:?}");
+    }
+
+    /// The cell of the single-cell teeth: h = 0.1, its edge line along x through the middle.
+    const TOOTH_CELL: (DVec3, DVec3) = (DVec3::new(0.0, -0.05, -0.05), DVec3::new(0.1, 0.05, 0.05));
+
+    // a slot: the floor z = 0 and a wall y = 0 (+y) whose foot is `gap` above the floor. At gap 2T the wall has no
+    // point within T of the floor (no contact), so only the floor's two half-sheets meet the line: not a junction. At
+    // 0.5 T the wall touches: 3 half-sheets, a junction
+    #[test]
+    fn a_slot_is_a_junction_only_when_the_wall_touches() {
+        let (lo, hi) = TOOTH_CELL;
+        let t = edge_band(max_el(hi - lo));
+        let slot = |gap: f64| {
+            let mut f = layer(0.0, true);
+            f.extend(quad(
+                DVec3::new(-1.0, 0.0, gap),
+                DVec3::new(-1.0, 0.0, 2.0),
+                DVec3::new(2.0, 0.0, 2.0),
+                DVec3::new(2.0, 0.0, gap),
+            ));
+            f
+        };
+        let far = junction_of(&slot(2.0 * t), lo, hi);
+        let near = junction_of(&slot(0.5 * t), lo, hi);
+        eprintln!("slot T = {t:e}: gap 2T {far:?}, gap 0.5T {near:?}");
+        assert_eq!(far, None, "gap 2T");
+        assert_eq!(near.map(|j| j.k), Some(3), "gap 0.5T");
+    }
+
+    // a fold whose shared edge is lifted 0.9 m off the floor's plane by a narrow strip of the floor (the floor stays one
+    // group): the second face's vertices on the line read past the quantisation bound pb but within T = m + pb of the
+    // floor's group plane, so they are no side of it and the fold is 2 half-sheets, not a junction (with the band at
+    // pb it would be 3)
+    #[test]
+    fn a_fold_lifted_within_the_band_is_not_a_junction() {
+        let (lo, hi) = TOOTH_CELL;
+        let h = max_el(hi - lo);
+        let (m, pb, t) = (margin(h), position_bound(h), edge_band(h));
+        let (e, dy) = (0.9 * m, 0.01);
+        let (s, c) = alice_det_math::sin_cos64(60f64.to_radians());
+        let mut f = quad(
+            DVec3::new(-1.0, 0.0, e),
+            DVec3::new(2.0, 0.0, e),
+            DVec3::new(2.0, dy, 0.0),
+            DVec3::new(-1.0, dy, 0.0),
+        )
+        .to_vec();
+        f.extend(quad(
+            DVec3::new(-1.0, dy, 0.0),
+            DVec3::new(2.0, dy, 0.0),
+            DVec3::new(2.0, 1.0, 0.0),
+            DVec3::new(-1.0, 1.0, 0.0),
+        ));
+        f.extend(quad(
+            DVec3::new(-1.0, -c, e - s),
+            DVec3::new(2.0, -c, e - s),
+            DVec3::new(2.0, 0.0, e),
+            DVec3::new(-1.0, 0.0, e),
+        ));
+        let gs = groups_in(&f, lo, hi);
+        assert_eq!(gs.len(), 2, "the floor and its strip are one group");
+        let (fl, wall) = if gs[0].plane.n.z > gs[1].plane.n.z {
+            (&gs[0], &gs[1])
+        } else {
+            (&gs[1], &gs[0])
+        };
+        let top = wall
+            .polys
+            .iter()
+            .flatten()
+            .map(|v| fl.plane.eval(*v))
+            .fold(f64::NEG_INFINITY, law_max_f64);
+        eprintln!("lifted fold: m {m:e} pb {pb:e} T {t:e}, the second face's highest point on the floor plane {top:e}");
+        assert!(pb < top && top < t, "the tooth's premise: pb < {top:e} < T");
+        assert_eq!(
+            junction(&fl.plane, &fl.polys, &wall.plane, &wall.polys, lo, hi),
+            None
+        );
+    }
+
+    /// An X of two sheets facing opposite ways (so they never group together), `sin` the sine of the
+    /// angle between them, crossing on the line y = 0, z = 0 of [`TOOTH_CELL`].
+    fn shallow_x(sin: f64) -> Vec<Face> {
+        let cos = (1.0 - sin * sin).sqrt();
+        let mut x = layer(0.0, true);
+        let (p, q) = (
+            DVec3::new(0.0, -2.0 * cos, -2.0 * sin),
+            DVec3::new(0.0, 2.0 * cos, 2.0 * sin),
+        );
+        x.extend(quad(
+            DVec3::new(-1.0, 0.0, 0.0) + p,
+            DVec3::new(-1.0, 0.0, 0.0) + q,
+            DVec3::new(2.0, 0.0, 0.0) + q,
+            DVec3::new(2.0, 0.0, 0.0) + p,
+        ));
+        assert!(
+            x[2].n.z < -0.99 && x[3].n.z < -0.99,
+            "the second sheet faces -z"
+        );
+        x
+    }
+
+    // the least angle (sin = 2T / h): an X at 1.1 of it is refused as a crossing at its cell; at 0.9 of it the pair is
+    // read as parallel (no crossing), and every record the build keeps certifies on its own box (the rest splits or
+    // errs)
+    #[test]
+    fn an_x_at_the_least_angle_is_a_crossing_above_and_parallel_below() {
+        let (lo, hi) = TOOTH_CELL;
+        let h = max_el(hi - lo);
+        let smin = sin_theta_min(edge_band(h), h);
+        let above = junction_of(&shallow_x(1.1 * smin), lo, hi);
+        let below = junction_of(&shallow_x(0.9 * smin), lo, hi);
+        eprintln!("least angle sin {smin:e}: 1.1x {above:?}, 0.9x {below:?}");
+        assert_eq!(above.map(|j| j.k), Some(4), "1.1 theta_min");
+        assert_eq!(below, None, "0.9 theta_min");
+        let x = shallow_x(0.9 * smin);
+        let (b, _, jc) = build_cell_census(&x, &[], lo, hi, 0, D_MAX);
+        let mut checked = (0, Vec::new());
+        recertify(&b, &x, lo, hi, &mut checked);
+        let mut why = Vec::new();
+        errors_of(&b, &mut why);
+        eprintln!(
+            "0.9 theta_min X: {:?}, {jc:?}, records re-certified {}, reasons {why:?}",
+            b.stats(),
+            checked.0
+        );
+        assert_eq!(jc.crossings, 0, "no crossing below the least angle");
+        assert!(
+            checked.1.is_empty(),
+            "uncertified records: {:#?}",
+            checked.1
+        );
+        assert!(!why.iter().any(|w| w.starts_with(CROSSING)), "{why:?}");
+    }
+
+    // the counts a build returns, over a set of scenes: the X (a crossing), the T (a junction of 3) and the X below
+    // the least angle (splits after no single side); each count is compared above 0
+    #[test]
+    fn the_junction_counts_of_a_scene_set() {
+        let (lo, hi) = LAYER_CELL;
+        let (tlo, thi) = TOOTH_CELL;
+        let mut t = layer(0.003, true);
+        t.extend(quad(
+            DVec3::new(-1.0, 0.004, 0.003),
+            DVec3::new(-1.0, 0.004, 2.0),
+            DVec3::new(2.0, 0.004, 2.0),
+            DVec3::new(2.0, 0.004, 0.003),
+        ));
+        let smin = sin_theta_min(edge_band(max_el(thi - tlo)), max_el(thi - tlo));
+        let mut sum = JunctionCounts::default();
+        for (name, faces, l, u) in [
+            ("X", x_of(0.004, 0.003), lo, hi),
+            ("T", t, lo, hi),
+            ("X at 0.9 theta_min", shallow_x(0.9 * smin), tlo, thi),
+        ] {
+            let jc = build_cell_census(&faces, &[], l, u, 0, D_MAX).2;
+            eprintln!("{name}: {jc:?}");
+            sum.crossings += jc.crossings;
+            sum.junctions_k3 += jc.junctions_k3;
+            sum.no_single_side_splits += jc.no_single_side_splits;
+        }
+        eprintln!("scene set: {sum:?}");
+        assert!(
+            sum.crossings > 0 && sum.junctions_k3 > 0 && sum.no_single_side_splits > 0,
+            "{sum:?}"
         );
     }
 
