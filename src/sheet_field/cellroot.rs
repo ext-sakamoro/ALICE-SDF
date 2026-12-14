@@ -188,12 +188,12 @@ impl Sheet {
         let (mut sa, mut ua) = ev(ta);
         let mut a = ta;
         let mut n = 0u32;
-        loop {
+        let out = loop {
             if a >= tb {
-                break;
+                break ExactRoot::Clear(sa);
             }
             if n >= EXACT_CAP {
-                return ExactRoot::Capped;
+                break ExactRoot::Capped;
             }
             n += 1;
             let b = (a + (ua - f64::from(JUMP_S)).law_max(sub)).law_min(tb);
@@ -219,14 +219,15 @@ impl Sheet {
                 {
                     super::plane_march::count_empty_face_refusal();
                 } else if self.crossing_accepted(o + d * tm, rule) {
-                    return ExactRoot::Root(tm);
+                    break ExactRoot::Root(tm);
                 }
             }
             a = b;
             sa = sb;
             ua = ub;
-        }
-        ExactRoot::Clear(sa)
+        };
+        super::plane_march::count_root_work(0, n as usize + 1);
+        out
     }
 
     fn cell_at(&self, p: Vec3, rule: ValidRule) -> Option<Cell> {
@@ -247,6 +248,7 @@ impl Sheet {
         tb: f32,
         rule: ValidRule,
     ) -> Walk {
+        super::plane_march::count_root_work(1, 0);
         let (o64, d64) = (o.as_dvec3(), d.as_dvec3());
         let mut t = f64::from(ta);
         let tend = f64::from(tb);
