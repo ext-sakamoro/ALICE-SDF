@@ -1,0 +1,240 @@
+//! The march's reader of the plane records (ASPL): in a record cell, `s` and `d_b` are the record's, not the trilinear
+//! interpolation and not the triangles of the ASKC sidecar.
+//!
+//! Rules (fixed in the design note before the code, items 11-14 of the record march addendum):
+//! - Leaf pick: the f64 point is first clamped into the record cell's box, then the tree is descended; at a split node
+//!   the child is chosen per axis by `x >= m` (`m` the box's midpoint as [`child_box`] computes it), so a point on a
+//!   split plane goes to the upper child.
+//! - A record leaf gives `s = record.s(x)` and `d_b = record.d_b(x)` in f64, rounded to f32 once by the caller.
+//! - An empty box (no face crosses it) gives `s = +bd` and `d_b` = [`D_B_OUTSIDE`]: it never accepts a crossing. The sign
+//!   of `s` there is fixed positive: it is not read from anything (no surface is in the box, so no sign is defined; a
+//!   sign change at its face against a record leaf is bisected to the face and the crossing test reads the side the
+//!   midpoint falls on, so a real facet meeting the face is accepted from the leaf side and a jump is refused).
+//! - The step bound in a record cell: `f = min(|s|, bd)` for a record leaf and `bd` for an empty box, `bd` the distance
+//!   from the clamped point to the leaf's (or empty box's) boundary. A leaf's planes stand for the surface only inside
+//!   its box, and `|s|` (a min / max of planes, 1-Lipschitz) bounds the distance to the leaf's own zero set; any
+//!   surface outside the box is at least `bd` away.
+//! - One source per sample: a record cell's `s` and `d_b` come from the same record (the evaluation tag
+//!   [`EvalSource::Record`]).
+//!
+//! Attach: [`attach_planes`] refuses a file with fewer sheets than asked, a sheet that already holds kink cells (one
+//! sheet takes records or triangles, never both), and records built on another level index (digest, level count or a
+//! brick that is not active).
+
+use std::sync::Arc;
+
+use glam::DVec3;
+
+use super::plane_cell::{child_box, Built, D_B_OUTSIDE};
+use super::plane_file::AsplFile;
+use super::Sheet;
+use crate::compiled::real::LawMinMax;
+
+/// Where a sample's `s` and `d_b` came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EvalSource {
+    /// The trilinear interpolation of the stored nodes.
+    Interp,
+    /// A plane record of the ASPL sidecar.
+    Record,
+    /// The triangles and rim segments of the ASKC sidecar.
+    Triangle,
+}
+
+/// What a record cell says at a point.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RecordValue {
+    /// `s` (the combine of the leaf's surface planes), or `+bd` in an empty box.
+    pub s: f64,
+    /// `d_b` (the combine of the selected plane's rim planes), or [`D_B_OUTSIDE`] in an empty box.
+    pub db: f64,
+    /// The step bound: `min(|s|, bd)` in a record leaf, `bd` in an empty box.
+    pub reach: f64,
+    /// Whether the point fell in a record leaf (false: an empty box).
+    pub leaf: bool,
+}
+
+/// One stored record cell: its place in the level index, its box and its decoded tree.
+#[derive(Debug, Clone)]
+struct Cell {
+    key: (usize, usize, usize),
+    lo: DVec3,
+    hi: DVec3,
+    tree: Built,
+}
+
+/// A sheet's record cells, decoded once at attach, looked up by (level, active brick, cell).
+#[derive(Debug, Clone)]
+pub struct PlaneSheet {
+    cells: Vec<Cell>,
+}
+
+/// The distance from `x` (inside `lo`..`hi`) to the box's boundary.
+fn boundary_distance(x: DVec3, lo: DVec3, hi: DVec3) -> f64 {
+    let a = x - lo;
+    let b = hi - x;
+    a.x.law_min(a.y)
+        .law_min(a.z)
+        .law_min(b.x.law_min(b.y).law_min(b.z))
+        .law_max(0.0)
+}
+
+/// `x` clamped into the box, per axis.
+fn clamp_into(x: DVec3, lo: DVec3, hi: DVec3) -> DVec3 {
+    DVec3::new(
+        x.x.law_max(lo.x).law_min(hi.x),
+        x.y.law_max(lo.y).law_min(hi.y),
+        x.z.law_max(lo.z).law_min(hi.z),
+    )
+}
+
+/// The child of a split box that holds `x`: per axis the upper half when `x >= m` (x = bit 2, y = bit 1, z = bit 0).
+fn child_of(x: DVec3, lo: DVec3, hi: DVec3) -> usize {
+    let m = (lo + hi) * 0.5;
+    (usize::from(x.x >= m.x) << 2) | (usize::from(x.y >= m.y) << 1) | usize::from(x.z >= m.z)
+}
+
+/// The value of a record tree at `x` in the box `lo`..`hi` (`x` already clamped into the box).
+#[must_use]
+pub fn tree_value(tree: &Built, x: DVec3, lo: DVec3, hi: DVec3) -> RecordValue {
+    let (mut node, mut lo, mut hi) = (tree, lo, hi);
+    loop {
+        match node {
+            Built::Split(kids) if kids.len() == 8 => {
+                let k = child_of(x, lo, hi);
+                let (clo, chi) = child_box(lo, hi, k);
+                node = &kids[k];
+                lo = clo;
+                hi = chi;
+            }
+            Built::Record(r) => {
+                let s = r.s(x);
+                let bd = boundary_distance(x, lo, hi);
+                return RecordValue {
+                    s,
+                    db: r.d_b(x),
+                    reach: s.abs().law_min(bd),
+                    leaf: true,
+                };
+            }
+            // an empty box; a split without 8 children or an error leaf is never stored (the reader and the writer
+            // refuse them), so it is read as a box no surface crosses
+            _ => {
+                let bd = boundary_distance(x, lo, hi);
+                return RecordValue {
+                    s: bd,
+                    db: D_B_OUTSIDE,
+                    reach: bd,
+                    leaf: false,
+                };
+            }
+        }
+    }
+}
+
+impl PlaneSheet {
+    /// The record cells of one ASPL sheet on `sheet`'s level index.
+    ///
+    /// # Errors
+    /// Records built on another level index (digest, level count, a brick that is not active), as
+    /// [`super::plane_file::AsplSheet::cell_boxes`] refuses them.
+    pub fn from_file_sheet(
+        file: &super::plane_file::AsplSheet,
+        sheet: &Sheet,
+    ) -> Result<Self, String> {
+        let boxes = file
+            .cell_boxes(sheet)
+            .map_err(|e| e.message().to_string())?;
+        let mut keys = Vec::with_capacity(boxes.len());
+        for (li, bricks) in file.levels.iter().enumerate() {
+            for br in bricks {
+                for c in (0..super::BRICK * super::BRICK * super::BRICK)
+                    .filter(|c| br.mask[c / 32] >> (c % 32) & 1 == 1)
+                {
+                    keys.push((li, br.brick as usize, c));
+                }
+            }
+        }
+        if keys.len() != boxes.len() {
+            return Err(format!(
+                "{} cell keys for {} stored cells",
+                keys.len(),
+                boxes.len()
+            ));
+        }
+        let mut cells: Vec<Cell> = keys
+            .into_iter()
+            .zip(boxes)
+            .map(|(key, (lo, hi, t))| Cell {
+                key,
+                lo,
+                hi,
+                tree: t.to_built(lo, hi),
+            })
+            .collect();
+        cells.sort_by_key(|c| c.key);
+        Ok(Self { cells })
+    }
+
+    /// Number of record cells.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.cells.len()
+    }
+
+    /// Whether the sheet has no record cell.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.cells.is_empty()
+    }
+
+    /// The record value at `p` when (level, brick, cell) is a record cell; `None` otherwise.
+    #[must_use]
+    pub fn value_at(
+        &self,
+        level: usize,
+        brick: usize,
+        cell: usize,
+        p: DVec3,
+    ) -> Option<RecordValue> {
+        let i = self
+            .cells
+            .binary_search_by_key(&(level, brick, cell), |c| c.key)
+            .ok()?;
+        let c = &self.cells[i];
+        Some(tree_value(&c.tree, clamp_into(p, c.lo, c.hi), c.lo, c.hi))
+    }
+}
+
+/// Attach the record cells of file sheets `first..first + sheets.len()` to `sheets`.
+///
+/// # Errors
+/// The file has fewer sheets than asked; a sheet already holds kink cells (records and triangles are never mixed in a
+/// sheet); a sheet's records were built on another level index.
+pub fn attach_planes(file: &AsplFile, sheets: &mut [Sheet], first: usize) -> Result<(), String> {
+    if first + sheets.len() > file.sheets.len() {
+        return Err(format!(
+            "sheets {first}..{} of {} in the record file",
+            first + sheets.len(),
+            file.sheets.len()
+        ));
+    }
+    for (i, sh) in sheets.iter().enumerate() {
+        if sh.kink.is_some() {
+            return Err(format!(
+                "sheet {}: holds kink cells; a sheet takes records or triangles, never both",
+                first + i
+            ));
+        }
+    }
+    let mut built = Vec::with_capacity(sheets.len());
+    for (i, sh) in sheets.iter().enumerate() {
+        let ps = PlaneSheet::from_file_sheet(&file.sheets[first + i], sh)
+            .map_err(|e| format!("sheet {}: {e}", first + i))?;
+        built.push(ps);
+    }
+    for (sh, ps) in sheets.iter_mut().zip(built) {
+        sh.planes = Some(Arc::new(ps));
+    }
+    Ok(())
+}
