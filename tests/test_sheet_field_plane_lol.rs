@@ -724,3 +724,171 @@ fn empty_box_face_refusals_are_counted_per_scene() {
         assert!(n > 0, "no bisected accept came through the {name} path");
     }
 }
+
+/// The record cells of a scene, found from a point by their level grid (finest level first, as the march looks them up).
+struct RecordIndex {
+    ps: PlaneSheet,
+    keys: Vec<(usize, usize, usize)>,
+    grid: std::collections::HashMap<(usize, [i64; 3]), usize>,
+    levels: Vec<(DVec3, f64)>,
+}
+
+impl RecordIndex {
+    fn new(sc: &Scene) -> Self {
+        let ps = PlaneSheet::from_file_sheet(
+            &AsplFile::from_bytes(&sc.bytes)
+                .unwrap_or_else(|e| panic!("{}", e.message()))
+                .sheets[0],
+            &sc.sheet,
+        )
+        .expect("attach");
+        let keys = keys(&sc.stored);
+        let boxes = sc.stored.cell_boxes(&sc.sheet).expect("boxes");
+        let levels: Vec<(DVec3, f64)> = sc
+            .sheet
+            .levels
+            .iter()
+            .map(|l| (l.lo.as_dvec3(), f64::from(l.h)))
+            .collect();
+        let mut grid = std::collections::HashMap::new();
+        for (k, ((li, _, _), (lo, _, _))) in keys.iter().zip(&boxes).enumerate() {
+            let (llo, h) = levels[*li];
+            let i = ((*lo - llo) / h).round();
+            grid.insert((*li, [i.x as i64, i.y as i64, i.z as i64]), k);
+        }
+        assert_eq!(
+            grid.len(),
+            keys.len(),
+            "{}: two record cells on one grid cell",
+            sc.name
+        );
+        Self {
+            ps,
+            keys,
+            grid,
+            levels,
+        }
+    }
+
+    /// (s, in a record leaf, accepted) at `p`, when a record cell holds it.
+    fn at(&self, p: DVec3) -> Option<(f64, bool, bool)> {
+        for (li, (llo, h)) in self.levels.iter().enumerate() {
+            let i = ((p - *llo) / *h).floor();
+            if let Some(&k) = self.grid.get(&(li, [i.x as i64, i.y as i64, i.z as i64])) {
+                let (l, b, c) = self.keys[k];
+                let v = self.ps.value_at(l, b, c, p).expect("a stored cell answers");
+                let acc = self
+                    .ps
+                    .accepts_at(l, b, c, p, f64::from(JUMP_S))
+                    .expect("answers");
+                return Some((v.s, v.leaf, acc));
+            }
+        }
+        None
+    }
+
+    /// Every accepted root of the record `s` along `o + d t` for `t` in `[ta, tb]`, stepped by `dt` at the f32 points
+    /// the march samples: a sign change between two record-leaf samples whose midpoint accepts (ruling 12: a sample
+    /// in an empty box, or outside every record cell, breaks the chain).
+    fn roots(&self, o: Vec3, d: Vec3, ta: f64, tb: f64, dt: f64) -> Vec<f64> {
+        let at = |t: f64| (o + d * t as f32).as_dvec3();
+        let mut out = Vec::new();
+        let mut prev: Option<(f64, f64)> = None;
+        let n = ((tb - ta) / dt).ceil() as usize;
+        for i in 0..=n {
+            let t = (ta + i as f64 * dt).min(tb);
+            let cur = self.at(at(t)).filter(|v| v.1).map(|v| (t, v.0));
+            if let (Some((tp, sp)), Some((_, sc))) = (prev, cur) {
+                let tm = 0.5 * (tp + t);
+                if (sp < 0.0) != (sc < 0.0) && self.at(at(tm)).is_some_and(|v| v.1 && v.2) {
+                    out.push(tm);
+                }
+            }
+            prev = cur;
+        }
+        out
+    }
+}
+
+// the cell walk's contract: Clear means the record s has no accepted root in the span (a root it refused at an empty
+// box's face is not one). Checked over spans of 0.05 along the rays of every scene against the stepped record roots:
+// a root more than dt + 4 ulp inside a span the walk calls clear is a violation; a root within that of a span end is
+// counted apart (the walk and the stepping round the end differently). The march's fallback after a clear walk (a
+// bisection of g between the step's ends) relies on this contract being false somewhere; in record cells it is not.
+#[test]
+fn the_cell_walk_clear_means_no_accepted_record_root_in_its_span() {
+    let dt = 1e-4;
+    let tol = dt + 4.0 * f64::from(f32::EPSILON);
+    let (mut spans, mut clear, mut root_spans, mut ref_roots, mut at_ends) = (0usize, 0, 0, 0, 0);
+    let mut violations = Vec::new();
+    for sc in scenes().0 {
+        let idx = RecordIndex::new(&sc);
+        let mut sh = sc.sheet.clone();
+        let file = AsplFile::from_bytes(&sc.bytes).unwrap_or_else(|e| panic!("{}", e.message()));
+        attach_planes(&file, std::slice::from_mut(&mut sh), 0).expect("attach");
+        let centre = Vec3::new(1.0, 0.6, 0.5);
+        for dx in -1i32..=1 {
+            for dy in -1i32..=1 {
+                for dz in -1i32..=1 {
+                    if dx == 0 && dy == 0 && dz == 0 {
+                        continue;
+                    }
+                    let dir = Vec3::new(dx as f32, dy as f32, dz as f32).normalize();
+                    for k in 0..2 {
+                        let off = Vec3::new(0.13 * k as f32, -0.07 * k as f32, 0.05 * k as f32);
+                        let o0 = centre + off + dir * 2.5;
+                        let Some(te) = level_entry(o0, -dir, &sc.sheet) else {
+                            continue;
+                        };
+                        let o = o0 - dir * te;
+                        let d = -dir;
+                        let tend = 2.5f64;
+                        let roots = idx.roots(o, d, 0.0, tend, dt);
+                        ref_roots += roots.len();
+                        let mut ta = 0.0f64;
+                        while ta < tend {
+                            let tb = (ta + 0.05).min(tend);
+                            spans += 1;
+                            match sh.walk_first_root_hook(
+                                o,
+                                d,
+                                ta as f32,
+                                tb as f32,
+                                ValidRule::CellV1,
+                            ) {
+                                Some(None) => {
+                                    clear += 1;
+                                    for &r in roots.iter().filter(|&&r| r >= ta && r <= tb) {
+                                        if r > ta + tol && r < tb - tol {
+                                            violations.push((sc.name.clone(), o, d, ta, tb, r));
+                                        } else {
+                                            at_ends += 1;
+                                        }
+                                    }
+                                }
+                                Some(Some(_)) => root_spans += 1,
+                                None => panic!("{}: walk exhausted", sc.name),
+                            }
+                            ta = tb;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    println!(
+        "cell walk contract: {spans} spans, {clear} clear, {root_spans} with a root, {ref_roots} stepped record roots, \
+         {at_ends} within tol of a clear span's end, {} violations {:?}",
+        violations.len(),
+        violations.iter().take(4).collect::<Vec<_>>()
+    );
+    assert!(
+        spans > 0 && clear > 0 && root_spans > 0 && ref_roots > 0,
+        "the contract compared nothing"
+    );
+    assert!(
+        violations.is_empty(),
+        "the walk called {} spans clear past a record root",
+        violations.len()
+    );
+}
