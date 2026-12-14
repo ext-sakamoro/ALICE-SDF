@@ -108,6 +108,11 @@
 # three times each under the debugger, which breaks at the first access violation (first chance), where an overrun
 # leaves its page-heap block. Each break records the access, the registers, the code around it, the block a register
 # points into with its allocation stack, and WARP's version. The search judge is checked on recorded logs first.
+# Run 25: the cause chain behind the localised fault (WARP's ParseAllocaDecl writing past its alloca table). The
+# march's DXIL is counted as wgpu builds it with and without the debug flags (-Zi -Od); the march runs with
+# WGPU_DEBUG=1 and =0, same build and shader, against the CPU; a minimal program (a chain of N locals) runs at three
+# sizes. The debugger command string is checked first against its readers with a fake that answers only what it is
+# asked, and that fake's mutant must fail the check.
 name: Shared device mutants
 on:
   push:
@@ -150,17 +155,25 @@ jobs:
         run: |
           & ./.github/diag/cdb_fault_check.ps1 *>&1 | Tee-Object -FilePath faultcheck.log
           exit $LASTEXITCODE
+      - name: Debugger command string against the readers (honouring fake), and the fake's mutant that ignores it
+        shell: pwsh
+        run: |
+          & ./.github/diag/cdb_cmds_check.ps1 *>&1 | Tee-Object -FilePath cmdcheck.log
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & ./.github/diag/cdb_cmds_check.ps1 -FakeIgnores *>&1 | Tee-Object -FilePath cmdcheck_mutant.log
+          if ($LASTEXITCODE -ne 1) { Write-Output 'the check passed with a fake that ignores the command string'; exit 1 }
+          exit 0
       - name: Search
         shell: pwsh
         run: |
-          & ./.github/diag/warp_search.ps1 -Exe $env:TEST_EXE -Cap 900 -Localise *>&1 | Tee-Object -FilePath search.log
+          & ./.github/diag/warp_search.ps1 -Exe $env:TEST_EXE -Cap 600 -Chain *>&1 | Tee-Object -FilePath search.log
           exit $LASTEXITCODE
       - name: Search judge against recorded logs and a mutant that accepts STOP
         if: always()
         run: bash .github/diag/judge_search_check.sh
-      - name: Judge (one page-heap fault site for the march and the control, three runs each; a STOP is red)
+      - name: Judge (alloca counts, the debug and no-debug arms, the repro sizes, every heap leg run; a STOP is red)
         if: always()
-        run: bash .github/diag/judge_local.sh search.log faultcheck.log
+        run: bash .github/diag/judge_chain.sh search.log faultcheck.log
       - uses: actions/upload-artifact@v6
         if: always()
         with:
@@ -168,5 +181,7 @@ jobs:
           path: |
             search.log
             faultcheck.log
+            cmdcheck.log
+            cmdcheck_mutant.log
             dump/
             logs/

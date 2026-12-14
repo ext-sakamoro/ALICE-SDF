@@ -17,14 +17,21 @@ param(
     [string]$Gflags = '',
     # localisation run: full page heap on for the test program from the start, the march and the control three times
     # each, no removal search; the fault is read at the access that leaves a page-heap block
-    [switch]$Localise
+    [switch]$Localise,
+    # cause-chain run: the alloca counts of the march's DXIL as wgpu builds it with and without debug flags, the march
+    # with WGPU_DEBUG=1 and =0 (CPU parity), and the minimal repro at three sizes; full page heap throughout
+    [switch]$Chain
 )
 $ErrorActionPreference = 'Continue'
-$T = 'sheet_field::gpu::tests::diag_warp_first_march'
+. (Join-Path $PSScriptRoot 'cdb_fault.ps1')
+$TMarch = 'sheet_field::gpu::tests::diag_warp_first_march'
+$T = $TMarch
+$Entry = 'march_main'
 $Work = (Get-Location).Path
 $Managed = @('ALICE_SDF_DIAG_STUB', 'ALICE_SDF_DIAG_MARCH', 'WGPU_DX12_COMPILER', 'WGPU_VALIDATION',
     'WGPU_GPU_BASED_VALIDATION', 'ALICE_SDF_DIAG_DUMP_ONLY', 'ALICE_SDF_DIAG_DUMP_DIR', 'ALICE_SDF_DIAG_RESULT_FILE',
-    'ALICE_SDF_DIAG_LV_PTR', 'ALICE_SDF_DIAG_DECL_OUT', 'ALICE_SDF_DIAG_LIST')
+    'ALICE_SDF_DIAG_LV_PTR', 'ALICE_SDF_DIAG_DECL_OUT', 'ALICE_SDF_DIAG_LIST', 'ALICE_SDF_DIAG_CASE', 'WGPU_DEBUG',
+    'ALICE_SDF_DIAG_REPRO_N', 'ALICE_SDF_DIAG_REPRO_VEC', 'ALICE_SDF_DIAG_REPRO_MUT')
 $Kits = if ($DxcDir) { Get-Item (Join-Path $DxcDir 'dxcompiler.dll') } else { Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\10.*\x64\dxcompiler.dll' -ErrorAction SilentlyContinue |
     Sort-Object { [version]($_.Directory.Parent.Name) } | Select-Object -Last 1 }
 if (-not $Kits) { Write-Output 'STOP no dxcompiler.dll in the Windows SDK'; exit 1 }
@@ -46,25 +53,20 @@ New-Item -ItemType Directory -Force -Path dump, logs | Out-Null
 Write-Output "DXC dir $Dxc"
 & (Join-Path $Dxc "dxc.exe") --version 2>&1 | ForEach-Object { "DXC_VERSION $_" }
 
+# a case's variables; the key TEST names the test to run (the march diagnostic by default), ENTRY its entry point
 function Set-CaseEnv([hashtable]$Vars) {
     foreach ($k in $Managed) { Remove-Item "Env:$k" -ErrorAction SilentlyContinue }
     if (-not $Vars.ContainsKey('WGPU_DX12_COMPILER')) { $env:WGPU_DX12_COMPILER = 'dxc' }
+    if (-not $Vars.ContainsKey('ALICE_SDF_DIAG_CASE')) { $env:ALICE_SDF_DIAG_CASE = 'bytes' }
+    $script:T = if ($Vars.ContainsKey('TEST')) { $Vars['TEST'] } else { $TMarch }
+    $script:Entry = if ($Vars.ContainsKey('ENTRY')) { $Vars['ENTRY'] } else { 'march_main' }
     foreach ($k in $Vars.Keys) {
+        if ($k -in @('TEST', 'ENTRY')) { continue }
         if ($Vars[$k] -ne '') { Set-Item "Env:$k" $Vars[$k] }
     }
 }
 
-# sxd av: break on an access violation only when unhandled (second chance); a heap corruption breaks on its own
-$CdbCmds = 'sxd av; g; .echo CDB_BREAK; .lastevent; .ecxr; .echo CDB_IP; ? @$ip; .echo CDB_STACK; kb 12; .echo CDB_MODULES; lm; .echo CDB_END; q'
-if ($Localise) {
-    # break at the first access violation, first chance (under full page heap that is the access leaving a block, before
-    # anything is corrupted); at the break: the exception record (read or write, and the address), the registers, the
-    # code around the instruction, the page-heap block each register points into (with its allocation stack), WARP's
-    # version. One quoted -c string carries it all (no nested quotes)
-    $CdbCmds = 'sxe av; g; .echo CDB_BREAK; .lastevent; .ecxr; .echo CDB_IP; ? @$ip; ' +
-        '.echo CDB_STACK; kb 20; .echo CDB_EXR; .exr -1; .echo CDB_REGS; r; .echo CDB_DISASM; ub @$ip L8; u @$ip L4; ' +
-        "$heap; .echo CDB_VER; lmvm d3d10warp; .echo CDB_MODULES; lm; .echo CDB_END; q"
-}
+$CdbCmds = Get-CdbCmds -Localise:($Localise -or $Chain)
 function Start-Debugged([string]$Out, [string]$Err) {
     $a = @('-G', '-lines', '-y', "`"cache*$Sym;srv*https://msdl.microsoft.com/download/symbols`"", '-c', "`"$CdbCmds`"",
         "`"$Exe`"", $T, '--exact', '--nocapture')
@@ -75,7 +77,6 @@ function Start-Debugged([string]$Out, [string]$Err) {
 }
 
 # the fault reader (module + offset, code, top frames) is its own file so a check can run it on a real cdb log
-. (Join-Path $PSScriptRoot 'cdb_fault.ps1')
 
 function Start-Test([string]$Out, [string]$Err) {
     $p = Start-Process -FilePath $Exe -ArgumentList "$T --exact --nocapture" -NoNewWindow -PassThru `
@@ -97,8 +98,19 @@ function Invoke-Dump([string]$Tag, [hashtable]$Vars) {
     $wgsl = Join-Path $dir 'march.wgsl'
     if (-not (Test-Path $wgsl)) { Write-Host "DUMP $Tag no wgsl (exit $($p.ExitCode))"; return 'none' }
     $sha = (Get-FileHash -Algorithm SHA256 $wgsl).Hash.ToLower().Substring(0, 16)
-    & (Join-Path $Dxc "dxc.exe") -nologo -T cs_6_0 -E march_main -Fc (Join-Path $dir "dxil.asm") (Join-Path $dir "march_sm60.hlsl") *> (Join-Path $dir "dxc.txt")
+    & (Join-Path $Dxc "dxc.exe") -nologo -T cs_6_0 -E $Entry -Fc (Join-Path $dir "dxil.asm") (Join-Path $dir "march_sm60.hlsl") *> (Join-Path $dir "dxc.txt")
     $vrc = $LASTEXITCODE
+    if ($Chain) {
+        # the DXIL as wgpu-hal 24 builds it (-E -T -HV 2018 -no-warnings -Ges), and with the debug flags it adds under
+        # InstanceFlags::DEBUG (-Zi -Od); the allocas of each, and both readings of WARP's counter at 0x2004
+        foreach ($m in @(@{ n = 'o3'; a = @() }, @{ n = 'od'; a = @('-Zi', '-Od') })) {
+            $asmm = Join-Path $dir "dxil_$($m.n).asm"
+            & (Join-Path $Dxc "dxc.exe") -nologo -E $Entry -T cs_6_0 -HV 2018 -no-warnings -Ges @($m.a) -Fc $asmm (Join-Path $dir "march_sm60.hlsl") *> (Join-Path $dir "dxc_$($m.n).txt")
+            $mrc = $LASTEXITCODE
+            $al = & python (Join-Path $PSScriptRoot 'dxil_allocas.py') $asmm 0x2004 2>&1
+            Write-Host "ALLOCAS_CASE $Tag mode=$($m.n) dxc_rc=$mrc $al"
+        }
+    }
     $asmf = Join-Path $dir "dxil.asm"
     $asm = if (Test-Path $asmf) { Get-Content $asmf } else { @() }
     # the declaration side of the DXIL: the resource table, then every alloca and groupshared (addrspace 3) line
@@ -157,6 +169,9 @@ function Invoke-Once([string]$Tag, [int]$I, [hashtable]$Vars) {
         # the signature is the faulting module + offset only; code, phase and top frames are recorded beside it
         $o = "crash fault=$($ft.sig)"
         $script:Codes += $ft.code
+    } elseif ($res -match '(CPU_CMP|REPRO_CMP) .*compared=(\d+) hits=(\d+) mismatched=(\d+)') {
+        # a comparison with the CPU: equal on every compared output, at least one compared and one hit
+        $o = if ([int]$Matches[2] -gt 0 -and [int]$Matches[3] -gt 0 -and [int]$Matches[4] -eq 0) { 'parity-ok' } else { 'parity-bad' }
     } elseif ($res -match 'BYTES_OUT') {
         $o = 'ran'
     } elseif ($res -match 'DispatchDidNotFinish') {
@@ -205,22 +220,42 @@ function End-Search([int]$Rc) { if ($PageHeap) { Set-PageHeap $false }; exit $Rc
 # that block's allocation stack, and the disassembly at the faulting instruction.
 function Show-Local([string]$Tag, [int]$I) {
     $f = Join-Path 'logs' "d_${Tag}_$I.out"
-    $L = @(Get-Content $f -ErrorAction SilentlyContinue)
-    $sec = ''; $blocks = 0
-    foreach ($ln in $L) {
-        if ($ln -match '^CDB_') { $sec = $ln.Trim(); continue }
-        if ($sec -eq 'CDB_BREAK' -and $ln -match '^Last event:') { Write-Host "EVENT $Tag $I $($ln.Trim())" }
-        if ($sec -eq 'CDB_EXR' -and $ln -match 'ExceptionCode|Attempt to|Parameter\[') { Write-Host "EXR $Tag $I $($ln.Trim())" }
-        if ($sec -eq 'CDB_DISASM' -and $ln.Trim()) { Write-Host "DISASM $Tag $I $($ln.Trim())" }
-        if ($sec -eq 'CDB_REGS' -and $ln -match '^r[a-z0-9]+=') { Write-Host "REGS $Tag $I $($ln.Trim())" }
-        if ($sec -like 'CDB_HEAP_*' -and $ln.Trim()) {
-            if ($ln -match 'is \d+ \(.*\) bytes inside of|address [0-9a-fA-F`]+ found in') { $blocks++ }
-            Write-Host "HEAPINFO $Tag $I $($sec.Substring(9)) $($ln.Trim())"
-        }
-        if ($sec -eq 'CDB_VER' -and $ln -match 'File version|Image name|Timestamp') { Write-Host "WARPVER $Tag $I $($ln.Trim())" }
-    }
-    Write-Host "LOCALRUN $Tag $I heap_blocks=$blocks"
+    $r = Read-Local @(Get-Content $f -ErrorAction SilentlyContinue)
+    if ($r.event) { Write-Host "EVENT $Tag $I $($r.event)" }
+    foreach ($x in $r.exr) { Write-Host "EXR $Tag $I $x" }
+    foreach ($x in $r.regs) { Write-Host "REGS $Tag $I $x" }
+    foreach ($x in $r.disasm) { Write-Host "DISASM $Tag $I $x" }
+    foreach ($x in $r.heap) { Write-Host "HEAPINFO $Tag $I $x" }
+    foreach ($x in $r.ver) { Write-Host "WARPVER $Tag $I $x" }
+    # heap_sections: how many of the registers' heap commands cdb ran (0 = the leg did not run)
+    Write-Host "LOCALRUN $Tag $I heap_sections=$($r.heap_sections) of=$($CdbRegs.Count) heap_blocks=$($r.heap_blocks)"
 }
+# run 25: the cause chain. Full page heap on before the first case. The march's DXIL is counted as wgpu builds it with
+# and without the debug flags (in each dump). Arms on the march, same build and same shader, the CPU-parity case:
+# WGPU_DEBUG=1 (-Zi -Od) and WGPU_DEBUG=0 (VALIDATION kept), three runs each. Then the minimal repro (one entry point,
+# a chain of N locals) with WGPU_DEBUG=1 at three sizes: u32 above and below the table, and vec4<u32> with fewer
+# allocas than the table but more dwords (which of the two the counter counts). Each break is read as in run 24.
+if ($Chain) {
+    Set-PageHeap $true
+    & $Gflags /p 2>&1 | ForEach-Object { "GFLAGS_STATE $_" }
+    $RT = 'sheet_field::gpu::tests::diag_warp_alloca_repro'
+    $cases = @(
+        @{ tag = 'march_debug'; vars = @{ ALICE_SDF_DIAG_CASE = 'cpu'; WGPU_DEBUG = '1' } },
+        @{ tag = 'march_nodebug'; vars = @{ ALICE_SDF_DIAG_CASE = 'cpu'; WGPU_DEBUG = '0' } },
+        @{ tag = 'repro_u32_9000'; vars = @{ TEST = $RT; ENTRY = 'main'; WGPU_DEBUG = '1'; ALICE_SDF_DIAG_REPRO_N = '9000' } },
+        @{ tag = 'repro_u32_1000'; vars = @{ TEST = $RT; ENTRY = 'main'; WGPU_DEBUG = '1'; ALICE_SDF_DIAG_REPRO_N = '1000' } },
+        # the comparison's mutant: every output + 1, so the CPU comparison must count mismatches
+        @{ tag = 'repro_u32_1000_mut'; vars = @{ TEST = $RT; ENTRY = 'main'; WGPU_DEBUG = '1'; ALICE_SDF_DIAG_REPRO_N = '1000'; ALICE_SDF_DIAG_REPRO_MUT = '1' } },
+        @{ tag = 'repro_vec4_2500'; vars = @{ TEST = $RT; ENTRY = 'main'; WGPU_DEBUG = '1'; ALICE_SDF_DIAG_REPRO_N = '2500'; ALICE_SDF_DIAG_REPRO_VEC = '4' } }
+    )
+    foreach ($c in $cases) {
+        $o = Last-Outcome (Invoke-Case $c.tag $c.vars)
+        for ($i = 1; $i -le 3; $i++) { Show-Local $c.tag $i }
+        Write-Host "ARM $($c.tag) outcome=$o"
+    }
+    End-Search 0
+}
+
 if ($Localise) {
     Set-PageHeap $true
     & $Gflags /p 2>&1 | ForEach-Object { "GFLAGS_STATE $_" }

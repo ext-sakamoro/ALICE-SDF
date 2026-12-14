@@ -5437,6 +5437,205 @@ mod tests {
         ));
     }
 
+    /// wip branch only, run 25: a minimal program for WARP's alloca table. One compute entry point with a chain of
+    /// ALICE_SDF_DIAG_REPRO_N function-local variables (`var`), each set from the one before it, of type u32 or, with
+    /// ALICE_SDF_DIAG_REPRO_VEC=4, vec4<u32>. Built with -Zi -Od (WGPU_DEBUG=1) each local is an alloca in the DXIL.
+    /// 64 threads; every output is compared with the same chain on the CPU (REPRO_CMP in the result file).
+    /// With ALICE_SDF_DIAG_DUMP_DIR the WGSL and its HLSL (SM 6.0) are written; ALICE_SDF_DIAG_DUMP_ONLY stops there.
+    /// ALICE_SDF_DIAG_REPRO_MUT=1 adds 1 to every output (the comparison must then count 64 mismatches). Not for main.
+    #[test]
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "wip diagnostic: a module outside the sheet field's checks"
+    )]
+    fn diag_warp_alloca_repro() {
+        let Some(n) = std::env::var("ALICE_SDF_DIAG_REPRO_N")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+            .filter(|&n| n >= 2)
+        else {
+            return;
+        };
+        let vec4 = std::env::var("ALICE_SDF_DIAG_REPRO_VEC").as_deref() == Ok("4");
+        let mutant = std::env::var_os("ALICE_SDF_DIAG_REPRO_MUT").is_some();
+        let step = |s: &str| {
+            use std::io::Write;
+            eprintln!("STEP {s}");
+            let _ = std::io::stderr().flush();
+        };
+        let result = |line: &str| {
+            if let Ok(f) = std::env::var("ALICE_SDF_DIAG_RESULT_FILE") {
+                std::fs::write(f, line).expect("result file");
+            }
+        };
+        step(&format!("repro start n={n} vec4={vec4} mutant={mutant}"));
+        // the chain on the CPU: lane l of a0 = x + l, a_i = a_{i-1} * 3 + i; the output sums the lanes
+        let cpu: Vec<u32> = (0..64u32)
+            .map(|x| {
+                let lanes = if vec4 { 4 } else { 1 };
+                (0..lanes)
+                    .map(|l| {
+                        let mut a = x + l;
+                        for i in 1..n {
+                            a = a.wrapping_mul(3).wrapping_add(i);
+                        }
+                        a
+                    })
+                    .fold(0u32, u32::wrapping_add)
+            })
+            .collect();
+        let ty = if vec4 { "vec4<u32>" } else { "u32" };
+        let mut src = format!(
+            "@group(0) @binding(0) var<storage, read_write> OUT: array<u32>;\n\
+             @compute @workgroup_size(64)\n\
+             fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{\n\
+             \x20   var a0: {ty} = {init};\n",
+            init = if vec4 {
+                "vec4<u32>(gid.x, gid.x + 1u, gid.x + 2u, gid.x + 3u)"
+            } else {
+                "gid.x"
+            }
+        );
+        for i in 1..n {
+            src.push_str(&format!("    var a{i}: {ty} = a{} * 3u + {i}u;\n", i - 1));
+        }
+        let last = format!("a{}", n - 1);
+        let sum = if vec4 {
+            format!("{last}.x + {last}.y + {last}.z + {last}.w")
+        } else {
+            last
+        };
+        let plus = if mutant { " + 1u" } else { "" };
+        src.push_str(&format!("    OUT[gid.x] = {sum}{plus};\n}}\n"));
+        if let Ok(dir) = std::env::var("ALICE_SDF_DIAG_DUMP_DIR") {
+            std::fs::create_dir_all(&dir).expect("dump dir");
+            std::fs::write(format!("{dir}/repro.wgsl"), &src).expect("dump wgsl");
+            std::fs::write(format!("{dir}/march.wgsl"), &src).expect("dump wgsl");
+            use wgpu::naga;
+            let module = naga::front::wgsl::parse_str(&src).expect("dump: parse");
+            let info = naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::all(),
+            )
+            .validate(&module)
+            .expect("dump: validate");
+            eprintln!("STEP naga validate ok (all flags, all capabilities)");
+            // the dump's loop gate: the repro's text has no loop statement, so there is no loop to bound
+            let loops = ["loop", "for (", "while "]
+                .iter()
+                .map(|k| src.matches(k).count())
+                .sum::<usize>();
+            assert_eq!(loops, 0, "the repro grew a loop");
+            eprintln!("STEP loop check ok (no loop statement in the repro, counted {loops})");
+            #[cfg(windows)]
+            {
+                let opts = naga::back::hlsl::Options {
+                    shader_model: naga::back::hlsl::ShaderModel::V6_0,
+                    ..Default::default()
+                };
+                let mut hlsl = String::new();
+                naga::back::hlsl::Writer::new(&mut hlsl, &opts)
+                    .write(&module, &info, None)
+                    .expect("dump: hlsl");
+                std::fs::write(format!("{dir}/march_sm60.hlsl"), &hlsl).expect("dump hlsl");
+                eprintln!("STEP dump hlsl march_sm60.hlsl {} chars", hlsl.len());
+            }
+            #[cfg(not(windows))]
+            let _ = &info;
+            if std::env::var_os("ALICE_SDF_DIAG_DUMP_ONLY").is_some() {
+                return;
+            }
+        }
+        let ctx = match crate::gpu_context::GpuContext::request("diag alloca repro") {
+            Ok(c) => c,
+            Err(e) => {
+                step(&format!("repro no device {e}"));
+                result(&format!("ERR no device {e}"));
+                return;
+            }
+        };
+        eprintln!("gpu-test: ran diag_warp_alloca_repro");
+        let device = ctx.device();
+        let queue = ctx.queue();
+        step(&format!(
+            "repro adapter {:?} src {} chars",
+            ctx.adapter_info().name,
+            src.len()
+        ));
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("diag repro"),
+            source: wgpu::ShaderSource::Wgsl(src.into()),
+        });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("diag repro"),
+            layout: None,
+            module: &module,
+            entry_point: Some("main"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        eprintln!("PHASE pipeline repro done");
+        let b_out = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("diag repro out"),
+            size: 256,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let staging = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("diag repro staging"),
+            size: 256,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("diag repro"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: b_out.as_entire_binding(),
+            }],
+        });
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("diag repro"),
+        });
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("diag repro"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &bg, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        enc.copy_buffer_to_buffer(&b_out, 0, &staging, 0, 256);
+        ctx.before_host_read(&mut enc);
+        eprintln!("PHASE submit d=0 start");
+        queue.submit(std::iter::once(enc.finish()));
+        eprintln!("PHASE submit d=0 done");
+        let slice = staging.slice(..);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = sender.send(r);
+        });
+        if let Err(e) = ctx.wait_for_mapping_within(&receiver, std::time::Duration::from_secs(300))
+        {
+            step(&format!("repro wait error {e}"));
+            result(&format!("ERR wait {e}"));
+            return;
+        }
+        let got: Vec<u32> = bytemuck::cast_slice(&slice.get_mapped_range()).to_vec();
+        let bad = got.iter().zip(&cpu).filter(|(a, b)| a != b).count();
+        let line = format!(
+            "REPRO_CMP n={n} vec4={vec4} compared={} hits={} mismatched={bad} out0={:08x} cpu0={:08x}",
+            got.len(),
+            got.len(),
+            got[0],
+            cpu[0]
+        );
+        step(&line);
+        result(&format!("ran {line}"));
+    }
+
     /// wip branch only, run 13: how many separately indexed local arrays WARP's shader JIT translates correctly.
     /// ALICE_SDF_DIAG_IX_N function-local array<u32, 2>, each written and read at a dynamic index in one dependent
     /// chain, so a /Od FXC build declares one indexable temp per array. 64 threads; every output is compared with the
