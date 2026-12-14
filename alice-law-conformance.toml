@@ -207,3 +207,16 @@ mutant = "measured 2026-10-17, reverted: RUSTFLAGS: \"-C target-cpu=native\" add
 since = ""
 note = "the Cargo.toml comment that suggests target-cpu=native to users is a comment, which the guard blanks; nothing sets it"
 reference_repo = "ALICE-DB"
+[G15]
+status = "pass"
+evidence = [
+    "scripts/surface_claims.sh: ALICE-Law's scripts/surface_claims_check.py fetched at .github/surface-claims-pin (rev 616619eb636d900e1efd548eebfa0dbc0ee13c3f, SHA-256 40eea5594cd1dad638e74e39071dcbe3263e8a36900f56e76256f91de11b9841), run on this repository with no baseline: a finding fails (exit 1), nothing compared or a failed fetch fails (exit 2); measured 2026-12-14: compared 73, findings 0",
+    ".github/workflows/ci.yml wiring-guard job, step \"ALICE-Law G15 surface claims\" (scripts/test_surface_claims.py, then scripts/surface_claims.sh), and scripts/preflight.sh",
+    "declarations: Cargo.toml surfaces = rust, c, browser, wasi, python, unity, unreal; examples/wasm-demo/Cargo.toml surfaces = rust, browser; the README.md and README_JP.md surface tables list the same set",
+    "browser built and run: ci.yml wasm job builds the wasm feature for wasm32-unknown-unknown, wasm-bindgen (the CLI at the version Cargo.lock resolves) makes a node module of it, and tests/wasm_node/sdf_exports.test.mjs compares sdf_sphere, sdf_box, sdf_torus_w, sdf_cylinder_w, sphere_batch_flat at 80 points, op_union / op_intersection / op_subtraction on 25 pairs and alice_sdf_version with closed forms written in the test (476 comparisons, the count asserted; no package fails)",
+    "scripts/test_surface_claims.py: a malformed pin exits 2 before any fetch; on a planted repository an undeclared #[wasm_bindgen] export and a declared browser surface no step builds are findings, the consistent repository compares something with 0 findings, and a repository with no crate exits 2",
+]
+mutant = "measured 2026-12-14, each reverted: the ci.yml line that runs node --test removed makes scripts/surface_claims_check.py report ci-not-run 2 (exit 1); a row added to the README.md surface table makes it report readme 1 (exit 1); the script with its exit status discarded turns 3 of the 6 tests of scripts/test_surface_claims.py red; in src/wasm.rs (built on a CPU notebook, log kept) op_union computing the intersection, sdf_sphere with radius x 1.001 and sdf_cylinder_w with radius and half height swapped each turn tests/wasm_node/sdf_exports.test.mjs red (2 of 8 tests), and the test without a package fails"
+since = "2026-12-14"
+note = "until this change no workflow step ran the built browser module (ALICE-Law's baseline held this repository at ci-not-run 2) and no step ran the checker; examples/wasm-demo has its own exports and is credited by the same repository-wide run step, as the checker reads it"
+reference_repo = "ALICE-Law"
