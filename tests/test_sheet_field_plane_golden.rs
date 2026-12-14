@@ -3,7 +3,7 @@
 //!
 //! Each scene is built on a level whose corner and cell size are not powers of 2, its record cells are written with
 //! `write_aspl`, and the SHA-256 of the file is compared with the value written below. The values were first taken on
-//! arm64 (macOS); the same test on the x86-64 lanes of the CI matrix compares the same constants, so a target that
+//! x86-64 (Linux); the same test on the arm64 (macOS) lane of the CI matrix compares the same constants, so a target that
 //! rounds one offset differently fails here with the scene named. `ALICE_SDF_PRINT_GOLDEN=1` prints the measured
 //! values instead of failing (to write them the first time or after a change of the stored form, which also changes
 //! the file's semantics identifier).
@@ -85,10 +85,15 @@ fn scene_file(phi_deg: f64) -> (Vec<u8>, usize) {
 }
 
 fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    use std::fmt::Write as _;
+    bytes.iter().fold(String::new(), |mut s, b| {
+        let _ = write!(s, "{b:02x}");
+        s
+    })
 }
 
-/// (fold angle in degrees, SHA-256 of the ASPL file, stored record cells), measured on arm64.
+/// (fold angle in degrees, SHA-256 of the ASPL file, stored record cells), measured on x86_64 (the macOS arm64 CI
+/// job runs the same file).
 /// Angles: shallow, right, obtuse convex folds and the mirrored fold (negative angle: the second strip below the
 /// first), so both signs of every normal component and of the offsets are written.
 const GOLDEN: &[(f64, &str, usize)] = &[
