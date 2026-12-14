@@ -3187,4 +3187,51 @@ pub(crate) mod tests {
             );
         }
     }
+
+    /// MEASUREMENT tooth for the census tag: the square-pyramid tip cell at D_MAX 6 has one error leaf, where the
+    /// builder merged the 4 faces into one group and certify refused it, so the tag must be on it; a flat cell's
+    /// error-free build carries no tag.
+    #[test]
+    fn census_tag_marks_the_merged_apex_leaf() {
+        fn errs(b: &Built, out: &mut Vec<String>) {
+            match b {
+                Built::Split(k) => k.iter().for_each(|c| errs(c, out)),
+                Built::Error(e) => out.push(e.clone()),
+                _ => {}
+            }
+        }
+        let p = |x: f64, y: f64, z: f64| DVec3::new(x, y, z);
+        let v = [
+            p(0., 0., 0.),
+            p(2., 0., 0.),
+            p(2., 2., 0.),
+            p(0., 2., 0.),
+            p(1., 1., 1.),
+        ];
+        let faces: Vec<Face> = [[0, 1, 4], [1, 2, 4], [2, 3, 4], [3, 0, 4]]
+            .iter()
+            .map(|t: &[usize; 3]| Face::new(v[t[0]], v[t[1]], v[t[2]]))
+            .collect();
+        let lo = DVec3::new(
+            f64::from(-1.013f32),
+            f64::from(-1.021f32),
+            f64::from(-1.007f32),
+        ) + DVec3::splat(6.0 * f64::from(0.3f32));
+        let hi = lo + DVec3::splat(f64::from(0.3f32));
+        let mut out = Vec::new();
+        errs(&build_cell_to(&faces, &[], lo, hi, 0, 6), &mut out);
+        eprintln!("CENSUS_TAG apex errors {out:?}");
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert!(
+            out[0].starts_with("merged group: extra zero set"),
+            "{out:?}"
+        );
+        let flat = [Face::new(p(-9., -9., 0.5), p(9., -9., 0.5), p(0., 9., 0.5))];
+        let mut out = Vec::new();
+        errs(
+            &build_cell_to(&flat, &[], DVec3::ZERO, DVec3::ONE, 0, 6),
+            &mut out,
+        );
+        assert!(out.is_empty(), "{out:?}");
+    }
 }
