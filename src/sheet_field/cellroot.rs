@@ -394,6 +394,50 @@ impl Sheet {
     }
 }
 
+#[cfg(feature = "test-hooks")]
+impl Sheet {
+    /// [`Self::walk_first_root`] for the tests of its contract (`Clear` means no accepted root in the span): `Some(Some(t))`
+    /// a root, `Some(None)` clear, `None` exhausted.
+    #[doc(hidden)]
+    #[must_use]
+    // ALLOW-UNWIRED: test hook compiled only with the test-hooks feature, called by the plane record tests
+    pub fn walk_first_root_hook(
+        &self,
+        o: Vec3,
+        d: Vec3,
+        ta: f32,
+        tb: f32,
+        rule: ValidRule,
+    ) -> Option<Option<f32>> {
+        match self.walk_first_root(o, d, ta, tb, rule) {
+            Walk::Root(t) => Some(Some(t)),
+            Walk::Clear(_) => Some(None),
+            Walk::Exhausted => None,
+        }
+    }
+
+    /// [`Self::exact_cell_root`] for the test of its contract (`Clear` means no accepted root in the span): `Some(Some(t))`
+    /// a root, `Some(None)` clear, `None` capped.
+    #[doc(hidden)]
+    #[must_use]
+    // ALLOW-UNWIRED: test hook compiled only with the test-hooks feature, called by the plane march tests
+    pub fn exact_cell_root_hook(
+        &self,
+        o: Vec3,
+        d: Vec3,
+        ta: f64,
+        tb: f64,
+        h: f64,
+        rule: ValidRule,
+    ) -> Option<Option<f32>> {
+        match self.exact_cell_root(o, d, ta, tb, h, rule) {
+            ExactRoot::Root(t) => Some(Some(t)),
+            ExactRoot::Clear(_) => Some(None),
+            ExactRoot::Capped => None,
+        }
+    }
+}
+
 impl Sheet {
     /// The sign change of this sheet's `g` across a cell face between `ta` and `tb` (bisected as the march does).
     fn face_crossing(&self, o: Vec3, d: Vec3, ta: f32, tb: f32, rule: ValidRule) -> f32 {
