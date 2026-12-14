@@ -577,6 +577,7 @@ fn empty_box_face_refusals_are_counted_per_scene() {
     let mut total = 0usize;
     let mut paths = [0usize; 4];
     let mut reach_zero = 0usize;
+    let mut fallback_skips = 0usize;
     let (mut all_restarts, mut all_bit_equal) = (0usize, 0usize);
     let mut max_dev = 0.0f64;
     for sc in scenes().0 {
@@ -681,6 +682,7 @@ fn empty_box_face_refusals_are_counted_per_scene() {
         total += refused;
         let acc = cost.bracket_accepts;
         let rz = cost.reach_zero_refusals;
+        fallback_skips += cost.fallback_record_skips;
         for (a, b) in paths.iter_mut().zip(acc) {
             *a += b;
         }
@@ -717,10 +719,19 @@ fn empty_box_face_refusals_are_counted_per_scene() {
     assert!(all_restarts > 0, "start invariance compared nothing");
     // after the sign fix (g carries s's sign on a leaf face) no bracket stays inside one leaf of one sign
     assert_eq!(reach_zero, 0, "reach-zero refusals over the 12 scenes");
-    for (name, n) in ["fixed step", "floor sub", "walk fallback", "plain"]
-        .iter()
-        .zip(paths)
-    {
+    // the walk fallback is removed in record cells (contract: a clear walk means no accepted record root in its
+    // span, the_cell_walk_clear_means_no_accepted_record_root_in_its_span), so it accepts nothing here; the march
+    // still takes it there (counted as skipped)
+    assert_eq!(paths[2], 0, "the walk fallback accepted in a record cell");
+    assert!(
+        fallback_skips > 0,
+        "no clear walk with a g sign change in a record cell was met"
+    );
+    for (name, n) in [
+        ("fixed step", paths[0]),
+        ("floor sub", paths[1]),
+        ("plain", paths[3]),
+    ] {
         assert!(n > 0, "no bisected accept came through the {name} path");
     }
 }
@@ -799,7 +810,7 @@ impl RecordIndex {
             let t = (ta + i as f64 * dt).min(tb);
             let cur = self.at(at(t)).filter(|v| v.1).map(|v| (t, v.0));
             if let (Some((tp, sp)), Some((_, sc))) = (prev, cur) {
-                let tm = 0.5 * (tp + t);
+                let tm = tp.midpoint(t);
                 if (sp < 0.0) != (sc < 0.0) && self.at(at(tm)).is_some_and(|v| v.1 && v.2) {
                     out.push(tm);
                 }
@@ -845,8 +856,8 @@ fn the_cell_walk_clear_means_no_accepted_record_root_in_its_span() {
                         let tend = 2.5f64;
                         let roots = idx.roots(o, d, 0.0, tend, dt);
                         ref_roots += roots.len();
-                        let mut ta = 0.0f64;
-                        while ta < tend {
+                        for j in 0..50 {
+                            let ta = f64::from(j) * 0.05;
                             let tb = (ta + 0.05).min(tend);
                             spans += 1;
                             match sh.walk_first_root_hook(
@@ -869,7 +880,6 @@ fn the_cell_walk_clear_means_no_accepted_record_root_in_its_span() {
                                 Some(Some(_)) => root_spans += 1,
                                 None => panic!("{}: walk exhausted", sc.name),
                             }
-                            ta = tb;
                         }
                     }
                 }

@@ -1370,7 +1370,9 @@ impl SheetField {
                             // a crossing exists when the step's ends have opposite signs, whatever the walk
                             // located: the walk only places roots, and a root it rounds past the step's end (the
                             // f32 walk on the GPU when the end lands an ulp after the surface) must not turn the
-                            // sign change into a clear step
+                            // sign change into a clear step. Not in a record cell: there a clear walk means the
+                            // record s has no accepted root in the step (the walk reads the same s, and g carries
+                            // its sign), so the sign change is a refused one (an empty box's face) and is skipped
                             if (gc < 0.0) != (gp < 0.0) {
                                 let (mut a, mut b, mut ga) = (tprev, t, gp);
                                 for _ in 0..30 {
@@ -1385,7 +1387,9 @@ impl SheetField {
                                     }
                                 }
                                 let tm = f32::midpoint(a, b);
-                                if tm < thit
+                                if sh.record_value_at(point_at(origin, dir, tm)).is_some() {
+                                    plane_march::count_fallback_record_skip();
+                                } else if tm < thit
                                     && sh.bracket_crossing_inside(
                                         point_at(origin, dir, a),
                                         point_at(origin, dir, b),
