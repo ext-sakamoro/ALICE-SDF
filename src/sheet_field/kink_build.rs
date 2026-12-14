@@ -651,7 +651,7 @@ pub fn brick_cell(lv: &super::Level, brick: usize, cell: usize) -> Option<[i64; 
 ///
 /// Every s cell and every `d_b` cell around the rim, as (level, active brick, level cell), in level, brick, cell order
 /// (the order of the ASKC and ASPL indexes). An s cell is a surface cell whose trilinear `s` may put its zero farther
-/// than [`position_bound`](super::plane_cell::position_bound)`(h)` from a face crossing it, `h` the cell's own level
+/// than `position_bound(h)` ([`super::plane_cell::position_bound`]) from a face crossing it, `h` the cell's own level
 /// size (or whose `s` slope along a face normal may be `<= 0`): the bound a record holds its own planes to. So in
 /// every surface cell left to the interpolation, the zero lies within `position_bound(h)` of the surface, and the two
 /// sides of a face between a record cell and an interpolated cell disagree by at most `2 position_bound(h)`: a sign
@@ -713,8 +713,10 @@ pub fn s_cell_boxes(geom: &SheetGeom, sheet: &Sheet, eps: f64) -> Vec<(DVec3, f6
         .collect()
 }
 
-/// The boxes (lower corner, size) of the s cells a plane record covers ([`record_cells`]: the trilinear `s` cannot
-/// follow the surface within `position_bound(h)` of the cell's level). In level, cell order.
+/// The boxes (lower corner, size) of the s cells a plane record covers, in level, cell order.
+///
+/// The rule is [`record_cells`]'s: the trilinear `s` cannot follow the surface within `position_bound(h)` of the
+/// cell's level.
 #[must_use]
 pub fn record_s_cell_boxes(geom: &SheetGeom, sheet: &Sheet) -> Vec<(DVec3, f64)> {
     if geom.faces.is_empty() {

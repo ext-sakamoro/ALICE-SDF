@@ -11,7 +11,9 @@
 use std::io::{BufReader, Read};
 
 use alice_sdf::sheet_field::kink::{CELL_DB, CELL_S};
-use alice_sdf::sheet_field::kink_build::{kink_sheet, record_s_cell_boxes, SheetGeom};
+use alice_sdf::sheet_field::kink_build::{
+    kink_sheet, record_s_cell_boxes, s_cell_boxes, SheetGeom,
+};
 use alice_sdf::sheet_field::plane_cell::{child_box, Built, D_MAX};
 use alice_sdf::sheet_field::plane_file::sheet_cells_to;
 use alice_sdf::sheet_field::stream::AshfIndex;
@@ -127,6 +129,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // near orderings of the build: seen, resolved, refused
     let mut tot_near = [0usize; 3];
     let mut s_cells = 0usize;
+    // the ASKC kink cover's s cells at `eps`, for comparison with the records' own cover
+    let mut askc_s_cells = 0usize;
     for sh in &sheets {
         let slab = f64_at(&g, &mut o);
         let nv = u32_at(&g, &mut o) as usize;
@@ -164,6 +168,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             s_cells += 1;
             *cell_h.entry(h.to_bits()).or_default() += 1;
         }
+        askc_s_cells += s_cell_boxes(&geom, sh, eps).len();
         for (t, v) in tot_near.iter_mut().zip(near) {
             *t += v;
         }
@@ -208,7 +213,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         tot_near[0], tot_near[1], tot_near[2]
     );
     println!(
-        "[plane_census] s cells {s_cells}, s cell h: {}",
+        "[plane_census] s cells {s_cells} (cover position_bound(h) per level; the ASKC kink cover at eps {eps}: {askc_s_cells}), s cell h: {}",
         cell_h
             .iter()
             .map(|(b, n)| format!("{} x {n}", f64::from_bits(*b)))
