@@ -105,6 +105,24 @@ class Planted(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertRegex(r.stdout, r"compared: [1-9][0-9]*, findings 0")
 
+    def test_the_pinned_rev_with_a_wrong_sha256_exits_2_and_runs_nothing(self):
+        # the repository has a finding, so a checker that ran would exit 1 and print its report: exit 2 with the
+        # sum message and no report shows the sum check refused the fetched file before running it
+        self.write('["rust"]', table=False, workflow=False)
+        rev = next(line.split()[1] for line in (ROOT / ".github" / "surface-claims-pin").read_text().splitlines()
+                   if line.startswith("rev "))
+        s = self.tmp / "s"
+        (s / "scripts").mkdir(parents=True)
+        (s / ".github").mkdir()
+        shutil.copy(SCRIPT, s / "scripts" / "surface_claims.sh")
+        (s / ".github" / "surface-claims-pin").write_text(f"rev {rev}\nchecker-sha256 {'0' * 64}\n")
+        r = subprocess.run([bash(), str(s / "scripts" / "surface_claims.sh"), str(self.r)], capture_output=True,
+                           text=True)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn(f"says {'0' * 64}", r.stderr)
+        self.assertNotIn("found-not-declared", r.stdout)
+        self.assertNotIn("compared", r.stdout)
+
     def test_a_repository_with_no_crate_compared_nothing(self):
         (self.r / "README.md").write_text("x\n")
         git("add", "-A", cwd=self.r)
