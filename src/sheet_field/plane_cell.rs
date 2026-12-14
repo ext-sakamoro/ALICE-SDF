@@ -3211,6 +3211,24 @@ pub(crate) mod tests {
                 D_MAX,
             ));
         }
+        // fold(60) with face A as a fan of 3 triangles around a point on the crease inside the box: A's pieces meet
+        // at the crease in every cell that holds that point
+        for convex in [true, false] {
+            let pf = p(0.1307, 0.0, 0.0);
+            let mut f: Vec<Face> = vec![
+                Face::new(pf, p(2.0, 0.0, 0.0), p(2.0, 1.0, 0.0)),
+                Face::new(pf, p(2.0, 1.0, 0.0), p(-1.0, 1.0, 0.0)),
+                Face::new(pf, p(-1.0, 1.0, 0.0), p(-1.0, 0.0, 0.0)),
+            ];
+            f.extend(fold(60.0, convex)[2..].iter().copied());
+            scenes.push((
+                format!("fold60_fanA_{}", if convex { "convex" } else { "concave" }),
+                f,
+                p(0.0, -0.125, -0.125),
+                p(0.25, 0.125, 0.125),
+                D_MAX,
+            ));
+        }
         for flip in [false, true] {
             scenes.push((
                 format!("box_on_floor_flip{flip}"),
