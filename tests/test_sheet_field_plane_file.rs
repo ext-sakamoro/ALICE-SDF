@@ -3,12 +3,14 @@
 //! written by `write_aspl` under the crate's identifier, read back, placed on the same level index
 //! (`AsplSheet::cell_boxes`) and compared with what was built (`plane_file::same_records`). The records are quantised
 //! against the centre `0.5 * (lo + hi)`; a reader that placed the cells by `L + (g + 0.5) * H` instead decodes other
-//! planes wherever the two differ in their bits. They seldom do: the level's corner and cell size are f32, so in f64
-//! `L + g * H`, `lo + H`, `0.5 * (lo + hi)` and `L + (g + 0.5) * H` are exact for any ordinary corner (0 of 72 cells
-//! differ with the corner -1.013 and H 0.3, whatever H is). They differ only where an f64 sum rounds, which needs a
-//! corner within about 1e-8 * H of 0 on that axis; the scene's x corner is -2.33e-12, where g = 3, 6 and 13 differ
-//! (counted by the same arithmetic in plain f64), and the fold sits at x 1..4 inside it. The test asserts the scene
-//! can tell the two apart before it relies on it.
+//! planes wherever the two differ in their bits, and so does a reader that takes the centre as `lo + 0.5 * (hi - lo)`.
+//! On an ordinary level they do not differ: the level's corner and cell size are f32, so in f64 `L + g * H`,
+//! `lo + H`, `0.5 * (lo + hi)` and `L + (g + 0.5) * H` are exact (0 of 72 cells differ with the corner -1.013 and
+//! H 0.3). They differ only where an f64 sum rounds, which needs a corner in a narrow band around 0 on that axis
+//! (|L| within about 1e-9 * g * H). The scene's x corner, -2.33e-12, is a valid but rare corner chosen for that band
+//! so the test has teeth: there `L + (g + 0.5) * H` differs at g = 0, 3, 6 and 13 and `lo + 0.5 * (hi - lo)` at g = 0
+//! (counted by the same arithmetic in plain f64). The fold sits at x 0..3. The test counts both differences among the
+//! stored cells and asserts each is above 0 before it relies on them.
 
 use alice_sdf::sheet_field::build::{level_from_fn, sheet};
 use alice_sdf::sheet_field::kink::KinkSheet;
@@ -49,11 +51,7 @@ fn fold(phi: f64) -> (Vec<DVec3>, Vec<[u32; 3]>, Vec<[u32; 2]>) {
 
 #[test]
 fn records_written_and_read_back_on_the_level_index_are_the_built_ones() {
-    let (mut v, f, rim) = fold(20f64.to_radians());
-    // the fold at x 1..4, inside the level whose x corner is near 0
-    for p in &mut v {
-        p.x += 1.0;
-    }
+    let (v, f, rim) = fold(20f64.to_radians());
     let geom = SheetGeom {
         verts: &v,
         faces: &f,
@@ -81,7 +79,7 @@ fn records_written_and_read_back_on_the_level_index_are_the_built_ones() {
     let (cells, _) = sheet_cells(&geom, &sh, 0.01).expect("cells");
     assert!(!cells.is_empty(), "the fold has record cells");
 
-    // every box is the level index's: hi = lo + H bit for bit, and the centres differ from L + (g + 0.5) H somewhere
+    // every box is the level index's (hi = lo + H bit for bit); count the centres off L + (g + 0.5) H
     let lv = &sh.levels[0];
     let h = f64::from(lv.h);
     let mut centres_differ = 0usize;
@@ -107,10 +105,6 @@ fn records_written_and_read_back_on_the_level_index_are_the_built_ones() {
             centres_differ += 1;
         }
     }
-    assert!(
-        centres_differ > 0,
-        "no cell's centre differs between 0.5 (lo + hi) and L + (g + 0.5) H: the scene cannot tell them apart"
-    );
 
     let stored = AsplSheet::from_cells(&sh, &cells).unwrap_or_else(|e| panic!("{}", e.message()));
     let mut bytes = Vec::new();
@@ -126,7 +120,18 @@ fn records_written_and_read_back_on_the_level_index_are_the_built_ones() {
     let read = file.sheets[0].cell_boxes(&sh).expect("boxes");
     assert_eq!(read.len(), built.len(), "stored cells");
     let mut points = 0usize;
+    // among the stored cells: where 0.5 (lo + hi) differs from L + (g + 0.5) H, and from lo + 0.5 (hi - lo)
+    let (mut stored_by_g, mut stored_by_half) = (0usize, 0usize);
     for ((lo, hi, tree), b) in read.iter().zip(&built) {
+        let g = brick_cell(lv, b.brick, b.cell).expect("an active brick");
+        let (centre, _) = cell_centre_size(*lo, *hi);
+        let by_g = lv.lo.as_dvec3() + (DVec3::new(g[0] as f64, g[1] as f64, g[2] as f64) + 0.5) * h;
+        let by_half = *lo + 0.5 * (*hi - *lo);
+        stored_by_g +=
+            usize::from(centre.to_array().map(f64::to_bits) != by_g.to_array().map(f64::to_bits));
+        stored_by_half += usize::from(
+            centre.to_array().map(f64::to_bits) != by_half.to_array().map(f64::to_bits),
+        );
         assert_eq!(
             lo.to_array().map(f64::to_bits),
             b.lo.to_array().map(f64::to_bits)
@@ -140,8 +145,14 @@ fn records_written_and_read_back_on_the_level_index_are_the_built_ones() {
     }
     assert!(points > 0, "0 points compared");
     println!(
-        "plane_file: {} record cells, {} stored, {centres_differ} centres differ, {points} points bit-equal",
+        "plane_file: {} record cells ({centres_differ} with L + (g + 0.5) H differing), {} stored \
+         ({stored_by_g} with L + (g + 0.5) H differing, {stored_by_half} with lo + 0.5 (hi - lo) differing), \
+         {points} points bit-equal",
         cells.len(),
         read.len()
+    );
+    assert!(
+        stored_by_g > 0 && stored_by_half > 0,
+        "no stored cell tells the centres apart: the scene has no teeth for a reader's centre"
     );
 }
