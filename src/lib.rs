@@ -45,6 +45,7 @@
 //! |---------|:-------:|-------------|
 //! | `cli` | yes | The `alice-sdf` command-line tool (clap). |
 //! | `asdf` | yes | Binary `.asdf` files in the bincode 1 layout through alice-serial's bincode1 (`save_asdf` / `load_asdf`, `io::save` / `io::load` on a `.asdf` path). Turned on by `cli`, `asp`, `ffi` and `python`; without it alice-serial is not built and a `.asdf` path is refused (`.asdf.json` still works). |
+//! | `triangle-cells` | yes | The CPU march evaluates the triangle cells of an ASKC sidecar (s and d_b from its triangles and rim segments). On until the plane records replace every triangle cell; without it a field with kink cells is refused at validation and the march holds no triangle evaluation. |
 //! | `image` | | PNG / JPEG decoding for heightmaps and texture fitting. |
 //! | `texture-fit` | | Fit a bitmap texture with procedural noise formulas. Implies `image` and `cli`. |
 //! | `jit` | | Native evaluation through Cranelift (scalar and 8-wide). |
