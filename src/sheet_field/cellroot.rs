@@ -319,7 +319,10 @@ impl Sheet {
                         }
                     }
                 }
-                let s_exit = if cell.masked || past_end {
+                // a plane-record cell is certified where the trilinear corners are not: the corners' validity mask does
+                // not hide its roots (a kink cell keeps the mask, as before)
+                let masked = cell.masked && self.planes.is_none();
+                let s_exit = if masked || past_end {
                     None
                 } else {
                     match self.exact_cell_root(o, d, t, t + u_end * cell.h, cell.h, rule) {

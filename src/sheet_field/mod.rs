@@ -53,6 +53,7 @@ pub mod kink_build;
 pub mod nearest;
 pub mod plane_cell;
 pub mod plane_file;
+pub mod plane_march;
 pub mod stream;
 
 use crate::compiled::real::LawMinMax;
@@ -304,6 +305,9 @@ pub struct Sheet {
     pub hc: f32,
     /// The kink cells, where `d_b` is computed exactly from the sheet's triangles and rim segments ([`kink`]).
     pub kink: Option<std::sync::Arc<kink::KinkSheet>>,
+    /// The plane-record cells (ASPL), where `s` and `d_b` are the record's ([`plane_march`]); a sheet holds records or
+    /// kink cells, never both.
+    pub planes: Option<std::sync::Arc<plane_march::PlaneSheet>>,
 }
 
 /// What one sheet says at a point.
@@ -332,6 +336,8 @@ pub struct Sample {
     /// The bound on `|d s / d t|` and `|d d_b / d t|` along any unit direction in the answering cell,
     /// `sqrt(3) (1 + 2 max(scale_s, scale_db) / h)` (a per-cell slope bound); 0 when no level answered.
     pub lip: f32,
+    /// Where `s` and `d_b` came from (one source for both: a diagnostic tag).
+    pub source: plane_march::EvalSource,
 }
 
 impl Sample {
@@ -517,6 +523,17 @@ impl Sheet {
                 other => other,
             })?;
         }
+        if self.kink.is_some() && self.planes.is_some() {
+            return Err(SheetFieldError::Shape(
+                "a sheet holds both plane records and kink cells (one source per sheet)".into(),
+            ));
+        }
+        #[cfg(not(feature = "triangle-cells"))]
+        if self.kink.is_some() {
+            return Err(SheetFieldError::Shape(
+                "a sheet holds kink cells, and this build has no triangle-cells evaluation".into(),
+            ));
+        }
         if let Some(ks) = &self.kink {
             ks.covers_band(&self.levels)
                 .map_err(SheetFieldError::Shape)?;
@@ -528,11 +545,29 @@ impl Sheet {
     /// unmasked, `|s| <= JUMP_S`, and `d_b <= step/2` (inside the boundary up to the rounding of the stored
     /// `d_b`; a brick that stores no `d_b` has every node `<= 0`, so its points are inside).
     /// The exact `s` and unsigned distance at `p` when `p`'s answering cell is an s cell ([`kink::CELL_S`]).
+    /// In a plane-record cell the record's `s` and its step bound ([`plane_march`]); in a kink s cell (with the
+    /// `triangle-cells` feature) the triangles' `s` and unsigned distance.
     pub(crate) fn exact_s_here(&self, p: Vec3) -> Option<(f32, f32)> {
+        if let Some(ps) = &self.planes {
+            let c = self.lookup(p, 0)?;
+            let v = ps.value_at(c.at.0, c.at.1, c.at.2, p.as_dvec3())?;
+            return Some((v.s as f32, v.reach as f32));
+        }
+        self.exact_s_kink(p)
+    }
+
+    #[cfg(feature = "triangle-cells")]
+    fn exact_s_kink(&self, p: Vec3) -> Option<(f32, f32)> {
         let ks = self.kink.as_ref()?;
         let c = self.lookup(p, 0)?;
         let e = ks.exact_at(c.at.0, c.at.1, c.at.2, p)?;
         e.s.map(|s| (s, e.ud))
+    }
+
+    #[cfg(not(feature = "triangle-cells"))]
+    #[allow(clippy::unused_self)]
+    const fn exact_s_kink(&self, _p: Vec3) -> Option<(f32, f32)> {
+        None
     }
 
     /// [`Self::crossing_inside`] for the cell walk (M2).
@@ -664,25 +699,38 @@ impl Sheet {
                 db: 0.0,
                 db_step: 0.0,
                 lip: 0.0,
+                source: plane_march::EvalSource::Interp,
             };
         };
         // in a flagged cell s and / or d_b are the exact values from the cell's triangles and rim segments, not the
         // interpolation ([`kink`])
         let (mut s, mut db) = (c.values[0], c.values[1]);
         let (mut ex_uv, mut ex_nrm) = (None, None);
-        if let Some(e) = self
-            .kink
+        let mut source = plane_march::EvalSource::Interp;
+        // in a plane-record cell s and d_b are the record's, and the step bound is the record's reach (the distance
+        // to the leaf's own zero set, at most the distance to the leaf box's boundary): no validity mask, no
+        // interpolation ([`plane_march`]); attributes stay trilinear until the attribute maps (design step 6)
+        let record = self
+            .planes
             .as_ref()
             .filter(|_| nmax >= 2)
-            .and_then(|ks| ks.exact_at(c.at.0, c.at.1, c.at.2, p))
-        {
+            .and_then(|ps| ps.value_at(c.at.0, c.at.1, c.at.2, p.as_dvec3()));
+        if let Some(v) = record {
+            s = v.s as f32;
+            db = v.db as f32;
+            source = plane_march::EvalSource::Record;
+        } else if let Some(e) = self.kink_exact(&c, p, nmax) {
             s = e.s.unwrap_or(s);
             db = e.db.unwrap_or(db);
             // and the attributes of the exact closest point (its face's corners by the barycentric weights), so a hit
             // that the exact s moved reads the UV / author normal of where it is, not a blend across a seam
             (ex_uv, ex_nrm) = (e.uv, e.nrm);
+            source = plane_march::EvalSource::Triangle;
         }
-        let (f, g, masked) = if rule == ValidRule::CellV1 && c.umin > HALF_DIAG * c.h + c.q0 {
+        let (f, g, masked) = if let Some(v) = record {
+            let f = v.reach as f32;
+            (f, if s < 0.0 { -f } else { f }, false)
+        } else if rule == ValidRule::CellV1 && c.umin > HALF_DIAG * c.h + c.q0 {
             let v = (c.umin - c.q0 - HALF_DIAG * c.h)
                 .law_max(c.ucorner - c.q0)
                 .law_max(masked_floor(c.h));
@@ -713,7 +761,22 @@ impl Sheet {
             db,
             db_step: c.q1,
             lip: SQRT3 * (1.0 + 2.0 * c.q0.law_max(c.q1) / c.h),
+            source,
         }
+    }
+
+    #[cfg(feature = "triangle-cells")]
+    fn kink_exact(&self, c: &CellLookup, p: Vec3, nmax: usize) -> Option<kink::Exact> {
+        self.kink
+            .as_ref()
+            .filter(|_| nmax >= 2)
+            .and_then(|ks| ks.exact_at(c.at.0, c.at.1, c.at.2, p))
+    }
+
+    #[cfg(not(feature = "triangle-cells"))]
+    #[allow(clippy::unused_self)]
+    const fn kink_exact(&self, _c: &CellLookup, _p: Vec3, _nmax: usize) -> Option<kink::Exact> {
+        None
     }
 }
 
@@ -733,7 +796,11 @@ impl SheetField {
     /// The step margin: [`kink::KINK_STEP_MARGIN`] when a sheet carries kink cells, else 0 (the march is then as before).
     #[must_use]
     pub fn step_margin(&self) -> f32 {
-        if self.sheets.iter().any(|s| s.kink.is_some()) {
+        if self
+            .sheets
+            .iter()
+            .any(|s| s.kink.is_some() || s.planes.is_some())
+        {
             kink::KINK_STEP_MARGIN
         } else {
             0.0
