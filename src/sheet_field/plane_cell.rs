@@ -2057,7 +2057,7 @@ fn build_into(
         if let Some(why) = refuse_junction(&gs, lo, hi, &mut t.junction) {
             Err(why)
         } else if gs.len() > MAX_PLANES {
-            Err(format!("{} planes", gs.len()))
+            Err(format!("apex: {} planes", gs.len()))
         } else {
             let planes: Vec<Plane> = gs.iter().map(|g| g.plane).collect();
             let clipped: Vec<RimSeg> = rim_segs
@@ -3089,10 +3089,37 @@ pub(crate) mod tests {
         assert!(st.depth <= D_MAX && st.records > 0, "{st:?}");
     }
 
-    // an apex of 4 sharp creases (a square pyramid's tip, off the split grid) also converges: grouping by an absolute bound
-    // merges two adjacent faces once the cell is small enough (deviation ~ h * angle), so it ends in records, not errors
+    /// The error leaves of a built tree with their boxes (children in x-major order, as [`Built::Split`]).
+    fn error_leaves(b: &Built, lo: DVec3, hi: DVec3, out: &mut Vec<(String, DVec3, DVec3)>) {
+        match b {
+            Built::Split(ch) => {
+                let m = 0.5 * (lo + hi);
+                for (i, c) in ch.iter().enumerate() {
+                    let pick = |bit: usize, l: f64, mid: f64, h: f64| {
+                        if i & bit == 0 {
+                            (l, mid)
+                        } else {
+                            (mid, h)
+                        }
+                    };
+                    let (x0, x1) = pick(4, lo.x, m.x, hi.x);
+                    let (y0, y1) = pick(2, lo.y, m.y, hi.y);
+                    let (z0, z1) = pick(1, lo.z, m.z, hi.z);
+                    error_leaves(c, DVec3::new(x0, y0, z0), DVec3::new(x1, y1, z1), out);
+                }
+            }
+            Built::Error(e) => out.push((e.clone(), lo, hi)),
+            _ => {}
+        }
+    }
+
+    // an apex of 4 sharp creases (a square pyramid's tip, off the split grid): grouping reads the margin m(h), which
+    // shrinks with the cell as the faces' spread near the tip does (deviation ~ h * angle), so the 4 faces never merge
+    // and the tip's cell ends at D_MAX with 4 planes, more than a record holds (MAX_PLANES 3). That leaf is the named
+    // refusal "apex: 4 planes" (a record for >= 4 independent planes is step-table row 5, not built yet); every other
+    // leaf on the faces is a record
     #[test]
-    fn a_four_crease_apex_converges() {
+    fn a_four_crease_apex_is_refused_at_the_tip() {
         // the tip off the split grid (a split at a dyadic point would put it on a child corner)
         let t = DVec3::new(0.013, 0.007, 0.004);
         let c = [
@@ -3103,9 +3130,27 @@ pub(crate) mod tests {
         ]
         .map(|v| v + t);
         let faces: Vec<Face> = (0..4).map(|i| Face::new(t, c[i], c[(i + 1) % 4])).collect();
-        let st = build_cell(&faces, &[], DVec3::splat(-0.05), DVec3::splat(0.05), 0).stats();
-        assert_eq!(st.errors, 0, "{st:?}");
-        assert!(st.depth >= 1 && st.depth <= D_MAX, "{st:?}");
+        let (lo, hi) = (DVec3::splat(-0.05), DVec3::splat(0.05));
+        let b = build_cell(&faces, &[], lo, hi, 0);
+        let st = b.stats();
+        let mut errs = Vec::new();
+        error_leaves(&b, lo, hi, &mut errs);
+        let apex = errs
+            .iter()
+            .filter(|(e, _, _)| e == "apex: 4 planes")
+            .count();
+        eprintln!(
+            "four crease apex: {st:?}, error leaves {}, named apex refusals {apex}",
+            errs.len()
+        );
+        assert!(st.records > 0 && st.depth == D_MAX, "{st:?}");
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        let (e, elo, ehi) = &errs[0];
+        assert_eq!(e, "apex: 4 planes");
+        assert!(
+            t.cmpge(*elo).all() && t.cmple(*ehi).all(),
+            "the refused leaf {elo:?}..{ehi:?} holds the tip"
+        );
     }
 
     /// A square layer z = `z` over [-1, 2]^2, facing +z (`up`) or -z.
