@@ -3114,6 +3114,91 @@ pub(crate) mod tests {
         );
     }
 
+    /// MEASUREMENT (never landed): the error leaves of the self-crossing X with their boxes and the groups' reach.
+    fn x_leaves(
+        b: &Built,
+        lo: DVec3,
+        hi: DVec3,
+        d: u32,
+        out: &mut Vec<(DVec3, DVec3, u32, String)>,
+    ) {
+        match b {
+            Built::Split(c) => {
+                let mid = (lo + hi) * 0.5;
+                for (i, k) in c.iter().enumerate() {
+                    let (bx, by, bz) = ((i >> 2) & 1, (i >> 1) & 1, i & 1);
+                    let l = DVec3::new(
+                        if bx == 0 { lo.x } else { mid.x },
+                        if by == 0 { lo.y } else { mid.y },
+                        if bz == 0 { lo.z } else { mid.z },
+                    );
+                    let h = DVec3::new(
+                        if bx == 0 { mid.x } else { hi.x },
+                        if by == 0 { mid.y } else { hi.y },
+                        if bz == 0 { mid.z } else { hi.z },
+                    );
+                    x_leaves(k, l, h, d + 1, out);
+                }
+            }
+            Built::Error(e) => out.push((lo, hi, d, e.clone())),
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn xprobe_self_crossing_error_leaves() {
+        let (lo, hi) = LAYER_CELL;
+        let mut x = layer(0.003, true);
+        x.extend(quad(
+            DVec3::new(-1.0, 0.004, -1.0),
+            DVec3::new(-1.0, 0.004, 2.0),
+            DVec3::new(2.0, 0.004, 2.0),
+            DVec3::new(2.0, 0.004, -1.0),
+        ));
+        let b = build_cell(&x, &[], lo, hi, 0);
+        let mut out = Vec::new();
+        x_leaves(&b, lo, hi, 0, &mut out);
+        let mut on_line = 0;
+        let mut min_ratio = f64::INFINITY;
+        let mut max_ratio = 0.0f64;
+        for (l, h, d, e) in &out {
+            let hh = (*h - *l).max_element();
+            let line = l.y <= 0.004 && 0.004 <= h.y && l.z <= 0.003 && 0.003 <= h.z;
+            on_line += usize::from(line);
+            let gs = group(polys_in(&x, *l, *h), *l, *h);
+            let mut reach = Vec::new();
+            for (i, gi) in gs.iter().enumerate() {
+                for (j, gj) in gs.iter().enumerate() {
+                    if i == j {
+                        continue;
+                    }
+                    let (mut mn, mut mx) = (f64::INFINITY, f64::NEG_INFINITY);
+                    for p in &gi.polys {
+                        for v in p {
+                            let e = gj.plane.eval(*v);
+                            mn = mn.min(e);
+                            mx = mx.max(e);
+                        }
+                    }
+                    let r = mn.abs().min(mx.abs());
+                    let ratio = r / edge_band(hh);
+                    min_ratio = min_ratio.min(ratio);
+                    max_ratio = max_ratio.max(ratio);
+                    reach.push(format!("g{i}vs{j} [{mn:.3e},{mx:.3e}] r/band={ratio:.1}"));
+                }
+            }
+            eprintln!(
+                "XLEAF d={d} lo=({:.6},{:.6},{:.6}) h={hh:.6} m={:.3e} band={:.3e} line={line} groups={} {} | {e}",
+                l.x, l.y, l.z, margin(hh), edge_band(hh), gs.len(), reach.join(" ")
+            );
+        }
+        eprintln!(
+            "XPROBE leaves={} on_line={on_line} min_r/band={min_ratio:.2} max_r/band={max_ratio:.2} stats={:?} m_at_d6={:.3e} const_m={:.3e}",
+            out.len(), b.stats(), margin(0.1 / 64.0), EPS_SEAM / 4.0
+        );
+        assert!(!out.is_empty(), "no error leaves to read");
+    }
+
     /// The distinct error reasons of a built tree's leaves.
     fn errors_of(b: &Built, out: &mut Vec<String>) {
         match b {
