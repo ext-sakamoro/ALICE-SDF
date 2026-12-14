@@ -1,10 +1,14 @@
 //! The ASPL plane record sidecar on a built field (rev 7 (A) of its design): every record cell's box comes from the
 //! level index by one production function (`kink_build::cell_box`, `lo = L + g * H`, `hi = lo + H`), the file is
 //! written by `write_aspl` under the crate's identifier, read back, placed on the same level index
-//! (`AsplSheet::cell_boxes`) and compared with what was built (`plane_file::same_records`). The scene's level has a lower
-//! corner and a cell size that are not powers of 2, so the centre `0.5 * (lo + hi)` the records are quantised against
-//! differs in its bits from `L + (g + 0.5) * H`: a reader that placed the cells by the second expression decodes other
-//! planes, which this test asserts is possible on this scene before it relies on it.
+//! (`AsplSheet::cell_boxes`) and compared with what was built (`plane_file::same_records`). The records are quantised
+//! against the centre `0.5 * (lo + hi)`; a reader that placed the cells by `L + (g + 0.5) * H` instead decodes other
+//! planes wherever the two differ in their bits. They seldom do: the level's corner and cell size are f32, so in f64
+//! `L + g * H`, `lo + H`, `0.5 * (lo + hi)` and `L + (g + 0.5) * H` are exact for any ordinary corner (0 of 72 cells
+//! differ with the corner -1.013 and H 0.3, whatever H is). They differ only where an f64 sum rounds, which needs a
+//! corner within about 1e-8 * H of 0 on that axis; the scene's x corner is -2.33e-12, where g = 3, 6 and 13 differ
+//! (counted by the same arithmetic in plain f64), and the fold sits at x 1..4 inside it. The test asserts the scene
+//! can tell the two apart before it relies on it.
 
 use alice_sdf::sheet_field::build::{level_from_fn, sheet};
 use alice_sdf::sheet_field::kink::KinkSheet;
@@ -45,7 +49,11 @@ fn fold(phi: f64) -> (Vec<DVec3>, Vec<[u32; 3]>, Vec<[u32; 2]>) {
 
 #[test]
 fn records_written_and_read_back_on_the_level_index_are_the_built_ones() {
-    let (v, f, rim) = fold(20f64.to_radians());
+    let (mut v, f, rim) = fold(20f64.to_radians());
+    // the fold at x 1..4, inside the level whose x corner is near 0
+    for p in &mut v {
+        p.x += 1.0;
+    }
     let geom = SheetGeom {
         verts: &v,
         faces: &f,
@@ -57,7 +65,7 @@ fn records_written_and_read_back_on_the_level_index_are_the_built_ones() {
     let ks = KinkSheet::from_geom(&geom);
     let tris: Vec<u32> = (0..f.len() as u32).collect();
     let segs: Vec<u32> = (0..rim.len() as u32).collect();
-    let lo_l = Vec3::new(-1.013, -1.021, -1.007);
+    let lo_l = Vec3::new(-2.33e-12, -1.021, -1.007);
     let lv = level_from_fn(
         lo_l,
         H,
