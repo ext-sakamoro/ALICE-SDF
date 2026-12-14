@@ -114,6 +114,27 @@ thread_local! {
     static REACH_ZERO_REFUSALS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+thread_local! {
+    static ROOT_WORK: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// Count one cell walk (`calls`) and `samples` evaluations of the exact `s` by the cell root search (diagnostic only;
+/// never read by the march).
+pub(crate) fn count_root_work(calls: usize, samples: usize) {
+    ROOT_WORK.with(|c| {
+        let (a, b) = c.get();
+        c.set((a + calls, b + samples));
+    });
+}
+
+/// This thread's (cell walks, exact `s` evaluations by the cell root search) since the last call, and reset them: the
+/// cost the restart after an empty-face refusal saves (a walk that stopped there is walked again from the next floor
+/// step).
+#[must_use]
+pub fn take_root_work() -> (usize, usize) {
+    ROOT_WORK.with(|c| c.replace((0, 0)))
+}
+
 /// Count one accepted bisected crossing on `path` (diagnostic only; never read by the march).
 pub(crate) fn count_bracket_accept(path: BracketPath) {
     BRACKET_ACCEPTS.with(|c| {
