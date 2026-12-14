@@ -272,9 +272,11 @@ jobs:
           cargo test --lib --features "gpu,gpu-mesh" test_gpu_ -- --nocapture --test-threads=1 2>&1 | tee gpu-unit.log
           python3 scripts/gpu_test_count.py gpu-unit.log --ran 0
 
+      # --no-fail-fast: `--tests` also runs the lib's unit tests, and cargo stops at the first failing target, so a
+      # red lib test kept every integration target from running; with it every target runs and the step stays red
       - name: Test (integration)
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: cargo test --tests
+        run: cargo test --tests --no-fail-fast
 
       # ALICE-Law G4 / G6: the bit-exact goldens and the semantics identifier, counted so a
       # renamed test, an #[ignore] or a filter that stops matching cannot pass with 0 tests
