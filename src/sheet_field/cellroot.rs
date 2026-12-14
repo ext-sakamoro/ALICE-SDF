@@ -57,6 +57,9 @@ struct Cell {
     masked: bool,
 }
 
+/// A record cell's place in the level index (level, active brick, cell).
+type RecordKey = (usize, usize, usize);
+
 /// `p(u) = c[0] + c[1] u + c[2] u^2 + c[3] u^3`.
 fn eval(c: &[f64; 4], u: f64) -> f64 {
     ((c[3] * u + c[2]) * u + c[1]) * u + c[0]
@@ -173,10 +176,22 @@ impl Sheet {
         rule: ValidRule,
     ) -> ExactRoot {
         let sub = h / 512.0;
+        // a record cell answers for every sample whose exact point lies in its closed box ([`Self::record_owner`]),
+        // its exit face included: a sample on the face whose f32 point rounds into the next record cell would read
+        // that cell's record, whose root (within 2 position_bound of this one's, on the far side of the face) the
+        // bisection could then return before this cell's own earlier root. The face between the two is the walk's
+        // face rule, after this cell
+        let key = self.record_key_at(o + d * ta as f32);
         // the exact (s, distance) in an s cell; past the cell (a sample that rounds into a cell that is not an s cell)
         // the sheet's own sample (s, and |g| as the distance bound), so the last sub-step's sign change is still seen
         let ev = |t: f64| {
             let p = o + d * t as f32;
+            if let Some(v) = self
+                .record_owner(key, o, d, t)
+                .and_then(|k| self.record_value_in(k, p))
+            {
+                return (v.s, v.reach);
+            }
             self.exact_s_here(p).map_or_else(
                 || {
                     let c = self.sample_geom(p, rule);
@@ -215,10 +230,19 @@ impl Sheet {
                 // ruling 12: a sign change whose bracket touches an empty box of a record cell is the empty box's
                 // +bd against a leaf's s, never a crossing; it is refused and the search goes on from the far end
                 // of the bracket with that end's sign (the leaf's own root is then found inside the leaf)
-                if self.record_empty_at(o + d * l as f32) || self.record_empty_at(o + d * r as f32)
-                {
+                let empty = |t: f64| {
+                    let p = o + d * t as f32;
+                    self.record_owner(key, o, d, t)
+                        .and_then(|k| self.record_value_in(k, p))
+                        .is_some_and(|v| !v.leaf)
+                };
+                let accepted = self.record_owner(key, o, d, f64::from(tm)).map_or_else(
+                    || self.crossing_accepted(o + d * tm, rule),
+                    |k| self.record_accepts_in(k, o + d * tm),
+                );
+                if empty(l) || empty(r) {
                     super::plane_march::count_empty_face_refusal();
-                } else if self.crossing_accepted(o + d * tm, rule) {
+                } else if accepted {
                     break ExactRoot::Root(tm);
                 }
             }
@@ -254,7 +278,8 @@ impl Sheet {
         let tend = f64::from(tb);
         let mut ambiguous = 0u32;
         // the previous cell's exit: (t, s) there, for a sign change across the face
-        let mut prev: Option<(f64, f64)> = None;
+        // and the previous cell's record key (`None`: not a record cell), so its side of the face reads its own record
+        let mut prev: Option<(f64, f64, Option<RecordKey>)> = None;
         // the span ended on a cell face (the last cell's exit is at or before the span's end and `t` is just past it):
         // the walk enters that one next cell for its face rule only (no root is searched in it), so a jump across the
         // face (an s cell next to an interpolated cell) can't fall between two walks
@@ -264,7 +289,7 @@ impl Sheet {
         let mut last_hair = 0.0f64;
         for _ in 0..CELL_WALK_CAP {
             if t >= tend {
-                if past_end || !prev.is_some_and(|(tp, _)| tp <= tend + last_hair) {
+                if past_end || !prev.is_some_and(|(tp, _, _)| tp <= tend + last_hair) {
                     return Walk::Clear(ambiguous);
                 }
                 past_end = true;
@@ -316,14 +341,22 @@ impl Sheet {
             // an s cell ([`super::kink`]): s is the exact value from the cell's triangles, not the cubic of the corners
             if let Some((s_in, _)) = self.exact_s_here(p) {
                 let s_in = f64::from(s_in);
-                if let Some((tp, sp)) = prev {
+                // this cell's record key: the cell the entry point looks up (the same lookup that read s_in)
+                let key = self.record_key_at(p);
+                let empty_in = |k: Option<(usize, usize, usize)>, q: Vec3| {
+                    k.map_or_else(
+                        || self.record_empty_at(q),
+                        |k| self.record_value_in(k, q).is_some_and(|v| !v.leaf),
+                    )
+                };
+                if let Some((tp, sp, kp)) = prev {
                     if (sp < 0.0) != (s_in < 0.0)
                         && sp.abs() <= f64::from(JUMP_S)
                         && s_in.abs() <= f64::from(JUMP_S)
                     {
                         // ruling 12: refused when either side is an empty box of a record cell; the walk then
                         // searches this cell from its entry with the entry's own sign (exact_cell_root below)
-                        if self.record_empty_at(o + d * tp as f32) || self.record_empty_at(p) {
+                        if empty_in(kp, o + d * tp as f32) || empty_in(key, p) {
                             super::plane_march::count_empty_face_refusal();
                             super::plane_march::count_walk_face_refusal();
                         } else {
@@ -350,14 +383,14 @@ impl Sheet {
                     }
                 };
                 let tn = t + u_exit * cell.h;
-                prev = s_exit.map(|se| (tn, se));
+                prev = s_exit.map(|se| (tn, se, key));
                 last_hair = hair(tn);
                 t = tn + last_hair;
                 continue;
             }
             let cu = cubic(&cell.corners, q0, e);
             let s_in = eval(&cu, 0.0);
-            if let Some((tp, sp)) = prev {
+            if let Some((tp, sp, _)) = prev {
                 if (sp < 0.0) != (s_in < 0.0)
                     && sp.abs() <= f64::from(JUMP_S)
                     && s_in.abs() <= f64::from(JUMP_S)
@@ -368,7 +401,7 @@ impl Sheet {
                     }
                 }
             }
-            prev = Some((t + u_exit * cell.h, eval(&cu, u_exit)));
+            prev = Some((t + u_exit * cell.h, eval(&cu, u_exit), None));
             if !cell.masked && !past_end {
                 match first_root(&cu, u_end) {
                     Some(Ok(u)) => {

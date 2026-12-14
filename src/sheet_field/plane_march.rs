@@ -339,6 +339,16 @@ impl PlaneSheet {
         self.cells.is_empty()
     }
 
+    /// The box of the record cell `(level, brick, cell)`, if it is stored.
+    #[must_use]
+    pub fn cell_box(&self, level: usize, brick: usize, cell: usize) -> Option<(DVec3, DVec3)> {
+        let i = self
+            .cells
+            .binary_search_by_key(&(level, brick, cell), |c| c.key)
+            .ok()?;
+        Some((self.cells[i].lo, self.cells[i].hi))
+    }
+
     /// The record value at `p` when (level, brick, cell) is a record cell; `None` otherwise.
     #[must_use]
     pub fn value_at(
