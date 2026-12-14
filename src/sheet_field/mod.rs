@@ -556,6 +556,26 @@ impl Sheet {
         self.exact_s_kink(p)
     }
 
+    /// The march's acceptance of a sign change bisected to `[pa, pb]` with midpoint `pm` (ruling 12): refused (and
+    /// counted) when either end lies in an empty box of a record cell, the empty box's `+bd` against a leaf's `s` being
+    /// no crossing; otherwise [`Self::crossing_inside`] at the midpoint.
+    fn bracket_crossing_inside(&self, pa: Vec3, pb: Vec3, pm: Vec3, rule: ValidRule) -> bool {
+        if self.record_empty_at(pa) || self.record_empty_at(pb) {
+            plane_march::count_empty_face_refusal();
+            return false;
+        }
+        self.crossing_inside(pm, rule)
+    }
+
+    /// Whether `p` lies in an empty box of a record cell (no face crosses it: `s` there is `+bd`, see [`plane_march`]).
+    pub(crate) fn record_empty_at(&self, p: Vec3) -> bool {
+        self.planes.as_ref().is_some_and(|ps| {
+            self.lookup(p, 0)
+                .and_then(|c| ps.value_at(c.at.0, c.at.1, c.at.2, p.as_dvec3()))
+                .is_some_and(|v| !v.leaf)
+        })
+    }
+
     #[cfg(feature = "triangle-cells")]
     fn exact_s_kink(&self, p: Vec3) -> Option<(f32, f32)> {
         let ks = self.kink.as_ref()?;
@@ -576,6 +596,15 @@ impl Sheet {
     }
 
     fn crossing_inside(&self, p: Vec3, rule: ValidRule) -> bool {
+        // in a record cell the record's own acceptance (|s| <= tau_s, d_b <= EPS_SEAM; tau_s is the march's JUMP_S):
+        // the level's d_b step belongs to the trilinear nodes, not to the record
+        if let Some(ps) = &self.planes {
+            if let Some(ok) = self.lookup(p, 0).and_then(|c| {
+                ps.accepts_at(c.at.0, c.at.1, c.at.2, p.as_dvec3(), f64::from(JUMP_S))
+            }) {
+                return ok;
+            }
+        }
         let c = self.sample_geom(p, rule);
         c.inside && !c.masked && c.s.abs() <= JUMP_S && c.db <= 0.5 * c.db_step
     }
@@ -1113,7 +1142,14 @@ impl SheetField {
                     }
                 }
                 let tm = f32::midpoint(a, b);
-                if sh.crossing_inside(origin + dir * tm, self.rule) && tm < thit {
+                if tm < thit
+                    && sh.bracket_crossing_inside(
+                        origin + dir * a,
+                        origin + dir * b,
+                        origin + dir * tm,
+                        self.rule,
+                    )
+                {
                     thit = tm;
                     khit = k;
                 }
@@ -1237,7 +1273,12 @@ impl SheetField {
                                 }
                             }
                             let tm = f32::midpoint(a, b);
-                            if sh.crossing_inside(point_at(origin, dir, tm), self.rule) {
+                            if sh.bracket_crossing_inside(
+                                point_at(origin, dir, a),
+                                point_at(origin, dir, b),
+                                point_at(origin, dir, tm),
+                                self.rule,
+                            ) {
                                 if tm < thit {
                                     thit = tm;
                                     khit = k;
@@ -1285,7 +1326,12 @@ impl SheetField {
                                 }
                                 let tm = f32::midpoint(a, b);
                                 if tm < thit
-                                    && sh.crossing_inside(point_at(origin, dir, tm), self.rule)
+                                    && sh.bracket_crossing_inside(
+                                        point_at(origin, dir, a),
+                                        point_at(origin, dir, b),
+                                        point_at(origin, dir, tm),
+                                        self.rule,
+                                    )
                                 {
                                     thit = tm;
                                     khit = k;
@@ -1314,7 +1360,14 @@ impl SheetField {
                     }
                 }
                 let tm = f32::midpoint(a, b);
-                if sh.crossing_inside(point_at(origin, dir, tm), self.rule) && tm < thit {
+                if tm < thit
+                    && sh.bracket_crossing_inside(
+                        point_at(origin, dir, a),
+                        point_at(origin, dir, b),
+                        point_at(origin, dir, tm),
+                        self.rule,
+                    )
+                {
                     thit = tm;
                     khit = k;
                     by_hit = DecidedBy::EndSign;

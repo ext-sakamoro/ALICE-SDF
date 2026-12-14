@@ -22,7 +22,9 @@ use alice_sdf::sheet_field::plane_cell::{
     build_cell, child_box, Built, Face, PlaneRecord, D_B_OUTSIDE, EPS_SEAM,
 };
 use alice_sdf::sheet_field::plane_file::{sheet_cells, write_aspl, AsplFile, AsplSheet};
-use alice_sdf::sheet_field::plane_march::{attach_planes, tree_value, EvalSource};
+use alice_sdf::sheet_field::plane_march::{
+    attach_planes, take_empty_face_refusals, tree_value, EvalSource,
+};
 use alice_sdf::sheet_field::{MarchResult, Sheet, SheetField, ValidRule, BRICK, JUMP_S};
 use glam::{DVec3, Vec3};
 
@@ -60,6 +62,12 @@ struct Scene {
 }
 
 fn scene(phi_deg: f64) -> Scene {
+    scene_db(phi_deg, None)
+}
+
+/// [`scene`] with the level's trilinear d_b channel set to `db` everywhere when given (a constant row quantises to a
+/// d_b step of 0); the records are built from the faces and rims as before.
+fn scene_db(phi_deg: f64, db: Option<f32>) -> Scene {
     let (v, f, rim) = fold(phi_deg.to_radians());
     let geom = SheetGeom {
         verts: &v,
@@ -78,8 +86,8 @@ fn scene(phi_deg: f64) -> Scene {
         [3, 2, 2],
         |_c, _e| true,
         |p| {
-            let (s, db, _) = ks.eval_all(p.as_dvec3(), &tris, &segs).expect("faces");
-            vec![s as f32, db as f32]
+            let (s, d, _) = ks.eval_all(p.as_dvec3(), &tris, &segs).expect("faces");
+            vec![s as f32, db.unwrap_or(d as f32)]
         },
     )
     .expect("level");
@@ -356,7 +364,8 @@ fn tree_value_on_a_split_tree_is_the_brute_force_leaf() {
 #[test]
 fn samples_in_record_cells_are_tagged_record_and_empty_boxes_never_accept() {
     let (mut tagged, mut empty_pts) = (0usize, 0usize);
-    for phi in [20.0, 60.0, 120.0, -60.0] {
+    // -135: the concave fold whose records split, so the trees hold empty boxes
+    for phi in [20.0, 60.0, 120.0, -60.0, -135.0] {
         let sc = scene(phi);
         let sh = with_planes(&sc);
         for (_, lo, hi, tree) in stored_cells(&sc) {
@@ -385,6 +394,7 @@ fn samples_in_record_cells_are_tagged_record_and_empty_boxes_never_accept() {
         }
     }
     assert!(tagged > 0, "0 samples tagged");
+    assert!(empty_pts > 0, "0 samples in empty boxes");
     println!("record march: {tagged} samples tagged Record, {empty_pts} in empty boxes");
 }
 
@@ -408,35 +418,43 @@ fn reference_first_accept(
             (*lo, *hi, all)
         })
         .collect();
-    // (s, whether a crossing there is accepted): a record leaf by its record (|s| <= JUMP_S, d_b <= EPS_SEAM), an empty
-    // box never, elsewhere the march's acceptance of the trilinear sample (unmasked, |s| <= JUMP_S, d_b <= step / 2)
-    let value = |t: f64| -> (f64, bool) {
+    // (s, whether a crossing there is accepted, whether x is in an empty box): a record leaf by its record (|s| <=
+    // JUMP_S, d_b <= EPS_SEAM), an empty box never, elsewhere the march's acceptance of the trilinear sample (unmasked,
+    // |s| <= JUMP_S, d_b <= step / 2)
+    let value = |t: f64| -> (f64, bool, bool) {
         let x = o.as_dvec3() + d.as_dvec3() * t;
         for (lo, hi, all) in &leaf_sets {
             if x.cmpge(*lo).all() && x.cmplt(*hi).all() {
                 let (blo, bhi, rec) = brute_leaf(all, x, *hi);
                 return match rec {
+                    // the record's acceptance (design §3, PlaneRecord::accepts): |s| <= tau_s, d_b <= EPS_SEAM
                     Some(r) => {
                         let s = r.s(x);
-                        (s, s.abs() <= f64::from(JUMP_S) && r.d_b(x) <= EPS_SEAM)
+                        (
+                            s,
+                            s.abs() <= f64::from(JUMP_S) && r.d_b(x) <= EPS_SEAM,
+                            false,
+                        )
                     }
-                    None => ((x - blo).min(bhi - x).min_element(), false),
+                    None => ((x - blo).min(bhi - x).min_element(), false, true),
                 };
             }
         }
         let s = sh.sample(x.as_vec3(), ValidRule::CellV1);
         let ok = s.inside && !s.masked && s.s.abs() <= JUMP_S && s.db <= 0.5 * s.db_step;
-        (f64::from(if s.inside { s.s } else { s.g }), ok)
+        (f64::from(if s.inside { s.s } else { s.g }), ok, false)
     };
     let n = (tmax / dt) as usize;
-    let mut prev = value(0.0).0;
+    let (mut prev, _, mut prev_empty) = value(0.0);
     for i in 1..=n {
         let t = i as f64 * dt;
-        let cur = value(t).0;
-        if (prev < 0.0) != (cur < 0.0) && value(t - 0.5 * dt).1 {
+        let (cur, _, cur_empty) = value(t);
+        // ruling 12: a sign change with either step end in an empty box is the empty box's +bd against a leaf's s,
+        // never a crossing (refused wherever the midpoint falls)
+        if (prev < 0.0) != (cur < 0.0) && !prev_empty && !cur_empty && value(t - 0.5 * dt).1 {
             return Some(t - 0.5 * dt);
         }
-        prev = cur;
+        (prev, prev_empty) = (cur, cur_empty);
     }
     None
 }
@@ -668,4 +686,208 @@ fn kink_attach_refuses_a_sheet_that_holds_plane_records() {
         .expect_err("records and kink cells");
     assert!(e.to_string().contains("never both"), "{e}");
     assert!(recorded.kink.is_none());
+}
+
+/// The first hit along each ray, march against the stepped reference; returns (rays, hits) and fails on any difference.
+fn march_against_reference(sc: &Scene, rays: &[(Vec3, Vec3, f32)], label: &str) -> (usize, usize) {
+    let sh = with_planes(sc);
+    let field = SheetField::new(vec![sh.clone()], ValidRule::CellV1);
+    let dt = 1e-4 * f64::from(H);
+    let (mut hits, mut bad) = (0usize, Vec::new());
+    for &(o, d, tmax) in rays {
+        let want = reference_first_accept(sc, &sh, o, d, f64::from(tmax), dt);
+        let got = match field.march_decided(o, d, tmax).expect("decided") {
+            MarchResult::Hit(h) => Some(f64::from(h.t)),
+            MarchResult::Miss => None,
+            MarchResult::Undecided => panic!("{label}: undecided"),
+        };
+        match (want, got) {
+            (Some(w), Some(g)) if (w - g).abs() <= dt + f64::from(f32::EPSILON) * 4.0 => hits += 1,
+            (None, None) => {}
+            (w, g) => bad.push(format!(
+                "{label} o {o:?} d {d:?}: reference {w:?}, march {g:?}"
+            )),
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "{label}: {} of {} rays differ:\n{}",
+        bad.len(),
+        rays.len(),
+        bad.join("\n")
+    );
+    (rays.len(), hits)
+}
+
+// ruling 13 (the step is min(|s|, bd), a lower bound of the distance to the leaf's zero set): rays that cross the
+// fold's crease a short way past its line pass through the thin wedge between the two faces, so their first hit is
+// followed within a small fraction of a cell by a second crossing. A step larger than |s| (sqrt(s^2 + bd^2), say) jumps
+// both crossings and the sign it sees at the far end is the sign it left: the hit is lost. The reference steps at
+// 1e-4 h; the rays where the two crossings lie within h / 8 are counted and must exist
+#[test]
+fn grazing_rays_through_the_crease_wedge_keep_their_first_hit() {
+    let (mut rays_all, mut hits_all, mut thin) = (0usize, 0usize, 0usize);
+    let dt = 1e-4 * f64::from(H);
+    for phi in [20.0f64, 60.0, -60.0, -135.0] {
+        let sc = scene(phi);
+        let sh = with_planes(&sc);
+        // the wedge's bisector in the y-z plane, both ways (the faces' wedge and the opposite one)
+        let half = (0.5 * phi).to_radians();
+        let mut rays = Vec::new();
+        for flip in [1.0f64, -1.0] {
+            let bis = DVec3::new(0.0, dcos(half), dsin(half)) * flip;
+            let across = DVec3::new(0.0, -bis.z, bis.y);
+            for off in [0.004f64, 0.012, 0.03] {
+                for x0 in [0.9f64, 1.7] {
+                    // a ray across the bisector at `off` from the crease, from 0.4 to one side to 0.4 to the other
+                    let c = DVec3::new(x0, 0.0, 0.0) + bis * off;
+                    let o = c - across * 0.4;
+                    rays.push((o.as_vec3(), across.as_vec3(), 0.8f32));
+                }
+            }
+        }
+        for &(o, d, tmax) in &rays {
+            if let Some(w) = reference_first_accept(&sc, &sh, o, d, f64::from(tmax), dt) {
+                let o2 = o + d * (w + dt) as f32;
+                if let Some(w2) = reference_first_accept(&sc, &sh, o2, d, f64::from(tmax) - w, dt) {
+                    if w2 + dt < f64::from(H) / 8.0 {
+                        thin += 1;
+                    }
+                }
+            }
+        }
+        let (r, h) = march_against_reference(&sc, &rays, &format!("crease wedge {phi}"));
+        rays_all += r;
+        hits_all += h;
+    }
+    println!("record march crease wedge: {rays_all} rays agree with the reference ({hits_all} hits, {thin} with a second crossing within h/8)");
+    assert!(hits_all > 0, "0 hits");
+    assert!(
+        thin > 0,
+        "no ray crosses the wedge twice within h/8 (the step bound is not exercised)"
+    );
+}
+
+// ruling 12 (an empty box reads s = +bd and never accepts): rays along the axes through points in the empty boxes of
+// the concave fold's split records cross an empty box's face into a record leaf where s < 0; the march bisects that
+// sign change and refuses it (counted), and its first hit agrees with the reference, which never accepts in an empty
+// box. An empty box that read s < 0 or accepted would hit at the face
+#[test]
+fn rays_across_empty_box_faces_refuse_the_spurious_crossing() {
+    let sc = scene(-135.0);
+    let mut starts = Vec::new();
+    for (_, lo, hi, tree) in stored_cells(&sc) {
+        let mut all = Vec::new();
+        leaves(&tree, lo, hi, &mut all);
+        for (blo, bhi, rec) in all {
+            if rec.is_none() && starts.len() < 6 {
+                starts.push(0.5 * (blo + bhi));
+            }
+        }
+    }
+    assert!(!starts.is_empty(), "no empty box in the scene's records");
+    let mut rays = Vec::new();
+    for x in &starts {
+        for dir in [
+            DVec3::X,
+            DVec3::Y,
+            DVec3::Z,
+            -DVec3::X,
+            -DVec3::Y,
+            -DVec3::Z,
+        ] {
+            // start 0.1 before the box, inside the level (outside it the walk steps by the band bound, max(box
+            // distance, 3 coarse cells), which this fixture level, with surface near its boundary, does not honour)
+            rays.push(((*x - dir * 0.1).as_vec3(), dir.as_vec3(), 0.4f32));
+        }
+    }
+    let _ = take_empty_face_refusals();
+    let (rays_n, hits) = march_against_reference(&sc, &rays, "empty box faces");
+    let refused = take_empty_face_refusals();
+    println!("record march empty box faces: {rays_n} rays from {} empty boxes agree with the reference ({hits} hits), {refused} crossings refused at an empty box's face", starts.len());
+    assert!(
+        refused > 0,
+        "no crossing refused at an empty box's face (the rule is not exercised)"
+    );
+}
+
+// a record crossing is accepted by the record (design §3, PlaneRecord::accepts: |s| <= tau_s, d_b <= EPS_SEAM), not by
+// the level's trilinear d_b step: in a brick whose d_b row is constant (step 0) a ray 0.005 past the rim of the fold's
+// face z = 0 (d_b = 0.005 <= EPS_SEAM) hits that face at z = 0, and a ray 0.03 past it (d_b > EPS_SEAM) misses. A
+// march that accepted a record crossing by d_b <= step / 2 would refuse the first (0.005 > 0)
+#[test]
+fn a_record_crossing_past_the_rim_within_eps_seam_is_accepted_where_the_db_step_is_zero() {
+    let sc = scene_db(60.0, Some(-1.0));
+    let sh = with_planes(&sc);
+    let field = SheetField::new(vec![sh.clone()], ValidRule::CellV1);
+    let d = Vec3::new(0.0, 0.0, -1.0);
+    let o = Vec3::new(-0.005, 0.5, 0.4);
+    let at = Vec3::new(-0.005, 0.5, 0.0);
+    let smp = sh.sample(at, ValidRule::CellV1);
+    assert_eq!(smp.source, EvalSource::Record);
+    assert_eq!(smp.db_step, 0.0, "the brick's d_b step");
+    assert!(
+        smp.db > 0.0 && f64::from(smp.db) <= EPS_SEAM,
+        "d_b at the crossing {}",
+        smp.db
+    );
+    let hit = match field.march_decided(o, d, 0.8).expect("decided") {
+        MarchResult::Hit(h) => h.t,
+        other => panic!("0.005 past the rim: {other:?}"),
+    };
+    // oracle: the face z = 0, 0.4 below the origin (the record's plane, quantised: within 2^-12 of a cell)
+    assert!((hit - 0.4).abs() <= H / 4096.0, "hit at t {hit}");
+    let far = Vec3::new(-0.03, 0.5, 0.4);
+    let smp = sh.sample(Vec3::new(-0.03, 0.5, 0.0), ValidRule::CellV1);
+    assert_eq!(smp.source, EvalSource::Record);
+    assert!(
+        f64::from(smp.db) > EPS_SEAM,
+        "d_b 0.03 past the rim {}",
+        smp.db
+    );
+    assert!(
+        matches!(
+            field.march_decided(far, d, 0.8).expect("decided"),
+            MarchResult::Miss
+        ),
+        "0.03 past the rim must miss"
+    );
+    println!(
+        "record march rim seam: hit at t {hit} 0.005 past the rim (d_b step 0), miss 0.03 past"
+    );
+}
+
+// ruling 12 on the walk (an empty-face sign change is refused and the leaf's own root is searched from the face): the
+// concave fold's ray that runs 3e-8 beside an empty box's face (x = -0.0005, a depth-3 split plane) and enters a record
+// leaf where s = -0.0166 (|s| <= tau_s, d_b <= EPS_SEAM, so the record alone would accept there) must hit the face
+// z = y at the stepped reference's t, from every start along it: a walk that accepted at the empty face hits early
+// (t 0.4125), one that stopped after the refusal misses
+#[test]
+fn the_ray_beside_an_empty_box_hits_the_leaf_root_from_every_start() {
+    let sc = scene(-135.0);
+    let sh = with_planes(&sc);
+    let field = SheetField::new(vec![sh.clone()], ValidRule::CellV1);
+    // inside the level (z >= -1.007): outside it the walk steps by the band bound, which this fixture does not honour
+    let o = Vec3::new(-0.000_499_971_2, -0.6835, -0.9);
+    let d = Vec3::Z;
+    let dt = 1e-4 * f64::from(H);
+    let want = reference_first_accept(&sc, &sh, o, d, 0.4, dt).expect("the reference hits");
+    let mut got = Vec::new();
+    for t0 in [0.0f32, 0.1, 0.19] {
+        let t = match field
+            .march_decided(o + d * t0, d, 0.4 - t0)
+            .expect("decided")
+        {
+            MarchResult::Hit(h) => f64::from(t0) + f64::from(h.t),
+            other => panic!("from t0 {t0}: {other:?}"),
+        };
+        assert!(
+            (t - want).abs() <= dt + 4.0 * f64::from(f32::EPSILON),
+            "from t0 {t0}: march {t}, reference {want}"
+        );
+        got.push((t0, t));
+    }
+    let spread = got.iter().map(|g| g.1).fold(f64::NEG_INFINITY, f64::max)
+        - got.iter().map(|g| g.1).fold(f64::INFINITY, f64::min);
+    println!("record march beside an empty box: reference {want}, march {got:?}, spread over starts {spread:e}");
 }
