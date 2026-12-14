@@ -244,6 +244,7 @@ jobs:
 
       # 主要ビルド (retry あり、本番 HTTP/2 errror 耐性)
       - name: Build (default)
+        id: build
         uses: nick-fields/retry@v4
         with:
           timeout_minutes: 30
@@ -251,17 +252,20 @@ jobs:
           command: cargo build --lib
 
       - name: Test (core)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: cargo test --lib
 
       # Hard gate since 1.11.0: this used to be continue-on-error, which
       # made the transpiler unit tests a dead gate (external review 2026-09-15).
       - name: Test (shader transpilers + texture-fit lib tests)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: cargo test --lib --features "glsl,hlsl,gpu,texture-fit"
 
       # The GPU unit tests on this runner: how many ran and how many skipped (and
       # why), in the log; a runner without a device skips them, the lavapipe job
       # (gpu-parity) requires all six to run
       - name: GPU unit tests (ran / skipped, reported)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -269,11 +273,13 @@ jobs:
           python3 scripts/gpu_test_count.py gpu-unit.log --ran 0
 
       - name: Test (integration)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: cargo test --tests
 
       # ALICE-Law G4 / G6: the bit-exact goldens and the semantics identifier, counted so a
       # renamed test, an #[ignore] or a filter that stops matching cannot pass with 0 tests
       - name: Test (goldens and the semantics identifier, counted)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -285,12 +291,14 @@ jobs:
 
       # feature-gated integration oracles (svo: tests/test_svo_query_oracle.rs)
       - name: Test (integration, feature-gated oracles — svo / texture-fit)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: cargo test --features "svo,texture-fit" --test test_svo_query_oracle --test test_texture_fit_oracle
 
       # ALICE-Law G8: the whole texts the examples write (shaders and the generated Rust) carry
       # the semantics identifier and their fragments carry none (tests/test_g8_example_text.rs),
       # counted so a feature set that drops the file cannot pass with 0 tests
       - name: Test (the examples' whole text carries the semantics identifier)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -301,12 +309,14 @@ jobs:
       # Runs on every matrix OS so the x86_64 and aarch64 legs both assert the
       # one ordered rule (the arch split this guards lives in `f32::max` itself).
       - name: Test (min/max signed-zero Law parity)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: cargo test --features "jit,svo" --test test_minmax_signed_zero_probe
 
       # HexPrism's hex_radius is the apothem on every CPU backend (tree / compiled / JIT) and in the
       # text of each shader helper (tests/test_hex_prism_apothem.rs); the features compile every arm,
       # counted so a feature set that drops the file cannot pass with 0 tests
       - name: Test (HexPrism hex_radius is the apothem on every backend)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -317,6 +327,7 @@ jobs:
       # key order); no other lib test step builds svo, so without this it never runs. The count
       # check fails when the filter matches fewer than the module's 2 tests (1 of them svo-gated)
       - name: Test (svo-gated lib tests of the unordered map)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -335,18 +346,21 @@ jobs:
       # ⚠️ 1 行で書く (matrix に windows-latest があり既定 shell は pwsh、
       #    バックスラッシュ行継続は ParserError になる)
       - name: Test (integration, analytic oracles — aaa) [T4]
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: cargo test --features "aaa,image,codec,texture-fit" --test test_gi_volume_oracle --test test_terrain_destruction_oracle --test test_svo_api_oracle --test test_volume_api_oracle --test test_terrain_api_oracle --test test_gi_api_oracle --test test_destruction_api_oracle --test test_provenance
       # the SVO chunk's semantics identifier (tests/test_provenance.rs, *svo_chunk*, gated on svo):
       # counted on their own so a feature set without svo cannot drop them to 0 unnoticed
       # the Nanite HLSL material's semantics identifier (tests/test_provenance.rs,
       # nanite_hlsl_material_*, gated on hlsl): counted on its own for the same reason
       - name: Test (provenance of the Nanite HLSL material — hlsl)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
           cargo test --features hlsl --test test_provenance nanite_hlsl_material 2>&1 | tee provenance-hlsl.log
           python3 scripts/libtest_count.py provenance-hlsl.log --min 1 --what "Nanite HLSL material provenance tests (hlsl)"
       - name: Test (provenance of the SVO chunk — svo)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -358,16 +372,19 @@ jobs:
       # 2026-10-04 まで下の 2 file (計 28 本) は 3 OS すべてで 0 本実行だった。
       # 繋ぎ忘れは scripts/ci_test_coverage_check.py (wiring-guard job) が red にする。
       - name: Test (integration, physics bridge determinism oracle)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: cargo test --features physics --test test_physics_bridge_determinism
 
       # LiveSdf: one shape for the physics world (collider + participant) and the chunked mesh
       - name: Test (integration, live SDF oracle — physics)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: cargo test --features physics --test test_live_sdf_oracle --test test_live_sdf_closed_loop
 
       # With `physics`, alice-physics brings its own alice-det-math: the build must still
       # hold one version (two would be two implementations of every function), and the
       # SIMD-JIT's own range reduction must still match the scalar functions there.
       - name: det-math is one version with physics, and the JIT matches it
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: bash
         run: |
           n=$(cargo tree --features "jit,physics" -i alice-det-math -e normal --prefix none | grep -cE '^alice-det-math v')
@@ -380,7 +397,7 @@ jobs:
       # with every feature, all targets; 0 glam packages seen fails. Linux only: the
       # resolved feature set does not depend on the host
       - name: glam fast-math feature is off (oracle, then the resolved graph)
-        if: runner.os == 'Linux'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (runner.os == 'Linux') }}
         run: |
           python3 scripts/test_glam_feature_check.py
           python3 scripts/glam_feature_check.py
@@ -393,13 +410,14 @@ jobs:
       # `bincode1::` are exactly asp_bridge.rs and io/asdf.rs. Linux only: the resolved graph does not
       # depend on the host
       - name: bincode in no feature set, alice-serial only behind asdf (oracle, then the resolved graph)
-        if: runner.os == 'Linux'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (runner.os == 'Linux') }}
         run: |
           python3 scripts/test_bincode_reach_check.py
           python3 scripts/bincode_reach_check.py
 
       # naga の parse / validate のみで GPU adapter は使わない (gpu feature は naga を引くため)
       - name: Test (integration, NPR shader validation — glsl + gpu)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: cargo test --features "glsl,gpu" --test npr_shader_validate
 
       # the transpiler's GLSL run on the CPU through a shim written from the GLSL specification
@@ -407,7 +425,7 @@ jobs:
       # law: the bell pull, the scaled value, the precise qualifier. glsl-gated (0 tests without
       # the feature) and skipped without a compiler unless ALICE_SDF_REQUIRE_CXX is set; counted
       - name: Test (GLSL on the CPU through the shim)
-        if: runner.os != 'Windows'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (runner.os != 'Windows') }}
         shell: bash
         env:
           ALICE_SDF_REQUIRE_CXX: "1"
@@ -419,21 +437,25 @@ jobs:
       # compiled::rust の出力を rustc で compile・実行し eval_compiled と to_bits で突合する
       # (file 先頭が `#![cfg(feature = "rust")]`、feature 無しでは 0 本になる)
       - name: Test (integration, Rust source emit oracle — rust)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: cargo test --features rust --test test_rust_transpiler_oracle
 
       # SdfNode variant x backend support, compared with docs/node-support.md.
       # Every feature column (jit / msl / glsl / wgsl / hlsl / rust; msl turns on gpu, which carries WGSL) is on here, so every cell is compared.
       - name: Node backend support matrix (jit + msl + glsl + hlsl + rust)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: cargo test --features jit,msl,rust,glsl,hlsl --test test_node_backend_matrix --test test_repeat_finite_copies
 
       # G3 on what the transpilers return: the node corpus through GLSL / WGSL / HLSL /
       # BlinkScript / MSL in both modes, no fused multiply-add intrinsic in the text
       - name: Shader text has no fused multiply-add (msl + glsl + hlsl + blinkscript)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: cargo test --features msl,glsl,hlsl,blinkscript --test test_shader_no_fused_multiply_add
 
       # Deep and wide trees through WGSL / GLSL / HLSL on the default test-thread stack,
       # every output's SHA-256 against the recorded list (file cfg needs gpu + glsl + hlsl)
       - name: Deep tree transpile (gpu + glsl + hlsl)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: cargo test --features gpu,glsl,hlsl --test transpile_deep_tree --test transpile_deep_nest
 
       # FFI は extern "C" の実 export symbol を叩いて native evaluator と bit 突合する。
@@ -447,10 +469,12 @@ jobs:
       # 列で比べる必要がある。
       # 戻り値の型も比べる (2026-10-18 から、宣言の戻り値の誤りは全 target で link して通るため)
       - name: Guard (extern decl vs src/ffi export, ordered types and return type)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         # 1 行の && (Windows の pwsh は複数行の native command で最後の終了コードしか見ない)
         run: python3 scripts/test_abi_decl_check.py && python3 scripts/abi_decl_check.py
 
       - name: Test (integration, FFI binding oracle)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: cargo test --features ffi --test test_binding_oracle
 
       # godot は 1,510 行に対し test 0 で、clippy からも除外されていた
@@ -458,7 +482,7 @@ jobs:
       # で覆っている。⚠️ ubuntu に限定: 他 runner での gdext build は未検証なので、
       # 確認できたら広げる。
       - name: Test (godot GDExtension, ubuntu only)
-        if: matrix.os == 'ubuntu-latest'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (matrix.os == 'ubuntu-latest') }}
         run: "cargo test --lib --features godot godot::"
 
       # HLSL / BlinkScript は naga frontend が無く、2026-09-30 まで出力文字列の検査
@@ -477,6 +501,7 @@ jobs:
       # ため。⇒ 両 main で `_setmode(0/1, _O_BINARY)` を呼ぶ形に直して再有効化した
       # (`tests/common/hlsl_cpu_shim.h` の ALICE_SDF_SET_BINARY_IO)。
       - name: Test (integration, HLSL / BlinkScript value parity)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         env:
           ALICE_SDF_REQUIRE_CXX: "1"
         run: cargo test --features "hlsl,blinkscript" --test test_hlsl_blinkscript_parity --test test_hlsl_export_oracle --test test_round_tie_parity --test test_shader_precise_temporaries
@@ -500,6 +525,7 @@ jobs:
       # `ParserError: Missing expression after unary operator '--'` で落ちる
       # (2026-09-30 実測、run 36675779379 = Linux / macOS は success で Windows のみ failure)。
       - name: Test (integration, JIT parity oracles) [T3]
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: cargo test --features jit --test test_det_parity --test test_evaluator_opcode_parity --test test_relaxed_tracing --test test_raycast_oracle --test test_round_tie_parity --test test_jit_dynamic_oracle --test test_det_near_zero_parity --test test_det_near_zero_probe --test test_jit_sincos_det --test test_law_nan_operands --test test_repeat_finite_copies
 
       # MSL は WGSL emit を naga で翻訳したもの (compiled::msl)。翻訳と binding map
@@ -508,17 +534,17 @@ jobs:
       # ALICE_SDF_REQUIRE_METAL は設定しない: runner に Metal device が無い場合は
       # skip させ、権威ある実行は Apple Silicon 実機側 (worst 8.744e-5 を実測)。
       - name: Test (MSL → Metal oracle, macOS only)
-        if: matrix.os == 'macos-latest'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (matrix.os == 'macos-latest') }}
         run: cargo test --features msl --test test_msl_metal_oracle -- --nocapture
 
       - name: update_params on the Metal engine
-        if: matrix.os == 'macos-latest'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (matrix.os == 'macos-latest') }}
         run: cargo test --features msl --test test_gpu_dynamic_shape -- --nocapture
 
       # ALICE-Law G8: the msl arms of tests/test_shader_text_provenance.rs (MslShader::from_wgsl
       # and its pinned twin, the MSL of the transpiler, the Nanite header form), counted
       - name: Test (shader text semantics identifier — msl, macOS only)
-        if: matrix.os == 'macos-latest'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (matrix.os == 'macos-latest') }}
         shell: bash
         run: |
           set -euo pipefail
@@ -531,7 +557,7 @@ jobs:
       # ALICE_SDF_REQUIRE_METAL=1 で失敗にし、cfg_attr の ignore に落ちた時 (msl が外れた等) は
       # 走った件数 0 として libtest_count.py が失敗にする
       - name: Test (GpuEvaluator on Metal does not fuse a multiply-add, macOS only)
-        if: matrix.os == 'macos-latest'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (matrix.os == 'macos-latest') }}
         shell: bash
         env:
           ALICE_SDF_REQUIRE_METAL: "1"
@@ -544,7 +570,7 @@ jobs:
       # the pipeline is created, where llvmpipe compiles the const form at the first dispatch and does
       # not finish it in 890 s; the test is ignored elsewhere, and 0 tests run fails here
       - name: GLSL const and variable arrays agree on a loft (Metal through wgpu, macOS only)
-        if: matrix.os == 'macos-latest'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (matrix.os == 'macos-latest') }}
         shell: bash
         env:
           ALICE_SDF_REQUIRE_GPU: "1"
@@ -558,7 +584,7 @@ jobs:
       # run the form before, Metal can. Ignored elsewhere; fewer than 2 tests run or a missing row
       # fails here
       - name: WGSL chunk ulp rule (Metal through wgpu, macOS only)
-        if: matrix.os == 'macos-latest'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (matrix.os == 'macos-latest') }}
         shell: bash
         env:
           ALICE_SDF_REQUIRE_GPU: "1"
@@ -572,6 +598,7 @@ jobs:
       # doctest (= rustdoc 内 ```rust ブロック) は --lib / --tests では走らない
       # ``` の文字リテラル混入で doctest が落ちるのを予防
       - name: Test (doctests)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: cargo test --doc
 
       # `GpuEvalFuture<'a>` borrows its evaluator (5.0.0): a `compile_fail`
@@ -582,6 +609,7 @@ jobs:
       # is read by scripts/libtest_count.py, which strips escape codes first
       # (CARGO_TERM_COLOR=always above; tested on coloured libtest output).
       - name: Test (doctests, GpuEvalFuture lifetime)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -593,33 +621,41 @@ jobs:
       # 一度も実行されていなかった (registry / panic sentinel / poisoned lock /
       # compiled + batch + SoA eval)。local 実測で 1653 passed / 0 failed。
       - name: Test (FFI + shaders)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: cargo test --lib --features "ffi,hlsl,glsl"
 
       - name: Build (no default features) [T0]
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: cargo build --lib --no-default-features
 
       - name: Build (JIT) [T3]
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: cargo build --lib --no-default-features --features "jit"
 
       # Bridges resolve to crates.io siblings since 1.12.0 — hard gate
       # (this step was continue-on-error against non-existent features).
       - name: Build + test (bridges physics / codec / asp / sdf-cache) [T3]
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: cargo test --lib --no-default-features --features "physics,codec,asp,sdf-cache"
 
       # unity / unreal = ffi + shader: every extern "C" fn is panic-isolated
       # (ffi_guard), so these are hard gates (continue-on-error removed 1.11.0)
       - name: Build (Unity meta) [T2]
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: cargo build --lib --no-default-features --features "unity"
 
       - name: Build (Unreal meta) [T2]
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: cargo build --lib --no-default-features --features "unreal"
 
       # Hard gate since 1.12.0 (was continue-on-error; it hid scene_composer
       # tests that built GLSL / HLSL without those transpilers enabled).
       - name: Test (AAA meta) [T4]
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: cargo test --lib --no-default-features --features "aaa"
 
       - name: Benchmark compilation check
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: cargo bench --no-run
 
   # 配線ガード: 実装したが production から呼ばれていない pub item と、理由の無い
