@@ -2008,7 +2008,9 @@ jobs:
         working-directory: bindings/threejs
         run: |
           if [ -f package.json ]; then
-            npm install --no-fund --no-audit
+            # npm ci installs exactly package-lock.json and fails when the lock is missing or out of sync
+            # with package.json, so the job no longer follows whatever the npm registry resolves that day
+            npm ci --no-fund --no-audit
           else
             echo "::warning::no package.json — skipping"
             exit 0
