@@ -191,6 +191,8 @@ struct Tally {
     /// error leaves with 4 or more independent plane groups, and of them the refused or extra-zero-set ones
     g4: u64,
     g4_refused_or_extra: u64,
+    /// error leaves where the builder merged facets of distinct mesh planes into one group and certify then failed
+    merged_fail: u64,
     /// leaves (record / empty / error) and the narrowest leaf edge seen
     leaves: u64,
     min_w: f64,
@@ -226,6 +228,7 @@ impl Tally {
         self.cells_no_side += o.cells_no_side;
         self.cells_cross += o.cells_cross;
         self.g4 += o.g4;
+        self.merged_fail += o.merged_fail;
         self.g4_refused_or_extra += o.g4_refused_or_extra;
         for i in 0..3 {
             self.agree[i] += o.agree[i];
@@ -489,6 +492,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .map(|i| faces[i].map(|k| verts[k as usize]))
                         .collect();
                     let g = plane_groups(&tris, lo, hi);
+                    if e.starts_with("merged group:") {
+                        t.merged_fail += 1;
+                    }
                     if g >= 4 {
                         t.g4 += 1;
                         if e.contains("refused") || e.contains("extra zero set") {
@@ -601,6 +607,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for r in &tot.reasons {
         println!("[plane_census] error: {r}");
     }
+    println!(
+        "[plane_census_diag] error leaves where a merged group failed certify: {}",
+        tot.merged_fail
+    );
     println!(
         "[plane_census_diag] error leaves with >= 4 plane groups (independent count): {}, of them refused or extra zero set: {}",
         tot.g4, tot.g4_refused_or_extra
