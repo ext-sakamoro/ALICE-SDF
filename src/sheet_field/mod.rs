@@ -561,9 +561,10 @@ impl Sheet {
     /// every leaf box face): refused (and counted) when either end lies in an empty box (ruling 12: the empty box's
     /// `+bd` against a leaf's `s` is no crossing), and when both ends lie in record leaves whose `s` keeps its sign
     /// across the bracket (a leaf's face, or a split plane between two leaves of one sign); otherwise
-    /// [`Self::crossing_inside`] at the midpoint. The empty-box refusal is ruling 12's literal; in the march it is
-    /// shadowed by the reach-zero refusal (a `g`-bisection of an empty box against a leaf converges inside the leaf,
-    /// whose `g` is `-0` at its face), so its own test calls it directly ([`Self::bracket_crossing_inside_hook`]).
+    /// [`Self::crossing_inside`] at the midpoint. The empty-box refusal is ruling 12's literal; in the march no bracket
+    /// with an end in an empty box reaches it (in record cells a clear walk skips the `g`-bisection fallback, and the
+    /// walk and the cell search refuse the empty box's face themselves; measured: the mutant accepting an empty end
+    /// is red only in the direct test), so its own test calls it directly ([`Self::bracket_crossing_inside_hook`]).
     fn bracket_crossing_inside(
         &self,
         pa: Vec3,
@@ -1369,7 +1370,9 @@ impl SheetField {
                             // a crossing exists when the step's ends have opposite signs, whatever the walk
                             // located: the walk only places roots, and a root it rounds past the step's end (the
                             // f32 walk on the GPU when the end lands an ulp after the surface) must not turn the
-                            // sign change into a clear step. Not in a record cell: there a clear walk means the
+                            // sign change into a clear step (the GPU f32 reason is waived for record cells while
+                            // they march on the CPU only: the GPU march of records is a later step and brings its
+                            // own rule). Not in a record cell: there a clear walk means the
                             // record s has no accepted root in the step (the walk reads the same s, and g carries
                             // its sign), so the sign change is a refused one (an empty box's face) and is skipped
                             if (gc < 0.0) != (gp < 0.0) {
