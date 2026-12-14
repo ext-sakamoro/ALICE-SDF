@@ -1043,3 +1043,48 @@ fn plain_sheet_march_digest() {
     assert!(n > 0);
     println!("plain sheet march digest: {digest:016x} over {n} marches");
 }
+
+// exact_cell_root's contract: Clear means no accepted root in the span. A span of one record cell of the fold -135 scene
+// that starts in the empty box (z < -0.707) and crosses into the leaf, whose own root is at z = -0.704: the empty
+// box's face is refused (ruling 12) and the search goes on to that root, so the answer is Root, never Clear.
+#[test]
+fn a_cell_span_with_an_empty_face_and_then_a_root_returns_the_root() {
+    let sc = scene(-135.0);
+    let sh = with_planes(&sc);
+    let (x, y) = (-0.000_499_971_2f32, -0.704f32);
+    let cells = stored_cells(&sc);
+    let inside = |z: f32| {
+        let p = DVec3::new(f64::from(x), f64::from(y), f64::from(z));
+        cells
+            .iter()
+            .position(|(_, lo, hi, _)| p.cmpge(*lo).all() && p.cmplt(*hi).all())
+    };
+    let k = inside(-0.705).expect("a record cell holds the leaf root");
+    let (lo, hi) = (cells[k].1, cells[k].2);
+    // the precondition: the same cell holds the empty box below the face
+    let z0 = (lo.z + 1e-4 * (hi.z - lo.z)) as f32;
+    assert!(z0 < -0.707, "the cell starts at {z0}, above the empty face");
+    assert_eq!(inside(z0), Some(k), "the empty box is in another cell");
+    let o = Vec3::new(x, y, z0);
+    let d = Vec3::Z;
+    let tb = (hi.z - lo.z) * (1.0 - 2e-4);
+    let dt = 1e-4 * f64::from(H);
+    let want = reference_first_accept(&sc, &sh, o, d, tb, dt).expect("the reference hits");
+    let got = sh.exact_cell_root_hook(o, d, 0.0, tb, hi.z - lo.z, ValidRule::CellV1);
+    let Some(Some(t)) = got else {
+        panic!("exact_cell_root: {got:?}, reference root at {want}");
+    };
+    assert!(
+        (f64::from(t) - want).abs() <= dt + 4.0 * f64::from(f32::EPSILON),
+        "exact_cell_root root {t}, reference {want}"
+    );
+    // the walk over the same span: the same root (its face rule or its cell search refuses the empty face)
+    let w = sh.walk_first_root_hook(o, d, 0.0, tb as f32, ValidRule::CellV1);
+    let Some(Some(tw)) = w else {
+        panic!("walk: {w:?}, reference root at {want}");
+    };
+    assert!(
+        (f64::from(tw) - want).abs() <= dt + 4.0 * f64::from(f32::EPSILON),
+        "walk root {tw}, reference {want}"
+    );
+}
