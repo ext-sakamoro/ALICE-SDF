@@ -9,8 +9,9 @@
 # baseline: any finding fails (exit 1), and nothing compared or an unreadable input fails (exit 2), as does a fetch
 # that failed or a malformed pin.
 #
-# usage: scripts/surface_claims.sh
+# usage: scripts/surface_claims.sh [REPO]   (REPO defaults to this repository; the pin is always this repository's)
 set -euo pipefail
+repo=$(cd "${1:-$(dirname "$0")/..}" && pwd)
 cd "$(dirname "$0")/.."
 
 py=$(command -v python3 || command -v python || true)
@@ -40,4 +41,4 @@ if [[ "$got" != "$checker_sum" ]]; then
   echo "scripts/surface_claims_check.py at $rev has sha256 $got, $pin says $checker_sum" >&2
   exit 2
 fi
-"$py" "$tmp/surface_claims_check.py" --repo .
+"$py" "$tmp/surface_claims_check.py" --repo "$repo"

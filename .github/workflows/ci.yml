@@ -843,7 +843,9 @@ jobs:
       # baseline: a finding, nothing compared or a failed fetch fails
       - name: ALICE-Law G15 surface claims
         shell: bash
-        run: scripts/surface_claims.sh
+        run: |
+          python3 scripts/test_surface_claims.py
+          scripts/surface_claims.sh
       # ALICE-Law G11: ALICE-Law's own self-check at the pinned revision (table, rows, shared copies, own copies
       # at their targets, manifest), on every OS of the matrix
       - name: ALICE-Law G11 self-check (the four G11 checks at the pinned revision)

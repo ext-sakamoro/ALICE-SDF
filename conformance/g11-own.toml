@@ -36,3 +36,10 @@ checker = ".github/workflows/ci.yml#- name: shader fused multiply-add guard (str
 canary = "scripts/test_shader_fma_guard.py::NegatedMultiplyAdd.test_through_a_name"
 zero = "scripts/test_shader_fma_guard.py::ComparedNothing.test_no_literal"
 shared = "n/a: scripts/shader_fma_guard.py is this repository's own"
+
+[[row]]
+gate = "G15"
+checker = "scripts/surface_claims.sh"
+canary = "law@surface-claims-pin:scripts/test_surface_claims_check.py::Comparisons.test_a_build_without_a_run_fails_for_browser"
+zero = "law@surface-claims-pin:scripts/test_surface_claims_check.py::NothingCompared.test_no_declaration_anywhere_exits_2"
+shared = "n/a: scripts/surface_claims.sh and scripts/test_surface_claims.py are this repository's own; the checker is ALICE-Law's, fetched at .github/surface-claims-pin with its SHA-256"

@@ -218,6 +218,7 @@ python3 scripts/test_g11_table.py
 scripts/g11_table.sh
 
 step "ci.yml / wiring-guard: ALICE-Law G15 surface claims (checker at .github/surface-claims-pin, no baseline)"
+python3 scripts/test_surface_claims.py
 scripts/surface_claims.sh
 
 step "ci.yml / wiring-guard: ALICE-Law G11 self-check (the four G11 checks at the pinned revision)"
