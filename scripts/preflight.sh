@@ -321,7 +321,7 @@ step "wasm: run the browser exports under node (wasm-bindgen at the locked versi
   pkg=$(mktemp -d)
   trap 'rm -rf "$pkg"' EXIT
   wasm-bindgen --target nodejs --out-dir "$pkg" "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/debug/alice_sdf.wasm"
-  ALICE_SDF_WASM_PKG="$pkg" node --test tests/wasm_node/
+  ALICE_SDF_WASM_PKG="$pkg" node --test tests/wasm_node/sdf_exports.test.mjs
 )
 
 step "vrchat-host: 7 sample C# colliders vs alice_sdf goldens (dotnet)"
