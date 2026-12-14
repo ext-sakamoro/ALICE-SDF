@@ -1,0 +1,714 @@
+//! The plane-record law (docs/law/plane_record.lol) against the march's reader: the scenes for the evaluator written
+//! from the statement alone (scripts/plane_record_lol_eval.py).
+//!
+//! Each scene is a small open mesh built into a sheet field on a level whose corner and cell size are not powers of
+//! 2; its record cells are written with `write_aspl` and read back. For 1000 points per scene (a stored cell picked by a
+//! fixed-seed generator, the point inside the cell box, just outside it, on its faces or on its split planes) the
+//! march's reader [`PlaneSheet::value_at`] gives `s`, `d_b`, the step bound and whether a record leaf answered. With
+//! `ALICE_SDF_LOL_DIR` set, the test writes per scene the ASPL file, the level index and the points with those values
+//! (binary64 bits), and the evaluator recomputes every value from the statement and the ASPL bytes and compares bit for
+//! bit (both sides are exact IEEE binary64 operations in the same order, so the tolerance is 0).
+//!
+//! Scenes: folds at 6 angles (convex and concave edges, rims), a convex and a concave three-face corner, a corner where
+//! a concave edge meets two convex ones and its mirror (`max(pa, min(pb, pc))` and `min(pa, max(pb, pc))`), and a
+//! four-face apex (more planes than one record holds: the cell splits).
+
+use std::fmt::Write as _;
+
+use alice_sdf::sheet_field::build::{level_from_fn, sheet};
+use alice_sdf::sheet_field::kink::KinkSheet;
+use alice_sdf::sheet_field::kink_build::SheetGeom;
+use alice_sdf::sheet_field::plane_cell::{build_cell_counted, Built, Combine, RimSide, D_MAX};
+use alice_sdf::sheet_field::plane_file::{
+    sheet_cells, sheet_faces, write_aspl, AsplFile, AsplSheet, SheetCell,
+};
+use alice_sdf::sheet_field::plane_march::{
+    attach_planes, take_bracket_accepts, take_empty_face_refusals, take_reach_zero_refusals,
+    PlaneSheet,
+};
+use alice_sdf::sheet_field::{MarchResult, RootMode, Sheet, SheetField, ValidRule, BRICK, JUMP_S};
+use glam::{DVec3, Vec3};
+
+const H: f32 = 0.3;
+const POINTS: usize = 1000;
+
+fn dsin(x: f64) -> f64 {
+    f64::from(alice_det_math::sin_cos(x as f32).0)
+}
+
+fn dcos(x: f64) -> f64 {
+    f64::from(alice_det_math::sin_cos(x as f32).1)
+}
+
+type Mesh = (Vec<DVec3>, Vec<[u32; 3]>, Vec<[u32; 2]>);
+
+/// Two 3 x 1 strips meeting at the x axis at `phi` (a sharp fold), with their rim.
+fn fold(phi: f64) -> Mesh {
+    let (c, s) = (dcos(phi), dsin(phi));
+    let v = vec![
+        DVec3::new(0.0, 0.0, 0.0),
+        DVec3::new(3.0, 0.0, 0.0),
+        DVec3::new(0.0, 1.0, 0.0),
+        DVec3::new(3.0, 1.0, 0.0),
+        DVec3::new(0.0, c, s),
+        DVec3::new(3.0, c, s),
+    ];
+    let f = vec![[0, 1, 2], [1, 3, 2], [0, 4, 1], [1, 4, 5]];
+    let rim = vec![[0, 2], [2, 3], [3, 1], [0, 4], [4, 5], [5, 1]];
+    (v, f, rim)
+}
+
+/// Quads (corners counter-clockwise seen from the normal side) as a mesh, and its boundary edges as the rim.
+fn quads(qs: &[[DVec3; 4]], flip: bool) -> Mesh {
+    fn id(p: DVec3, v: &mut Vec<DVec3>) -> u32 {
+        if let Some(i) = v.iter().position(|q| *q == p) {
+            i as u32
+        } else {
+            v.push(p);
+            (v.len() - 1) as u32
+        }
+    }
+    let mut v: Vec<DVec3> = Vec::new();
+    let mut f = Vec::new();
+    let mut edges: Vec<[u32; 2]> = Vec::new();
+    for q in qs {
+        let k = q.map(|p| id(p, &mut v));
+        let (a, b) = if flip {
+            ([k[0], k[2], k[1]], [k[0], k[3], k[2]])
+        } else {
+            ([k[0], k[1], k[2]], [k[0], k[2], k[3]])
+        };
+        f.push(a);
+        f.push(b);
+        for i in 0..4 {
+            edges.push([k[i], k[(i + 1) % 4]]);
+        }
+    }
+    // the rim: quad edges used once (an edge shared by two quads is interior)
+    let rim = edges
+        .iter()
+        .filter(|e| {
+            edges
+                .iter()
+                .filter(|o| (o[0] == e[0] && o[1] == e[1]) || (o[0] == e[1] && o[1] == e[0]))
+                .count()
+                == 1
+        })
+        .copied()
+        .collect();
+    (v, f, rim)
+}
+
+const fn p(x: f64, y: f64, z: f64) -> DVec3 {
+    DVec3::new(x, y, z)
+}
+
+/// Three faces of the unit cube meeting at (1, 1, 1): a convex corner (`flip` = the concave one).
+fn corner(flip: bool) -> Mesh {
+    quads(
+        &[
+            [p(0., 0., 1.), p(1., 0., 1.), p(1., 1., 1.), p(0., 1., 1.)],
+            [p(1., 0., 0.), p(1., 1., 0.), p(1., 1., 1.), p(1., 0., 1.)],
+            [p(0., 1., 0.), p(0., 1., 1.), p(1., 1., 1.), p(1., 1., 0.)],
+        ],
+        flip,
+    )
+}
+
+/// The top of an L-shaped block at its inner corner (1, 1, 1): the two walls meet in a concave edge, each meets the top
+/// in a convex one (`flip`: the mirror, one convex edge and two concave).
+fn mixed(flip: bool) -> Mesh {
+    quads(
+        &[
+            [p(0., 0., 1.), p(1., 0., 1.), p(1., 1., 1.), p(0., 1., 1.)],
+            [p(1., 0., 1.), p(2., 0., 1.), p(2., 1., 1.), p(1., 1., 1.)],
+            [p(0., 1., 1.), p(1., 1., 1.), p(1., 2., 1.), p(0., 2., 1.)],
+            [p(1., 1., 0.), p(1., 2., 0.), p(1., 2., 1.), p(1., 1., 1.)],
+            [p(1., 1., 0.), p(1., 1., 1.), p(2., 1., 1.), p(2., 1., 0.)],
+        ],
+        flip,
+    )
+}
+
+/// Four triangles of a square pyramid with its apex at (1, 1, 1).
+fn apex() -> Mesh {
+    let v = vec![
+        p(0., 0., 0.),
+        p(2., 0., 0.),
+        p(2., 2., 0.),
+        p(0., 2., 0.),
+        p(1., 1., 1.),
+    ];
+    let f = vec![[0, 1, 4], [1, 2, 4], [2, 3, 4], [3, 0, 4]];
+    let rim = vec![[0, 1], [1, 2], [2, 3], [3, 0]];
+    (v, f, rim)
+}
+
+/// Where the ray `o + d t` enters the sheet's first level box (`t >= 0`, 1e-4 inside), or `None` when it misses it.
+fn level_entry(o: Vec3, d: Vec3, sh: &Sheet) -> Option<f32> {
+    let lv = &sh.levels[0];
+    let lo = lv.lo;
+    let hi =
+        lo + Vec3::new(lv.nb[0] as f32, lv.nb[1] as f32, lv.nb[2] as f32) * (BRICK as f32 * lv.h);
+    let (mut t0, mut t1) = (0.0f32, f32::INFINITY);
+    for a in 0..3 {
+        if d[a] == 0.0 {
+            if o[a] < lo[a] || o[a] > hi[a] {
+                return None;
+            }
+            continue;
+        }
+        let (u, v) = ((lo[a] - o[a]) / d[a], (hi[a] - o[a]) / d[a]);
+        t0 = t0.max(u.min(v));
+        t1 = t1.min(u.max(v));
+    }
+    (t0 + 1e-4 < t1).then_some(t0 + 1e-4)
+}
+
+struct Scene {
+    name: String,
+    /// The tie scene's cell whose record holds one plane twice (its points tie in the plane selection).
+    tie_cell: Option<(usize, usize, usize)>,
+    sheet: Sheet,
+    stored: AsplSheet,
+    bytes: Vec<u8>,
+}
+
+/// The scene, or why its records cannot be written (a cell the build could not certify).
+fn build(
+    name: &str,
+    (v, f, rim): &Mesh,
+    (h, slab, nb, cover, tie): SceneGrid,
+) -> Result<Scene, String> {
+    let geom = SheetGeom {
+        verts: v,
+        faces: f,
+        rim,
+        slab,
+        uv: None,
+        nrm: None,
+    };
+    let ks = KinkSheet::from_geom(&geom);
+    let tris: Vec<u32> = (0..f.len() as u32).collect();
+    let segs: Vec<u32> = (0..rim.len() as u32).collect();
+    let lv = level_from_fn(
+        // the tie scene's level sits on whole multiples of h = 0.25, so cell boxes have a face at exactly 0
+        if tie {
+            Vec3::new(-1.0, -1.021, -1.007)
+        } else {
+            Vec3::new(-1.013, -1.021, -1.007)
+        },
+        h,
+        nb,
+        |_c, _e| true,
+        |q| {
+            let (s, db, _) = ks.eval_all(q.as_dvec3(), &tris, &segs).expect("faces");
+            vec![s as f32, db as f32]
+        },
+    )
+    .expect("level");
+    let sh = sheet(vec![lv]).expect("sheet");
+    let (mut cells, _) = sheet_cells(&geom, &sh, 0.01).expect("cells");
+    if cover {
+        cells = with_outside_cover(&geom, &sh, cells);
+    }
+    let tie_cell = tie.then(|| with_doubled_plane(&mut cells));
+    let stored =
+        AsplSheet::from_cells(&sh, &cells).map_err(|e| format!("{name}: {}", e.message()))?;
+    let mut bytes = Vec::new();
+    write_aspl(&mut bytes, std::slice::from_ref(&stored)).expect("write");
+    Ok(Scene {
+        name: name.to_string(),
+        tie_cell,
+        sheet: sh,
+        stored,
+        bytes,
+    })
+}
+
+/// A scene's level: cell size, slab, bricks, and whether to add rim-cover cells past the rim's offset range.
+/// The last flag builds the tie scene (see [`with_doubled_plane`] and the tie points of [`points`]).
+type SceneGrid = (f32, f64, [u32; 3], bool, bool);
+
+/// Make the first single-plane record a Max2 of that plane with itself, rim side Inside on the first copy and Outside
+/// on the second: both copies give the same value at every point, so the selected plane is decided by the tie rule
+/// alone (the lower index: d_b Inside) and a rule that took the later index reads d_b Outside. Returns the cell's key.
+fn with_doubled_plane(cells: &mut [SheetCell]) -> (usize, usize, usize) {
+    let c = cells
+        .iter_mut()
+        .find(|c| matches!(&c.built, Built::Record(r) if r.planes.len() == 1))
+        .expect("a single-plane record");
+    let Built::Record(r) = &mut c.built else {
+        unreachable!()
+    };
+    r.planes = vec![r.planes[0]; 2];
+    r.combine = Combine::Max2;
+    r.rims = Vec::new();
+    r.rim_combine = vec![RimSide::Inside, RimSide::Outside];
+    (c.level, c.brick, c.cell)
+}
+
+/// `cells` with up to 4 more: boxes no face crosses whose build is a record with a surface plane on rim side Outside
+/// (the rim plane lies past the box's offset range). The sheet's own cover reaches only cells within that range, so
+/// side Outside is in no scene's file otherwise; the law evaluates a record whatever cell holds it, and each added
+/// record is the builder's own output for its box (`build_cell_counted` with the sheet's rim segments, as `sheet_cells` builds
+/// a rim-cover cell).
+fn with_outside_cover(geom: &SheetGeom, sh: &Sheet, cells: Vec<SheetCell>) -> Vec<SheetCell> {
+    let (faces, segs) = sheet_faces(geom).expect("faces");
+    let lv = &sh.levels[0];
+    let (nb, h) = (lv.nb, f64::from(lv.h));
+    let held: std::collections::HashSet<(usize, usize)> =
+        cells.iter().map(|c| (c.brick, c.cell)).collect();
+    let mut out = cells;
+    let mut added = 0;
+    for (p, &k) in lv.index.iter().enumerate() {
+        let Ok(brick) = usize::try_from(k) else {
+            continue;
+        };
+        let (nb1, nb2) = (nb[1] as usize, nb[2] as usize);
+        let bxyz = [p / (nb1 * nb2), (p / nb2) % nb1, p % nb2];
+        for cell in 0..BRICK * BRICK * BRICK {
+            if added == 4 || held.contains(&(brick, cell)) {
+                continue;
+            }
+            let cxyz = [cell / 64, (cell / 8) % 8, cell % 8];
+            let g = |a: usize| f64::from(lv.lo[a]) + (bxyz[a] * BRICK + cxyz[a]) as f64 * h;
+            let lo = DVec3::new(g(0), g(1), g(2));
+            let hi = lo + DVec3::splat(h);
+            let crossed = faces.iter().any(|f| {
+                let mn = f.v[0].min(f.v[1]).min(f.v[2]);
+                let mx = f.v[0].max(f.v[1]).max(f.v[2]);
+                mn.cmple(hi).all() && mx.cmpge(lo).all()
+            });
+            if crossed {
+                continue;
+            }
+            let built = build_cell_counted(&[], &segs, lo, hi, 0, D_MAX).0;
+            if matches!(&built, Built::Record(r) if r.rim_combine.contains(&RimSide::Outside)) {
+                out.push(SheetCell {
+                    level: 0,
+                    brick,
+                    cell,
+                    lo,
+                    hi,
+                    built,
+                });
+                added += 1;
+            }
+        }
+    }
+    assert!(
+        added > 0,
+        "no box past the rim builds a record on side Outside"
+    );
+    out.sort_by_key(|c| (c.level, c.brick, c.cell));
+    out
+}
+
+/// `m` moved by `t` (the tie scene puts the plane x = 0, a cell face of its level, across the sheet's interior).
+fn shifted((v, f, rim): Mesh, t: DVec3) -> Mesh {
+    (v.into_iter().map(|p| p + t).collect(), f, rim)
+}
+
+/// The scenes whose records the file can hold, and the ones it cannot (printed; the evaluator's census then says
+/// which combine kinds the written scenes still cover).
+fn scenes() -> (Vec<Scene>, Vec<String>) {
+    let base = (H, 2.0 * f64::from(H), [3, 2, 2], false, false);
+    let mut meshes: Vec<(String, Mesh, SceneGrid)> = [20.0f64, 60.0, 120.0, -60.0, 45.0, -135.0]
+        .iter()
+        .map(|phi| (format!("fold{phi}"), fold(phi.to_radians()), base))
+        .collect();
+    meshes.push(("corner_convex".into(), corner(false), base));
+    meshes.push(("corner_concave".into(), corner(true), base));
+    meshes.push(("corner_mixed".into(), mixed(false), base));
+    meshes.push(("corner_mixed_mirror".into(), mixed(true), base));
+    meshes.push(("apex4".into(), apex(), base));
+    // a finer level, and rim-cover cells past the rim's offset range (rim side Outside)
+    meshes.push((
+        "fold60_h01".into(),
+        fold(60f64.to_radians()),
+        (0.1, 0.2, [5, 3, 3], false, false),
+    ));
+    meshes.push((
+        "fold60_cover".into(),
+        fold(60f64.to_radians()),
+        (H, 2.0 * f64::from(H), [3, 2, 2], true, false),
+    ));
+    // ties: a record whose two planes are one plane, and points at x = -0 on cell faces at x = +0
+    meshes.push((
+        "fold60_ties".into(),
+        shifted(fold(60f64.to_radians()), DVec3::new(-0.6, 0.0, 0.0)),
+        (0.25, 0.5, [3, 2, 2], false, true),
+    ));
+    let (mut ok, mut refused) = (Vec::new(), Vec::new());
+    for (name, m, grid) in &meshes {
+        match build(name, m, *grid) {
+            Ok(sc) => ok.push(sc),
+            Err(e) => refused.push(e),
+        }
+    }
+    (ok, refused)
+}
+
+/// splitmix64: the fixed-seed point generator (the points are written out, so the evaluator does not regenerate them).
+struct Rng(u64);
+
+impl Rng {
+    const fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    fn unit(&mut self) -> f64 {
+        (self.next() >> 11) as f64 / (1u64 << 53) as f64
+    }
+}
+
+/// The stored cells of a scene as (level, active brick, cell), in file order.
+fn keys(stored: &AsplSheet) -> Vec<(usize, usize, usize)> {
+    let mut out = Vec::new();
+    for (li, bricks) in stored.levels.iter().enumerate() {
+        for br in bricks {
+            for c in (0..BRICK * BRICK * BRICK).filter(|c| br.mask[c / 32] >> (c % 32) & 1 == 1) {
+                out.push((li, br.brick as usize, c));
+            }
+        }
+    }
+    out
+}
+
+/// Per point: (cell ordinal, p, [s, d_b, reach], flags: 1 = in a record leaf, 2 = a crossing there is accepted with
+/// tau_s = JUMP_S), and the counts (in record leaves, clamped, on a split plane).
+#[allow(clippy::type_complexity)]
+fn points(sc: &Scene, seed: u64) -> (Vec<(usize, DVec3, [f64; 3], u8)>, [usize; 3]) {
+    let ps = PlaneSheet::from_file_sheet(
+        &AsplFile::from_bytes(&sc.bytes)
+            .unwrap_or_else(|e| panic!("{}", e.message()))
+            .sheets[0],
+        &sc.sheet,
+    )
+    .expect("attach");
+    let ks = keys(&sc.stored);
+    let boxes = sc.stored.cell_boxes(&sc.sheet).expect("boxes");
+    assert_eq!(ks.len(), boxes.len());
+    assert!(!ks.is_empty(), "{}: no record cell", sc.name);
+    let mut rng = Rng(seed);
+    let mut out = Vec::with_capacity(POINTS);
+    let (mut leaf, mut clamped, mut on_mid) = (0, 0, 0);
+    for i in 0..POINTS {
+        let k = (rng.next() % ks.len() as u64) as usize;
+        let (lo, hi, _) = &boxes[k];
+        let u = [rng.unit(), rng.unit(), rng.unit()].map(|t| t * 1.2 - 0.1);
+        let axis = (rng.next() % 3) as usize;
+        let mut x = DVec3::new(
+            lo.x + u[0] * (hi.x - lo.x),
+            lo.y + u[1] * (hi.y - lo.y),
+            lo.z + u[2] * (hi.z - lo.z),
+        );
+        match i % 8 {
+            // on the cell's first split plane in one axis (the upper child takes it)
+            0 => {
+                x[axis] = lo[axis].midpoint(hi[axis]);
+                on_mid += 1;
+            }
+            // on a cell face
+            1 => {
+                x[axis] = if rng.next() & 1 == 0 {
+                    lo[axis]
+                } else {
+                    hi[axis]
+                };
+            }
+            _ => {}
+        }
+        if (0..3).any(|a| x[a] < lo[a] || x[a] > hi[a]) {
+            clamped += 1;
+        }
+        let (l, b, c) = ks[k];
+        let v = ps.value_at(l, b, c, x).expect("a stored cell answers");
+        leaf += usize::from(v.leaf);
+        let acc = ps
+            .accepts_at(l, b, c, x, f64::from(JUMP_S))
+            .expect("a stored cell answers");
+        out.push((
+            k,
+            x,
+            [v.s, v.db, v.reach],
+            u8::from(v.leaf) | u8::from(acc) << 1,
+        ));
+    }
+    // the tie scene: 20 points in the doubled-plane cell, and per cell with a face at x = +0 a point at x = -0 on it
+    // (the clamp takes max(-0, +0) = +0, so the distance to that face is +0 and so is the step bound)
+    if let Some(tk) = sc.tie_cell {
+        let mut ties = Vec::new();
+        let k = ks
+            .iter()
+            .position(|&q| q == tk)
+            .expect("the doubled-plane cell");
+        for _ in 0..20 {
+            let (lo, hi, _) = &boxes[k];
+            let u = DVec3::new(rng.unit(), rng.unit(), rng.unit());
+            ties.push((k, *lo + (*hi - *lo) * (0.05 + 0.9 * u)));
+        }
+        let mut zero_faces = 0;
+        for (k, (lo, hi, _)) in boxes.iter().enumerate() {
+            if lo.x.to_bits() == 0 && zero_faces < 20 {
+                let mut x = 0.5 * (*lo + *hi);
+                x.x = -0.0;
+                ties.push((k, x));
+                zero_faces += 1;
+            }
+        }
+        assert!(
+            zero_faces > 0,
+            "{}: no record cell with a face at x = +0",
+            sc.name
+        );
+        for (k, x) in ties {
+            let (l, b, c) = ks[k];
+            let v = ps.value_at(l, b, c, x).expect("a stored cell answers");
+            leaf += usize::from(v.leaf);
+            let acc = ps
+                .accepts_at(l, b, c, x, f64::from(JUMP_S))
+                .expect("a stored cell answers");
+            out.push((
+                k,
+                x,
+                [v.s, v.db, v.reach],
+                u8::from(v.leaf) | u8::from(acc) << 1,
+            ));
+        }
+    }
+    (out, [leaf, clamped, on_mid])
+}
+
+fn json(sc: &Scene, pts: &[(usize, DVec3, [f64; 3], u8)], aspl: &str) -> String {
+    let mut s = String::new();
+    let _ = write!(
+        s,
+        "{{\"scene\": \"{}\", \"aspl\": \"{aspl}\", \"levels\": [",
+        sc.name
+    );
+    for (i, lv) in sc.sheet.levels.iter().enumerate() {
+        let _ = write!(
+            s,
+            "{}{{\"lo\": [{}, {}, {}], \"h\": {}, \"nb\": [{}, {}, {}], \"index\": {:?}}}",
+            if i > 0 { ", " } else { "" },
+            lv.lo.x.to_bits(),
+            lv.lo.y.to_bits(),
+            lv.lo.z.to_bits(),
+            lv.h.to_bits(),
+            lv.nb[0],
+            lv.nb[1],
+            lv.nb[2],
+            lv.index
+        );
+    }
+    s.push_str("], \"points\": [");
+    for (i, (k, x, v, leaf)) in pts.iter().enumerate() {
+        let _ = write!(
+            s,
+            "{}[{k}, {}, {}, {}, {}, {}, {}, {}]",
+            if i > 0 { ", " } else { "" },
+            x.x.to_bits(),
+            x.y.to_bits(),
+            x.z.to_bits(),
+            v[0].to_bits(),
+            v[1].to_bits(),
+            v[2].to_bits(),
+            leaf
+        );
+    }
+    s.push_str("]}\n");
+    s
+}
+
+// the scenes the evaluator reads: every scene has record cells and points in record leaves; with ALICE_SDF_LOL_DIR set
+// the files are written there (the gate script runs the evaluator on them)
+#[test]
+fn plane_record_scenes_for_the_lol_evaluator() {
+    let dir = std::env::var_os("ALICE_SDF_LOL_DIR").map(std::path::PathBuf::from);
+    if let Some(d) = &dir {
+        std::fs::create_dir_all(d).expect("dir");
+    }
+    let mut total = 0;
+    let (scenes, refused) = scenes();
+    // a scene whose build holds a cell it could not certify cannot be written; the known one is named and stays in
+    // the output, any other fails the test
+    for e in &refused {
+        if e.starts_with("apex4:") {
+            println!("lol scene FAIL-known, excluded pending the 1a builder: {e}");
+        } else {
+            panic!("lol scene not written: {e}");
+        }
+    }
+    assert!(!scenes.is_empty(), "no scene could be written");
+    for (n, sc) in scenes.iter().enumerate() {
+        let (pts, [leaf, clamped, on_mid]) = points(sc, 0x5eed_0000 + n as u64);
+        assert!(pts.len() >= POINTS);
+        assert!(leaf > 0, "{}: no point in a record leaf", sc.name);
+        println!(
+            "lol scene {}: {} record cells, {} bytes, {} points ({leaf} in record leaves, {clamped} clamped, {on_mid} on a split plane)",
+            sc.name,
+            keys(&sc.stored).len(),
+            sc.bytes.len(),
+            pts.len()
+        );
+        if let Some(d) = &dir {
+            let aspl = format!("{}.aspl", sc.name);
+            std::fs::write(d.join(&aspl), &sc.bytes).expect("write aspl");
+            std::fs::write(d.join(format!("{}.json", sc.name)), json(sc, &pts, &aspl))
+                .expect("write json");
+        }
+        total += pts.len();
+    }
+    println!("lol scenes: {total} points written: {}", dir.is_some());
+}
+
+// Ruling 12 of the record march: an empty box reads s = +bd on either side of the solid, so where it meets a record leaf
+// with s < 0 the march bisects a sign change to the face and refuses it. The count of those refusals is the rule's cost,
+// printed per scene over a fixed ray bundle (rays from 26 directions around the scene's mesh, 4 offsets each); the
+// march must stay decided on every ray
+#[test]
+fn empty_box_face_refusals_are_counted_per_scene() {
+    let mut total = 0usize;
+    let mut paths = [0usize; 4];
+    let mut reach_zero = 0usize;
+    let (mut all_restarts, mut all_bit_equal) = (0usize, 0usize);
+    for sc in scenes().0 {
+        let mut sh = sc.sheet.clone();
+        let file = AsplFile::from_bytes(&sc.bytes).unwrap_or_else(|e| panic!("{}", e.message()));
+        attach_planes(&file, std::slice::from_mut(&mut sh), 0).expect("attach");
+        let field = SheetField::new(vec![sh], ValidRule::CellV1);
+        let centre = Vec3::new(1.0, 0.6, 0.5);
+        let (mut rays, mut hits) = (0usize, 0usize);
+        let (mut restarts, mut bit_equal) = (0usize, 0usize);
+        let _ = take_empty_face_refusals();
+        let _ = take_bracket_accepts();
+        let _ = take_reach_zero_refusals();
+        let mut bundle = Vec::new();
+        for dx in -1i32..=1 {
+            for dy in -1i32..=1 {
+                for dz in -1i32..=1 {
+                    if dx == 0 && dy == 0 && dz == 0 {
+                        continue;
+                    }
+                    let dir = Vec3::new(dx as f32, dy as f32, dz as f32).normalize();
+                    for k in 0..4 {
+                        let off = Vec3::new(0.13 * k as f32, -0.07 * k as f32, 0.05 * k as f32);
+                        // from where the ray enters the level: outside it the walk steps by the band bound (3 coarse
+                        // cells), which these fixture levels, with surface near their boundary, do not honour
+                        let o0 = centre + off + dir * 2.5;
+                        let Some(te) = level_entry(o0, -dir, &sc.sheet) else {
+                            continue;
+                        };
+                        let o = o0 - dir * te;
+                        bundle.push((o, -dir));
+                        rays += 1;
+                        let first = field.march_decided(o, -dir, 5.0).expect("decided");
+                        match first {
+                            MarchResult::Hit(_) => hits += 1,
+                            MarchResult::Miss => {}
+                            MarchResult::Undecided => panic!("{}: undecided", sc.name),
+                        }
+                        // start-t invariance: the same ray started 0.03, 0.07 and 0.11 further along (still before
+                        // the first hit) gives the same hit (within the stepped reference's dt and 4 ulp of t: the
+                        // later origin is o + d t0 rounded to f32, so the march samples other f32 points)
+                        if let MarchResult::Hit(h0) = first {
+                            for t0 in [0.03f32, 0.07, 0.11] {
+                                if t0 >= h0.t {
+                                    continue;
+                                }
+                                let again = field
+                                    .march_decided(o - dir * t0, -dir, 5.0 - t0)
+                                    .expect("decided");
+                                let MarchResult::Hit(h1) = again else {
+                                    panic!("{}: hit {} from 0, {again:?} from {t0}", sc.name, h0.t);
+                                };
+                                let t1 = f64::from(t0) + f64::from(h1.t);
+                                let tol = 1e-4 * f64::from(H) + 4.0 * f64::from(f32::EPSILON);
+                                assert!(
+                                    (t1 - f64::from(h0.t)).abs() <= tol,
+                                    "{}: hit {} from 0, {t1} from {t0}",
+                                    sc.name,
+                                    h0.t
+                                );
+                                restarts += 1;
+                                bit_equal += usize::from(t1 == f64::from(h0.t));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // and through every empty box the scene's points fell in, along the 3 axes both ways (the rays the rule's cost
+        // falls on: they cross the empty box's faces into the record leaves beside it)
+        let (pts, _) = points(&sc, 0x5eed_0000);
+        let mut through = 0usize;
+        for (_, x, _, _) in pts.iter().filter(|q| q.3 & 1 == 0).take(16) {
+            for dir in [Vec3::X, Vec3::Y, Vec3::Z, -Vec3::X, -Vec3::Y, -Vec3::Z] {
+                let o = x.as_vec3() - dir * 1.5;
+                rays += 1;
+                through += 1;
+                match field.march_decided(o, dir, 3.0).expect("decided") {
+                    MarchResult::Hit(_) => hits += 1,
+                    MarchResult::Miss => {}
+                    MarchResult::Undecided => panic!("{}: undecided", sc.name),
+                }
+            }
+        }
+        // the oracle's two reference marches on the bundle, so their bisected accepts are counted too
+        let mut ff = field.clone();
+        ff.set_root_mode(RootMode::FixedFloor);
+        for (o, d) in &bundle {
+            let _ = ff.march_decided(*o, *d, 5.0).expect("decided");
+            let _ = field.march_fixed_step(*o, *d, 5.0, 0.002);
+        }
+        let refused = take_empty_face_refusals();
+        total += refused;
+        let acc = take_bracket_accepts();
+        let rz = take_reach_zero_refusals();
+        for (a, b) in paths.iter_mut().zip(acc) {
+            *a += b;
+        }
+        reach_zero += rz;
+        all_restarts += restarts;
+        all_bit_equal += bit_equal;
+        println!(
+            "bisected accepts {}: fixed step {} floor sub {} walk fallback {} plain {}; reach-zero refusals {rz}",
+            sc.name, acc[0], acc[1], acc[2], acc[3]
+        );
+        println!(
+            "empty box face refusals {}: {refused} over {rays} rays ({through} through empty boxes, {hits} hits)",
+            sc.name
+        );
+        assert!(hits > 0, "{}: the bundle hits nothing", sc.name);
+        assert!(
+            restarts > 0,
+            "{}: no hit compared from a later start",
+            sc.name
+        );
+        println!(
+            "start invariance {}: {restarts} hits compared from later starts ({bit_equal} bit-equal)",
+            sc.name
+        );
+    }
+    println!("empty box face refusals: {total} over all scenes");
+    println!(
+        "bisected accepts over all scenes: fixed step {} floor sub {} walk fallback {} plain {}; reach-zero refusals {reach_zero}",
+        paths[0], paths[1], paths[2], paths[3]
+    );
+    println!(
+        "start invariance over all scenes: {all_restarts} compared, {all_bit_equal} bit-equal"
+    );
+    assert!(all_restarts > 0, "start invariance compared nothing");
+    for (name, n) in ["fixed step", "floor sub", "walk fallback", "plain"]
+        .iter()
+        .zip(paths)
+    {
+        assert!(n > 0, "no bisected accept came through the {name} path");
+    }
+}

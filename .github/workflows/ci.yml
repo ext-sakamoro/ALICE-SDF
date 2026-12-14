@@ -291,6 +291,13 @@ jobs:
         shell: bash
         run: scripts/triangle_cells_off_lane.sh
 
+      # the plane-record law (docs/law/plane_record.lol) evaluated from its text on the march's scenes, bit for bit,
+      # and every wrong clause of the evaluator red (scripts/plane_record_lol_gate.sh)
+      - name: Test (plane record law, evaluated from the statement)
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: scripts/plane_record_lol_gate.sh
+
       # feature-gated integration oracles (svo: tests/test_svo_query_oracle.rs)
       - name: Test (integration, feature-gated oracles — svo / texture-fit)
         run: cargo test --features "svo,texture-fit" --test test_svo_query_oracle --test test_texture_fit_oracle
@@ -1315,6 +1322,13 @@ jobs:
           python3 scripts/clippy_feature_coverage.py
       - name: Clippy strict (no-default-features)
         run: cargo clippy --lib --no-default-features
+        env:
+          RUSTFLAGS: "-Dwarnings"
+
+      # the record march's lane without the triangle-cells feature (scripts/triangle_cells_off_lane.sh runs its tests);
+      # code under cfg(not(feature = "triangle-cells")) is compiled only here
+      - name: Clippy strict (triangle-cells off, all targets)
+        run: cargo clippy --all-targets --no-default-features --features cli,asdf,test-hooks
         env:
           RUSTFLAGS: "-Dwarnings"
 
