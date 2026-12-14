@@ -176,7 +176,7 @@ fn sheet_records(name: &str, quads: &[Quad]) -> AsplSheet {
     )
     .expect("level");
     let sh = sheet(vec![lv]).expect("sheet");
-    let (cells, _) = sheet_cells(&geom, &sh, 0.01).expect("cells");
+    let (cells, _) = sheet_cells(&geom, &sh).expect("cells");
     AsplSheet::from_cells(&sh, &cells).unwrap_or_else(|e| panic!("{name}: {}", e.message()))
 }
 

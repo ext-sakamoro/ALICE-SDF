@@ -822,9 +822,8 @@ pub struct SheetCell {
 pub fn sheet_cells(
     geom: &SheetGeom,
     sheet: &Sheet,
-    eps: f64,
 ) -> Result<(Vec<SheetCell>, [usize; 4]), AsplError> {
-    gather_cells(geom, sheet, eps, &|f, r, lo, hi| {
+    gather_cells(geom, sheet, &|f, r, lo, hi| {
         super::plane_cell::build_cell_counted(f, r, lo, hi, 0, D_MAX)
     })
 }
@@ -837,10 +836,9 @@ pub fn sheet_cells(
 pub fn sheet_cells_to(
     geom: &SheetGeom,
     sheet: &Sheet,
-    eps: f64,
     d_max: u32,
 ) -> Result<(Vec<SheetCell>, [usize; 4]), AsplError> {
-    gather_cells(geom, sheet, eps, &move |f, r, lo, hi| {
+    gather_cells(geom, sheet, &move |f, r, lo, hi| {
         super::plane_cell::build_cell_counted(f, r, lo, hi, 0, d_max)
     })
 }
@@ -850,11 +848,10 @@ type BuildFn<'a> = dyn Fn(&[Face], &[RimSeg], DVec3, DVec3) -> (Built, NearCount
 fn gather_cells(
     geom: &SheetGeom,
     sheet: &Sheet,
-    eps: f64,
     build: &BuildFn<'_>,
 ) -> Result<(Vec<SheetCell>, [usize; 4]), AsplError> {
     let (faces, segs) = sheet_faces(geom)?;
-    let out: Vec<(SheetCell, [usize; 4])> = record_cells(geom, sheet, eps)
+    let out: Vec<(SheetCell, [usize; 4])> = record_cells(geom, sheet)
         .into_par_iter()
         .map(|(level, brick, g)| {
             let (lo, hi) = cell_box(&sheet.levels[level], g);
@@ -1088,7 +1085,7 @@ mod tests {
         .expect("level");
         let sh = sheet(vec![lv]).expect("sheet");
         let seen = std::sync::Mutex::new((0usize, 0usize));
-        let (cells, _) = gather_cells(&geom, &sh, 0.01, &|f, r, lo, hi| {
+        let (cells, _) = gather_cells(&geom, &sh, &|f, r, lo, hi| {
             if lo.x == 0.0 && lo.y <= 0.0 && hi.y >= 0.0 && lo.z <= 0.02 && hi.z >= 0.02 {
                 let has = |k: usize| f.iter().any(|g| g.v == faces[n0 + k].v);
                 let mut s = seen.lock().expect("lock");
