@@ -318,8 +318,9 @@ fn tree_value_on_a_split_tree_is_the_brute_force_leaf() {
     }
     let mut records = 0usize;
     for x in &pts {
-        let got = tree_value(&tree, *x, lo, hi);
+        // `tree_value` takes a point already in the box (`value_at` clamps first): the outside points land on its faces
         let xc = clamp(*x, lo, hi);
+        let got = tree_value(&tree, xc, lo, hi);
         let (blo, bhi, rec) = brute_leaf(&all, xc, hi);
         let bd = (xc - blo).min(bhi - xc).min_element().max(0.0);
         let want = match rec {
@@ -571,7 +572,11 @@ fn record_march_hits_digest_for_the_feature_off_comparison() {
         }
     }
     assert!(hits > 0 && hits < rays, "{hits} hits of {rays} rays");
-    let hex: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    let hex = h.finalize().iter().fold(String::new(), |mut s, b| {
+        use std::fmt::Write as _;
+        let _ = write!(s, "{b:02x}");
+        s
+    });
     println!(
         "R5 digest {hex} rays {rays} hits {hits} triangle-cells {}",
         cfg!(feature = "triangle-cells")
