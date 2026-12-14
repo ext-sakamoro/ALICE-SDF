@@ -6,21 +6,22 @@ _Generated from `tests/*.rs` (no timestamp: the file changes only when its conte
 
 | Category | Count |
 |----------|-------|
-| 🟢 Not ignored | 1628 |
-| 🔴 Red by design | 8 |
-| ⏱ Gated (runtime / diagnostic / manual) | 10 |
+| 🟢 Not ignored | 1658 |
+| 🔴 Red by design | 9 |
+| ⏱ Gated (runtime / diagnostic / manual) | 11 |
 | ⚪ Pending (bare `#[ignore]`) | 0 |
 | 🟠 Known defect in one arm (the test runs) | 2 |
-| **Total** | **1646** |
+| **Total** | **1678** |
 
 `Not ignored` means only that the test carries no `#[ignore]`: this report does not run it.
 CI's `cargo test` is what says whether it passes.
 
-## 🔴 Red by design (8)
+## 🔴 Red by design (9)
 
 Oracles kept red on purpose: the implementation is not there yet, and a companion test pins
 today's behaviour so CI coverage is not lost. The fix is in `src/`; the expected value is never loosened.
 
+- `a_cap_narrower_than_a_cell_builds_without_error_leaves` (test_sheet_field_plane_curved.rs) — known defect: PLANE-BUILD-CURVED-CAP: a sphere cap of radius 0.2 in cells of 0.3 leaves 2 error leaves at D_MA…
 - `a_countersunk_hole_reads_the_ball_inscribed_at_its_rings` (test_validity_air_proof.rs) — known defect: gap prover cannot close tilted walls
 - `accepts_within_at_the_geometric_plane_on_the_strip` (test_sheet_field_kink.rs) — src gap: sheet-field-quantised-zero: the stored zero is up to half a quantisation level off the plane
 - `the_call_sites_do_not_grow_with_the_lofts_and_stacks` (test_one_call_site.rs) — known defect: B1 lofts/stacks one-call-site pending (sdf b1 one call site)
@@ -40,7 +41,7 @@ exact assert by itself once the defect is gone (see the test's doc).
 - `a_large_twist_keeps_the_plain_bits_on_the_gpu` (test_union_bound_oracle.rs) — known defect: g3-vulkan-nocontraction: a fusing wgpu driver (Vulkan, Metal through wgpu) is tolerated within c…
 - `no_checked_read_leaves_its_proven_range_on_the_gpu` (test_shader_data_bounds.rs) — known defect: g3-vulkan-nocontraction: a fusing wgpu driver (Vulkan, Metal through wgpu) is tolerated within t…
 
-## ⏱ Gated (10)
+## ⏱ Gated (11)
 
 Correct tests that are too slow for every push, or that print a measurement table.
 Run them with `python3 scripts/run_ignored.py` or `cargo test --release -- --ignored`.
@@ -49,6 +50,7 @@ Run them with `python3 scripts/run_ignored.py` or `cargo test --release -- --ign
 - `gradient_norm_at_the_surface` (test_loft_oracle.rs) — measurement: |∇f| at the surface of the bent mm-scale loft (run with --ignored --nocapture)
 - `march_steps_of_the_global_bound` (test_loft_oracle.rs) — measurement: march step counts of the global bound (run with --ignored --nocapture)
 - `metal_default_fast_math_loses_the_sign_of_zero` (test_msl_metal_oracle.rs) — driver observation: Metal default fast math loses the sign of zero
+- `records_on_curved_patches_full_sweep` (test_sheet_field_plane_curved.rs) — measurement: the full curved sweep, about 12 minutes in release (run with --ignored --nocapture)
 - `the_alembic_library_reads_the_mesh_and_the_identifier_bit_for_bit` (test_alembic_oracle.rs) — needs the Alembic library programs of tests/oracle (the alembic-oracle CI job)
 - `the_alembic_library_refuses_a_broken_header` (test_alembic_oracle.rs) — needs the Alembic library programs of tests/oracle (the alembic-oracle CI job)
 - `the_smaller_wgsl_chunks_keep_a_large_height_map_as_close_to_the_cpu` (test_wgsl_chunk_ulp.rs) — runs on the macOS lane: llvmpipe cannot run the form before (a copy of the array per read)
@@ -56,7 +58,7 @@ Run them with `python3 scripts/run_ignored.py` or `cargo test --release -- --ign
 - `this_crate_writes_what_the_alembic_library_writes_for_the_same_mesh` (test_alembic_oracle.rs) — needs the Alembic library programs of tests/oracle (the alembic-oracle CI job)
 - `write_bincode1_fixtures` (test_bincode1_fixtures.rs) — writes tests/fixtures/bincode1; run only to capture
 
-## 🟢 Not ignored (1628)
+## 🟢 Not ignored (1658)
 
 Per-file counts (the test names are in `tests/`):
 
@@ -74,6 +76,7 @@ Per-file counts (the test names are in `tests/`):
 | `test_smooth_ops_oracle.rs` | 21 |
 | `test_tight_aabb_fold_oracle.rs` | 21 |
 | `test_loft_oracle.rs` | 20 |
+| `test_sheet_field_plane_march.rs` | 20 |
 | `test_grid_warp_oracle.rs` | 18 |
 | `test_shape_analysis_oracle.rs` | 18 |
 | `test_validity_gap.rs` | 18 |
@@ -217,6 +220,8 @@ Per-file counts (the test names are in `tests/`):
 | `test_section_stack_shader_oracle.rs` | 4 |
 | `test_sheet_field_decided.rs` | 4 |
 | `test_sheet_field_gpu_parity.rs` | 4 |
+| `test_sheet_field_plane_lol.rs` | 4 |
+| `test_sheet_field_plane_parity.rs` | 4 |
 | `test_sheet_field_rim.rs` | 4 |
 | `test_sheet_field_window_end.rs` | 4 |
 | `test_smooth_stack_shader.rs` | 4 |
@@ -298,6 +303,8 @@ Per-file counts (the test names are in `tests/`):
 | `test_sheet_field_gpu_readback.rs` | 1 |
 | `test_sheet_field_graze.rs` | 1 |
 | `test_sheet_field_masked_floor.rs` | 1 |
+| `test_sheet_field_plane_curved.rs` | 1 |
+| `test_sheet_field_plane_golden.rs` | 1 |
 | `test_sheet_field_shallow_approach.rs` | 1 |
 | `test_sheet_field_speed_source.rs` | 1 |
 | `test_sheet_field_window_end_work.rs` | 1 |
