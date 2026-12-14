@@ -102,8 +102,11 @@ fn with_planes(sc: &Scene) -> Sheet {
     sh
 }
 
+/// A stored cell: (level, brick, cell), its box corners and its tree.
+type StoredCell = ((usize, usize, usize), DVec3, DVec3, Built);
+
 /// Every stored cell: (level, brick, cell), its box and its decoded tree (decoded here, not by the march's reader).
-fn stored_cells(sc: &Scene) -> Vec<((usize, usize, usize), DVec3, DVec3, Built)> {
+fn stored_cells(sc: &Scene) -> Vec<StoredCell> {
     let boxes = sc.stored.cell_boxes(&sc.sheet).expect("boxes");
     let mut keys = Vec::new();
     for (li, bricks) in sc.stored.levels.iter().enumerate() {
@@ -339,7 +342,7 @@ fn tree_value_on_a_split_tree_is_the_brute_force_leaf() {
         records += usize::from(rec.is_some());
     }
     assert!(
-        mids.len() > 0 && on_split > 0 && outside > 0 && records > 0,
+        !mids.is_empty() && on_split > 0 && outside > 0 && records > 0,
         "splits {}, on split planes {on_split}, outside {outside}, record leaves {records}",
         mids.len()
     );
@@ -430,10 +433,8 @@ fn reference_first_accept(
     for i in 1..=n {
         let t = i as f64 * dt;
         let cur = value(t).0;
-        if (prev < 0.0) != (cur < 0.0) {
-            if value(t - 0.5 * dt).1 {
-                return Some(t - 0.5 * dt);
-            }
+        if (prev < 0.0) != (cur < 0.0) && value(t - 0.5 * dt).1 {
+            return Some(t - 0.5 * dt);
         }
         prev = cur;
     }
@@ -465,7 +466,7 @@ fn march_matches_reference(phi: f64, label: &str) -> (usize, usize) {
                 rays += 1;
                 match (want, got) {
                     (Some(w), Some(g)) if (w - g).abs() <= dt + f64::from(f32::EPSILON) * 4.0 => {
-                        hits += 1
+                        hits += 1;
                     }
                     (None, None) => {}
                     (w, g) => bad.push(format!(
@@ -574,7 +575,7 @@ fn attach_refused_on_the_second_sheet_leaves_the_first_unchanged() {
     // the 2nd sits on another level index
     let mut shifted = sc.sheet.clone();
     shifted.levels[0].lo += Vec3::splat(H);
-    let mut pair = vec![sc.sheet.clone(), shifted];
+    let mut pair = vec![sc.sheet, shifted];
     let e = attach_planes(&file, &mut pair, 0).expect_err("2nd foreign");
     assert!(
         e.contains("sheet 1") && e.contains("another level index"),
