@@ -18,9 +18,11 @@
 use alice_sdf::sheet_field::build::{level_from_fn, sheet};
 use alice_sdf::sheet_field::kink::KinkSheet;
 use alice_sdf::sheet_field::kink_build::SheetGeom;
-use alice_sdf::sheet_field::plane_cell::{child_box, Built, PlaneRecord, D_B_OUTSIDE, EPS_SEAM};
+use alice_sdf::sheet_field::plane_cell::{
+    build_cell, child_box, Built, Face, PlaneRecord, D_B_OUTSIDE, EPS_SEAM,
+};
 use alice_sdf::sheet_field::plane_file::{sheet_cells, write_aspl, AsplFile, AsplSheet};
-use alice_sdf::sheet_field::plane_march::{attach_planes, EvalSource};
+use alice_sdf::sheet_field::plane_march::{attach_planes, tree_value, EvalSource};
 use alice_sdf::sheet_field::{MarchResult, Sheet, SheetField, ValidRule, BRICK, JUMP_S};
 use glam::{DVec3, Vec3};
 
@@ -259,11 +261,92 @@ fn record_value_is_the_brute_force_leaf_at_the_clamped_point() {
             }
         }
     }
+    // the fold records are single leaves (no split): the split planes are pinned by the apex test below
     assert!(
-        compared > 0 && on_split > 0 && outside > 0,
-        "compared {compared}, on split planes {on_split}, outside {outside}"
+        compared > 0 && outside > 0,
+        "compared {compared}, outside {outside}"
     );
     println!("record march leaf pick: {compared} points bit-equal ({on_split} on split planes, {outside} outside the box)");
+}
+
+// a square pyramid's tip (4 creases, off the dyadic grid) is certified only after splits: the descent of
+// `tree_value` (clamp to the box, the upper child on a split plane) against the brute-force leaf of the clamped point
+#[test]
+fn tree_value_on_a_split_tree_is_the_brute_force_leaf() {
+    let t = DVec3::new(0.013, 0.007, 0.004);
+    let c = [
+        DVec3::new(1.0, 1.0, -1.0),
+        DVec3::new(-1.0, 1.0, -1.0),
+        DVec3::new(-1.0, -1.0, -1.0),
+        DVec3::new(1.0, -1.0, -1.0),
+    ]
+    .map(|v| v + t);
+    let faces: Vec<Face> = (0..4).map(|i| Face::new(t, c[i], c[(i + 1) % 4])).collect();
+    let (lo, hi) = (DVec3::splat(-0.05), DVec3::splat(0.05));
+    let tree = build_cell(&faces, &[], lo, hi, 0);
+    let st = tree.stats();
+    assert!(st.errors == 0 && st.depth >= 1, "{st:?}");
+    let mut all = Vec::new();
+    leaves(&tree, lo, hi, &mut all);
+    let mut mids = Vec::new();
+    split_mids(&tree, lo, hi, &mut mids);
+    let size = hi - lo;
+    let mut pts: Vec<DVec3> = unit_points(4000, 3)
+        .into_iter()
+        .map(|u| lo + u * size)
+        .collect();
+    let mut on_split = 0usize;
+    for (m, u) in mids.iter().zip(unit_points(mids.len(), 5)) {
+        let q = lo + u * size;
+        pts.extend([
+            *m,
+            DVec3::new(m.x, q.y, q.z),
+            DVec3::new(q.x, m.y, q.z),
+            DVec3::new(q.x, q.y, m.z),
+        ]);
+        on_split += 4;
+    }
+    let mut outside = 0usize;
+    for u in unit_points(200, 9) {
+        let q = lo + u * size;
+        pts.extend([
+            DVec3::new(lo.x - 0.01, q.y, q.z),
+            DVec3::new(q.x, hi.y + 0.01, q.z),
+            DVec3::new(q.x, q.y, hi.z + 1e-9),
+        ]);
+        outside += 3;
+    }
+    let mut records = 0usize;
+    for x in &pts {
+        let got = tree_value(&tree, *x, lo, hi);
+        let xc = clamp(*x, lo, hi);
+        let (blo, bhi, rec) = brute_leaf(&all, xc, hi);
+        let bd = (xc - blo).min(bhi - xc).min_element().max(0.0);
+        let want = match rec {
+            Some(r) => [r.s(xc), r.d_b(xc), r.s(xc).abs().min(bd)],
+            None => [bd, D_B_OUTSIDE, bd],
+        };
+        assert_eq!(
+            [got.s, got.db, got.reach].map(f64::to_bits),
+            want.map(f64::to_bits),
+            "apex at {x:?}: ({}, {}, {}) vs {want:?}",
+            got.s,
+            got.db,
+            got.reach
+        );
+        assert_eq!(got.leaf, rec.is_some());
+        records += usize::from(rec.is_some());
+    }
+    assert!(
+        mids.len() > 0 && on_split > 0 && outside > 0 && records > 0,
+        "splits {}, on split planes {on_split}, outside {outside}, record leaves {records}",
+        mids.len()
+    );
+    println!(
+        "apex split tree (depth {}): {} points bit-equal ({on_split} on split planes, {outside} outside, {records} in record leaves)",
+        st.depth,
+        pts.len()
+    );
 }
 
 #[test]
@@ -404,13 +487,19 @@ fn march_matches_reference(phi: f64, label: &str) -> (usize, usize) {
 #[test]
 fn march_first_hit_matches_the_stepped_reference_on_the_rim_45_scene() {
     let (rays, hits) = march_matches_reference(45.0, "rim 45");
-    println!("record march rim 45: {hits} hits of {rays} rays equal the reference");
+    println!(
+        "record march rim 45: {rays} rays agree with the reference ({hits} hits, {} misses)",
+        rays - hits
+    );
 }
 
 #[test]
 fn march_first_hit_matches_the_stepped_reference_on_the_concave_fold() {
     let (rays, hits) = march_matches_reference(-135.0, "min2 switch");
-    println!("record march min2 switch: {hits} hits of {rays} rays equal the reference");
+    println!(
+        "record march min2 switch: {rays} rays agree with the reference ({hits} hits, {} misses)",
+        rays - hits
+    );
 }
 
 #[test]
@@ -445,4 +534,46 @@ fn attach_refuses_mixed_foreign_and_short_files() {
     let mut both = with_planes(&sc);
     both.kink = Some(std::sync::Arc::new(KinkSheet::from_geom(&geom)));
     assert!(both.validate().is_err());
+}
+
+// R5 (design note 1b): the record run with the triangle path compiled out must give the same hits as the run with it
+// compiled in. Both builds print this digest over every ray's (scene, outcome, t bits, sheet); the job that runs the
+// two builds compares the two lines (a hit count of 0 fails here, so an empty digest cannot match)
+#[test]
+fn record_march_hits_digest_for_the_feature_off_comparison() {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    let (mut rays, mut hits) = (0usize, 0usize);
+    for phi in [20.0f64, 60.0, 120.0, -60.0, 45.0, -135.0] {
+        let sc = scene(phi);
+        let field = SheetField::new(vec![with_planes(&sc)], ValidRule::CellV1);
+        for ang in [1.0f64, 3.0, 5.0, 15.0, 30.0, 60.0] {
+            for x0 in [0.4f32, 0.7, 1.0, 1.3, 1.7, 2.1] {
+                for side in [-1.0f32, 1.0] {
+                    let a = ang.to_radians();
+                    let d = Vec3::new(0.11 * side, dcos(a) as f32, -(dsin(a) as f32)).normalize();
+                    let o = Vec3::new(x0, -0.45, 0.2 * side);
+                    let (kind, t, s) = match field.march_decided(o, d, 2.0).expect("decided") {
+                        MarchResult::Hit(hit) => {
+                            hits += 1;
+                            (1u8, hit.t.to_bits(), hit.sheet as u32)
+                        }
+                        MarchResult::Miss => (0, 0, 0),
+                        MarchResult::Undecided => panic!("fold {phi}: undecided"),
+                    };
+                    h.update(phi.to_bits().to_le_bytes());
+                    h.update([kind]);
+                    h.update(t.to_le_bytes());
+                    h.update(s.to_le_bytes());
+                    rays += 1;
+                }
+            }
+        }
+    }
+    assert!(hits > 0 && hits < rays, "{hits} hits of {rays} rays");
+    let hex: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    println!(
+        "R5 digest {hex} rays {rays} hits {hits} triangle-cells {}",
+        cfg!(feature = "triangle-cells")
+    );
 }
