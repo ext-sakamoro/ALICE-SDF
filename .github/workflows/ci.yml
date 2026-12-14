@@ -274,9 +274,19 @@ jobs:
 
       # --no-fail-fast: `--tests` also runs the lib's unit tests, and cargo stops at the first failing target, so a
       # red lib test kept every integration target from running; with it every target runs and the step stays red
+      # --tests also runs the lib unit tests; --no-fail-fast keeps a red lib target from stopping the
+      # integration binaries, and the count checks that they ran: one `Running tests/<name>.rs` line per
+      # binary, against a floor computed from cargo metadata (scripts/integration_run_count.py)
       - name: Test (integration)
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: cargo test --tests --no-fail-fast
+        shell: bash
+        run: |
+          set -uo pipefail
+          cargo test --tests --no-fail-fast 2>&1 | tee integration.log
+          rc=${PIPESTATUS[0]}
+          PY=$(command -v python3 || command -v python)
+          "$PY" scripts/integration_run_count.py integration.log || rc=1
+          exit "$rc"
 
       # ALICE-Law G4 / G6: the bit-exact goldens and the semantics identifier, counted so a
       # renamed test, an #[ignore] or a filter that stops matching cannot pass with 0 tests
@@ -901,6 +911,7 @@ jobs:
         run: |
           python scripts/test_ansi.py
           python scripts/test_libtest_count.py
+          python scripts/test_integration_run_count.py
           python scripts/test_cargo_output_parser_check.py
       - name: cargo output parsers (test に色付き sample がある、対象 0 件で fail)
         run: python scripts/cargo_output_parser_check.py

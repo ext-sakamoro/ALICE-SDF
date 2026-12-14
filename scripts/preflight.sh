@@ -236,6 +236,7 @@ step "ci.yml / wiring-guard: ALICE-Law G11 self-check (the four G11 checks at th
 step "cargo output parsers: oracle (色付き出力) + test に色付き sample がある、対象 0 件で fail"
 CARGO_TERM_COLOR=always python3 scripts/test_ansi.py
 CARGO_TERM_COLOR=always python3 scripts/test_libtest_count.py
+CARGO_TERM_COLOR=always python3 scripts/test_integration_run_count.py
 CARGO_TERM_COLOR=always python3 scripts/test_cargo_output_parser_check.py
 CARGO_TERM_COLOR=always python3 scripts/cargo_output_parser_check.py
 
@@ -436,9 +437,16 @@ cargo test --lib --features "glsl,hlsl,gpu,texture-fit" || LIB_FAILED="$LIB_FAIL
 step "test: cargo fetch --locked (the offline metadata lookup of the metal guard test)"
 cargo fetch --locked
 
-# --no-fail-fast: `--tests` adds the lib unit tests and cargo stops at the first failing target
-step "test: cargo test --tests --no-fail-fast (integration)"
-cargo test --tests --no-fail-fast
+# --no-fail-fast: `--tests` adds the lib unit tests and cargo stops at the first failing target; the count checks
+# that every integration binary ran (a floor from cargo metadata, scripts/integration_run_count.py)
+step "test: cargo test --tests --no-fail-fast (integration, binaries counted)"
+INTEG_LOG="${CARGO_TARGET_DIR:-target}/integration.log"; mkdir -p "$(dirname "$INTEG_LOG")"
+set +e
+cargo test --tests --no-fail-fast 2>&1 | tee "$INTEG_LOG"
+INTEG_RC=${PIPESTATUS[0]}
+set -e
+python3 scripts/integration_run_count.py "$INTEG_LOG"
+[ "$INTEG_RC" -eq 0 ] || { echo "integration tests failed (rc $INTEG_RC)"; exit "$INTEG_RC"; }
 
 step "stack-budget: tree walkers' stack per level in native debug / release and wasm32 release (ci.yml stack-budget)"
 scripts/stack_budget.sh
