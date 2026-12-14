@@ -214,7 +214,7 @@ fn build(
     )
     .expect("level");
     let sh = sheet(vec![lv]).expect("sheet");
-    let (mut cells, _) = sheet_cells(&geom, &sh, 0.01).expect("cells");
+    let (mut cells, _) = sheet_cells(&geom, &sh).expect("cells");
     if cover {
         cells = with_outside_cover(&geom, &sh, cells);
     }
