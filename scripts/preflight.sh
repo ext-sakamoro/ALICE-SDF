@@ -217,6 +217,9 @@ step "ci.yml / wiring-guard: G11 table matches the declared gates"
 python3 scripts/test_g11_table.py
 scripts/g11_table.sh
 
+step "ci.yml / wiring-guard: ALICE-Law G15 surface claims (checker at .github/surface-claims-pin, no baseline)"
+scripts/surface_claims.sh
+
 step "ci.yml / wiring-guard: ALICE-Law G11 self-check (the four G11 checks at the pinned revision)"
 (
   set -euo pipefail
@@ -307,6 +310,18 @@ step "wasm: build (wasm feature, wasm32 target)"
 grep -q wasm32-unknown-unknown <<<"$(rustup target list --installed)" || rustup target add wasm32-unknown-unknown
 cargo build --lib --no-default-features --features wasm --target wasm32-unknown-unknown
 cargo build --lib --no-default-features --features wasm
+
+step "wasm: run the browser exports under node (wasm-bindgen at the locked version, closed forms)"
+(
+  set -euo pipefail
+  v=$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/"/, "", $3); print $3; exit }' Cargo.lock)
+  have=$(wasm-bindgen --version | awk '{ print $2 }')
+  [[ "$have" == "$v" ]] || { echo "wasm-bindgen $have on PATH, Cargo.lock resolves $v: cargo install --locked wasm-bindgen-cli --version $v" >&2; exit 1; }
+  pkg=$(mktemp -d)
+  trap 'rm -rf "$pkg"' EXIT
+  wasm-bindgen --target nodejs --out-dir "$pkg" "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/debug/alice_sdf.wasm"
+  ALICE_SDF_WASM_PKG="$pkg" node --test tests/wasm_node/
+)
 
 step "vrchat-host: 7 sample C# colliders vs alice_sdf goldens (dotnet)"
 scripts/vrchat-host-parity.sh

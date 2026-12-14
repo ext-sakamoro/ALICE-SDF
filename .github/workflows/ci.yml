@@ -838,6 +838,12 @@ jobs:
         run: |
           python3 scripts/test_g11_table.py
           scripts/g11_table.sh
+      # ALICE-Law G15: the declared surfaces, the README surface tables and the CI steps that build and run
+      # them, checked by ALICE-Law's checker fetched at .github/surface-claims-pin (SHA-256 pinned), with no
+      # baseline: a finding, nothing compared or a failed fetch fails
+      - name: ALICE-Law G15 surface claims
+        shell: bash
+        run: scripts/surface_claims.sh
       # ALICE-Law G11: ALICE-Law's own self-check at the pinned revision (table, rows, shared copies, own copies
       # at their targets, manifest), on every OS of the matrix
       - name: ALICE-Law G11 self-check (the four G11 checks at the pinned revision)
@@ -965,6 +971,21 @@ jobs:
         run: cargo build --lib --no-default-features --features wasm --target wasm32-unknown-unknown
       - name: Test wasm (host, lib-only)
         run: cargo build --lib --no-default-features --features wasm
+      # The browser surface run, not only built (ALICE-Law G15): wasm-bindgen (the CLI at the version
+      # Cargo.lock resolves, which the generated glue must match) turns the build into a node module, and
+      # tests/wasm_node compares each export's values with closed forms; no package or 0 compared fails
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+      - name: wasm-bindgen CLI at the locked version
+        run: |
+          v=$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/"/, "", $3); print $3; exit }' Cargo.lock)
+          test -n "$v"
+          cargo install --locked wasm-bindgen-cli --version "$v"
+      - name: Run the browser exports under node (closed forms)
+        run: |
+          wasm-bindgen --target nodejs --out-dir "$RUNNER_TEMP/alice-sdf-pkg" target/wasm32-unknown-unknown/debug/alice_sdf.wasm
+          ALICE_SDF_WASM_PKG="$RUNNER_TEMP/alice-sdf-pkg" node --test tests/wasm_node/
 
   # The tree walkers (eval, the bytecode compiler, its validation and stack depths, the Lipschitz
   # bound) recurse once per tree level: each level's stack is held to 512 B in native debug and
