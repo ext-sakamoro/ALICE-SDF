@@ -365,7 +365,7 @@ pub fn kink_sheet(geom: &SheetGeom, sheet: &Sheet, eps: f64) -> (Option<KinkReco
     // normal): there the interpolated attribute blends the two sides, so the march takes the exact closest point's
     mark_x1(&mut cells, vs, levels, &seams(geom), CELL_ATTR);
     // s cells: the raster of every triangle, flagged by the position bound
-    mark_s_cells(&mut cells, &mut st, vs, fs, &fnrm, levels, eps);
+    mark_s_cells(&mut cells, &mut st, vs, fs, &fnrm, levels, &|_| eps);
     if cells.is_empty() {
         return (None, st);
     }
@@ -504,8 +504,9 @@ pub fn kink_sheet(geom: &SheetGeom, sheet: &Sheet, eps: f64) -> (Option<KinkReco
     (Some(rec), st)
 }
 
-/// The s cells of a sheet: every surface cell whose trilinear `s` may put its zero farther than `eps` from the faces
-/// crossing it (the position bound of the module doc), flagged in `cells` with [`CELL_S`]; counts into `st`.
+/// The s cells of a sheet: every surface cell whose trilinear `s` may put its zero farther than `eps_at(h)` from the
+/// faces crossing it (the position bound of the module doc; `h` the level's cell size), flagged in `cells` with
+/// [`CELL_S`]; counts into `st`.
 fn mark_s_cells(
     cells: &mut KinkCells,
     st: &mut KinkStats,
@@ -513,11 +514,12 @@ fn mark_s_cells(
     fs: &[[u32; 3]],
     fnrm: &[DVec3],
     levels: &[super::Level],
-    eps: f64,
+    eps_at: &dyn Fn(f64) -> f64,
 ) {
     let b = BRICK as i64;
     for (li, lv) in levels.iter().enumerate() {
         let (h, lo) = (f64::from(lv.h), lv.lo.as_dvec3());
+        let eps = eps_at(h);
         // cell -> (its active brick, the faces whose triangle meets it)
         let mut pairs: BTreeMap<[i64; 3], (usize, Vec<usize>)> = BTreeMap::new();
         for (f, t) in fs.iter().enumerate() {
@@ -648,10 +650,16 @@ pub fn brick_cell(lv: &super::Level, brick: usize, cell: usize) -> Option<[i64; 
 
 /// A sheet's record cells, the cells a plane record covers.
 ///
-/// Every s cell (the trilinear `s` cannot follow the surface within `eps`) and every `d_b` cell around the rim, as
-/// (level, active brick, level cell), in level, brick, cell order (the order of the ASKC and ASPL indexes).
+/// Every s cell and every `d_b` cell around the rim, as (level, active brick, level cell), in level, brick, cell order
+/// (the order of the ASKC and ASPL indexes). An s cell is a surface cell whose trilinear `s` may put its zero farther
+/// than `position_bound(h)` ([`super::plane_cell::position_bound`]) from a face crossing it, `h` the cell's own level
+/// size (or whose `s` slope along a face normal may be `<= 0`): the bound a record holds its own planes to. So in
+/// every surface cell left to the interpolation, the zero lies within `position_bound(h)` of the surface, and the two
+/// sides of a face between a record cell and an interpolated cell disagree by at most `2 position_bound(h)`: a sign
+/// change taken there lies within that distance of the surface (a constant cover tolerance above the record's bound
+/// leaves interpolated cells whose zero misses the surface by more, and a record face beside one makes a false zero).
 #[must_use]
-pub fn record_cells(geom: &SheetGeom, sheet: &Sheet, eps: f64) -> Vec<(usize, usize, [i64; 3])> {
+pub fn record_cells(geom: &SheetGeom, sheet: &Sheet) -> Vec<(usize, usize, [i64; 3])> {
     if geom.faces.is_empty() {
         return Vec::new();
     }
@@ -666,7 +674,7 @@ pub fn record_cells(geom: &SheetGeom, sheet: &Sheet, eps: f64) -> Vec<(usize, us
         geom.faces,
         &fnrm,
         &sheet.levels,
-        eps,
+        &super::plane_cell::position_bound,
     );
     let b = BRICK as i64;
     let mut out: Vec<(usize, usize, [i64; 3])> = cells
@@ -679,7 +687,7 @@ pub fn record_cells(geom: &SheetGeom, sheet: &Sheet, eps: f64) -> Vec<(usize, us
 }
 
 /// The boxes (lower corner, size) of a sheet's s cells, the cells where the trilinear `s` cannot follow the surface
-/// within `eps`: the cells a surface record must cover. In level, cell order.
+/// within `eps` (the ASKC kink cover). In level, cell order.
 #[must_use]
 pub fn s_cell_boxes(geom: &SheetGeom, sheet: &Sheet, eps: f64) -> Vec<(DVec3, f64)> {
     if geom.faces.is_empty() {
@@ -695,7 +703,37 @@ pub fn s_cell_boxes(geom: &SheetGeom, sheet: &Sheet, eps: f64) -> Vec<(DVec3, f6
         geom.faces,
         &fnrm,
         &sheet.levels,
-        eps,
+        &|_| eps,
+    );
+    cells
+        .keys()
+        .map(|&(li, g)| {
+            let lv = &sheet.levels[li];
+            (cell_box(lv, g).0, f64::from(lv.h))
+        })
+        .collect()
+}
+
+/// The boxes (lower corner, size) of the s cells a plane record covers, in level, cell order.
+///
+/// The rule is [`record_cells`]'s: the trilinear `s` cannot follow the surface within `position_bound(h)` of the
+/// cell's level.
+#[must_use]
+pub fn record_s_cell_boxes(geom: &SheetGeom, sheet: &Sheet) -> Vec<(DVec3, f64)> {
+    if geom.faces.is_empty() {
+        return Vec::new();
+    }
+    let (fnrm, _, _) = derived_normals(geom);
+    let mut cells: KinkCells = BTreeMap::new();
+    let mut st = KinkStats::default();
+    mark_s_cells(
+        &mut cells,
+        &mut st,
+        geom.verts,
+        geom.faces,
+        &fnrm,
+        &sheet.levels,
+        &super::plane_cell::position_bound,
     );
     cells
         .keys()
