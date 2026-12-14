@@ -957,8 +957,9 @@ impl SheetField {
     /// The truth side of G1 uses it with `q` a truth hit and `n` the truth normal there, so the distance it bounds is
     /// the normal (point-to-plane) distance, not a distance along the camera ray. `eps` is the caller's: G1 passes
     /// `EPS_SEAM` ([`plane_cell::EPS_SEAM`]), which holds the field's zero set to the truth on plane cells by the
-    /// grouping bound `EPS_SEAM / 4` plus the quantisation bound ([`plane_cell::position_bound`], at most
-    /// `EPS_SEAM / 4` for `h <= 1.83` mm), i.e. `EPS_SEAM / 2`, with the rest left to the march's acceptance. A second
+    /// certificate's margin ([`plane_cell::margin`], at most `EPS_SEAM / 4`) plus the quantisation bound
+    /// ([`plane_cell::position_bound`], at most a quarter of the margin for `h <= 0.458` mm and at most `EPS_SEAM / 4`
+    /// for `h <= 1.83` mm), i.e. at most `EPS_SEAM / 2`, with the rest left to the march's acceptance. A second
     /// surface within `eps` of `q` also counts (layers closer than `2 eps` are not told apart).
     ///
     /// # Errors

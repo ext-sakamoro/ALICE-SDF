@@ -7,7 +7,7 @@
 //! Build ([`build_cell`]), per cell box:
 //! 1. Clip every face crossing the box to the box (convex polygons).
 //! 2. Group the polygons into planes. A polygon joins a group when the group's least-squares plane (fitted to all the
-//!    group's polygon vertices, normal oriented with the faces' normals) stays within [`GROUP_TOL`] of every vertex of
+//!    group's polygon vertices, normal oriented with the faces' normals) stays within the margin m(h) ([`margin`]) of every vertex of
 //!    every polygon of the group. The distance to a plane is linear on a polygon, so the vertex check bounds the whole
 //!    polygon (Ju 2002 / Kobbelt 2001 style: approximation with a certified absolute bound).
 //! 3. More than [`MAX_PLANES`] groups -> split the cell into 8 (Frisken 2000), down to [`D_MAX`].
@@ -19,9 +19,9 @@
 //!    a and c meeting outside the region) `op_ab(a, op_bc(b, c))`, or `max3` / `min3` when the two ops agree. Fewer
 //!    edges, or elements on both sides of an edge -> split. A pair whose edge line misses the cell (parallel, or fitted
 //!    almost parallel) is read by its whole faces: a slab's two faces are convex, a gap's concave, two faces facing the
-//!    same way neither (no edge, so a step stays a chain); a slab or gap thinner than [`GROUP_TOL`] is refused at once.
+//!    same way neither (no edge, so a step stays a chain); a slab or gap thinner than m(h) is refused at once.
 //!    Beside a third plane such a pair is the third edge (a plate meeting a wall: `min(b, max(a, c))`).
-//! 5. Certificate (design §2), with margin m = [`EPS_SEAM`] / 4 and the quantisation bound pb ([`position_bound`]):
+//! 5. Certificate (design §2), with margin m = [`margin`]`(h)` and the quantisation bound pb ([`position_bound`]):
 //!    (grouping) every vertex of a group's facets is within m + pb of its plane; (coverage) each facet lies where the
 //!    combine selects its group, within m; (outline) each facet lies on the inner side of its group's rim planes,
 //!    within m; (no extra zero set) every point of a plane's zero set that the record accepts in the box is within m
@@ -43,8 +43,43 @@ use crate::compiled::real::{law_max_f64, law_min_f64, LawMinMax};
 
 /// The one geometric seam tolerance (mm): the width below which two surfaces are the same surface for the gate.
 pub const EPS_SEAM: f64 = 0.01;
-/// The grouping / certificate bound: a quarter of [`EPS_SEAM`], leaving the rest to quantisation and the face jump.
-pub const GROUP_TOL: f64 = EPS_SEAM / 4.0;
+/// The slope of the certificate's margin in the cell edge `h` ([`margin`]): the quantisation bound is
+/// [`position_bound`]`(h)` = 1.3642e-3 h, so `position_bound(h) <= margin(h) / 4` needs at least 4 x 1.3642e-3 =
+/// 5.457e-3. A dropped piece of surface wider than `MARGIN_K * h` fails the certificate.
+pub const MARGIN_K: f64 = 5.5e-3;
+
+/// The certificate's margin m for a cell of edge `h`: `min(EPS_SEAM / 4, MARGIN_K * h)`. Grouping, the edge rule, the
+/// orderings and the certificate all read this one number, from the box they are given (no other state).
+#[must_use]
+pub fn margin(h: f64) -> f64 {
+    (MARGIN_K * h).law_min(EPS_SEAM / 4.0)
+}
+
+/// The margin of the box `lo`..`hi` ([`margin`] of its longest edge).
+fn box_margin(lo: DVec3, hi: DVec3) -> f64 {
+    margin(max_el(hi - lo))
+}
+
+/// Near orderings of a build: seen by [`orderings_in_box`], resolved (B + [`R_PICK`] <= m) and refused by
+/// [`same_function`]. A value the build fills and returns: two builds never share it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NearCounts {
+    /// Near orderings seen.
+    pub seen: usize,
+    /// Near orderings where the two picks agree within the margin.
+    pub resolved: usize,
+    /// Near orderings that refused the cell.
+    pub refused: usize,
+}
+
+impl NearCounts {
+    /// The counts as (seen, resolved, refused).
+    #[must_use]
+    pub const fn as_array(self) -> [usize; 3] {
+        [self.seen, self.resolved, self.refused]
+    }
+}
+
 /// The most surface planes one record holds.
 pub const MAX_PLANES: usize = 3;
 /// The deepest split below a flagged cell.
@@ -643,21 +678,45 @@ struct Group {
     plane: Plane,
 }
 
-fn max_dev(plane: &Plane, polys: &[Vec<DVec3>]) -> f64 {
-    polys
-        .iter()
-        .flatten()
-        .map(|v| plane.eval(*v).abs())
-        .fold(0.0, law_max_f64)
+/// The certificate's grouping test of one polygon against a plane: the value at the first vertex farther than
+/// `m + pb` from the plane, or None when every vertex is within it. [`certify`] calls it with the quantisation bound
+/// pb; [`group`] with pb = 0.
+fn off_plane(pl: &Plane, poly: &[DVec3], m: f64, pb: f64) -> Option<f64> {
+    poly.iter().map(|v| pl.eval(*v)).find(|e| e.abs() > m + pb)
 }
 
-/// Group polygons into planes within [`GROUP_TOL`]; deterministic order: by area, then input index.
-fn group(polys: Vec<(Vec<DVec3>, DVec3)>) -> Vec<Group> {
+/// A total order of polygons with their normals by content: vertex count, then each vertex's coordinates, then the
+/// normal (`total_cmp`, so the order does not depend on where the polygon sat in the input).
+fn poly_order(a: &(Vec<DVec3>, DVec3), b: &(Vec<DVec3>, DVec3)) -> std::cmp::Ordering {
+    let key = |p: &(Vec<DVec3>, DVec3)| {
+        p.0.iter()
+            .chain(std::iter::once(&p.1))
+            .flat_map(|v| [v.x, v.y, v.z])
+            .collect::<Vec<f64>>()
+    };
+    let (ka, kb) = (key(a), key(b));
+    a.0.len().cmp(&b.0.len()).then_with(|| {
+        ka.iter()
+            .zip(&kb)
+            .map(|(x, y)| x.total_cmp(y))
+            .find(|o| o.is_ne())
+            .unwrap_or(std::cmp::Ordering::Equal)
+    })
+}
+
+/// Group the polygons of the box `lo`..`hi` into planes: a polygon joins a group when the group's refitted plane
+/// passes the certificate's grouping test ([`off_plane`]) at the box's margin ([`box_margin`]) with no quantisation
+/// bound (the planes are quantised after grouping, and the certificate then allows m plus that bound).
+///
+/// The order is canonical, independent of the input order: by area (largest first), then by the polygon's vertex
+/// coordinates and normal ([`poly_order`]); equal keys are equal polygons, which group the same either way.
+fn group(polys: Vec<(Vec<DVec3>, DVec3)>, lo: DVec3, hi: DVec3) -> Vec<Group> {
+    let m = box_margin(lo, hi);
     let mut idx: Vec<usize> = (0..polys.len()).collect();
     idx.sort_by(|&a, &b| {
         area(&polys[b].0)
             .total_cmp(&area(&polys[a].0))
-            .then(a.cmp(&b))
+            .then_with(|| poly_order(&polys[a], &polys[b]))
     });
     let mut groups: Vec<Group> = Vec::new();
     for i in idx {
@@ -671,7 +730,7 @@ fn group(polys: Vec<(Vec<DVec3>, DVec3)>) -> Vec<Group> {
             ps.push(poly.clone());
             let pts: Vec<DVec3> = ps.iter().flatten().copied().collect();
             let pl = fit(&pts, g.nsum + *n);
-            if max_dev(&pl, &ps) <= GROUP_TOL {
+            if ps.iter().all(|q| off_plane(&pl, q, m, 0.0).is_none()) {
                 g.polys = ps;
                 g.nsum += *n;
                 g.plane = pl;
@@ -691,10 +750,10 @@ fn group(polys: Vec<(Vec<DVec3>, DVec3)>) -> Vec<Group> {
     groups
 }
 
-/// How far from the shared edge line of two surface planes a facet point still counts as on it: the grouping tolerance
-/// plus how far quantisation can move a plane in a cell of size `h`.
+/// How far from the shared edge line of two surface planes a facet point still counts as on it: the margin
+/// ([`margin`]) plus how far quantisation can move a plane in a cell of size `h`.
 fn edge_band(h: f64) -> f64 {
-    GROUP_TOL + position_bound(h)
+    margin(h) + position_bound(h)
 }
 
 /// `poly` where `lo_t <= d . x <= hi_t`.
@@ -739,7 +798,7 @@ struct EdgeRead {
 /// Pair convexity of two groups at their shared edge (the edge rule). Each group is its plane and its elements: the
 /// facet polygons of a surface group, or the segments of a rim line. The elements of each group that touch the
 /// planes' intersection line (within `band` of the other plane), at a place the other group touches it too, must lie
-/// below the other plane (convex: `max`) or above it (concave: `min`), within [`GROUP_TOL`], and reach past it. Only
+/// below the other plane (convex: `max`) or above it (concave: `min`), within the box's margin, and reach past it. Only
 /// the elements at the shared edge count: an element of the same group elsewhere in the cell (the floor beside a box,
 /// past the box's face; an outline segment that the other line's extension crosses) says nothing about that edge.
 ///
@@ -771,7 +830,7 @@ fn edge_convexity(
     let u = pa.n.cross(pb.n);
     if !line_meets_box(pa, pb, u, lo, hi) {
         return if parallel {
-            parallel_convexity(pa, ea, pb, eb)
+            parallel_convexity(pa, ea, pb, eb, box_margin(lo, hi))
         } else {
             Ok(None)
         };
@@ -784,13 +843,14 @@ fn edge_convexity(
             .collect()
     };
     let (sa, sb) = (near(ea, pb), near(eb, pa));
+    let m = box_margin(lo, hi);
     let (mut found, mut below, mut above, mut reach) = (false, true, true, false);
     let mut side = |piece: &[DVec3], other: &Plane| {
         for v in piece {
             let e = other.eval(*v);
-            below &= e <= GROUP_TOL;
-            above &= e >= -GROUP_TOL;
-            reach |= e.abs() > GROUP_TOL;
+            below &= e <= m;
+            above &= e >= -m;
+            reach |= e.abs() > m;
         }
     };
     for (ka, (a0, a1)) in &sa {
@@ -843,16 +903,17 @@ fn line_meets_box(pa: &Plane, pb: &Plane, u: DVec3, lo: DVec3, hi: DVec3) -> boo
 }
 
 /// Pair convexity of two parallel groups, which share no edge: every element of each group, whole, lies below the
-/// other plane (convex: `max`) or above it (concave: `min`), within [`GROUP_TOL`], and some point reaches past it (a
+/// other plane (convex: `max`) or above it (concave: `min`), within the margin `m`, and some point reaches past it (a
 /// slab's two faces are convex, a gap's concave; two faces facing the same way are neither: one reads below, the
 /// other above). For parallel planes each side test reads one number, d_a - d_b, so the answer is exact. None: an
-/// empty group, or points on both sides. Err (a refusal, [`REFUSED`]): no point reaches past [`GROUP_TOL`], a slab or
+/// empty group, or points on both sides. Err (a refusal, [`REFUSED`]): no point reaches past `m`, a slab or
 /// gap thinner than that, which no split separates.
 fn parallel_convexity(
     pa: &Plane,
     ea: &[Vec<DVec3>],
     pb: &Plane,
     eb: &[Vec<DVec3>],
+    m: f64,
 ) -> Result<Option<bool>, String> {
     if ea.is_empty() || eb.is_empty() {
         return Ok(None);
@@ -861,14 +922,14 @@ fn parallel_convexity(
     for (es, other) in [(ea, pb), (eb, pa)] {
         for v in es.iter().flatten() {
             let e = other.eval(*v);
-            below &= e <= GROUP_TOL;
-            above &= e >= -GROUP_TOL;
-            reach |= e.abs() > GROUP_TOL;
+            below &= e <= m;
+            above &= e >= -m;
+            reach |= e.abs() > m;
         }
     }
     if !reach {
         return Err(format!(
-            "{REFUSED}two parallel groups within GROUP_TOL of each other"
+            "{REFUSED}two parallel groups within the margin {m:e} of each other"
         ));
     }
     if below == above {
@@ -1069,10 +1130,10 @@ type NearOrdering = (Vec<u8>, Vec<(DVec3, f64)>);
 
 /// The orderings of the planes' values (as ranks per plane) on the box `lo`..`hi`. The ordering p_s0 < p_s1 < ..
 /// holds on an open part of the box iff the largest over the box ([`max_least`]) of the least gap p_s(k+1) - p_s(k)
-/// is positive. With the certificate's margin m = [`EPS_SEAM`] / 4: over m it is held, under -m it is absent, and
+/// is positive. With the certificate's margin m ([`box_margin`]): over m it is held, under -m it is absent, and
 /// within m of empty it is near: [`same_function`] then compares the two picks on it by how far apart they can be.
-fn orderings_in_box(planes: &[Plane], lo: DVec3, hi: DVec3) -> Orderings {
-    let m = EPS_SEAM / 4.0;
+fn orderings_in_box(planes: &[Plane], lo: DVec3, hi: DVec3, nc: &mut NearCounts) -> Orderings {
+    let m = box_margin(lo, hi);
     let perms: &[&[u8]] = match planes.len() {
         1 => &[&[0]],
         2 => &[&[0, 1], &[1, 0]],
@@ -1111,7 +1172,7 @@ fn orderings_in_box(planes: &[Plane], lo: DVec3, hi: DVec3) -> Orderings {
         if best > m {
             out.held.push(r);
         } else {
-            near_count(0);
+            nc.seen += 1;
             out.near.push((r, gaps));
         }
     }
@@ -1190,7 +1251,7 @@ fn region_vertices(cuts: &[(DVec3, f64)], lo: DVec3, hi: DVec3) -> Vec<DVec3> {
 /// B: the largest |p_i - p_j| over the part of the box where every gap of a near ordering is at least -m (the vertices
 /// of [`region_vertices`], an affine function's extremes over a polytope being at its vertices).
 fn pick_distance(pi: &Plane, pj: &Plane, gaps: &[(DVec3, f64)], lo: DVec3, hi: DVec3) -> f64 {
-    let m = EPS_SEAM / 4.0;
+    let m = box_margin(lo, hi);
     let cuts: Vec<(DVec3, f64)> = gaps.iter().map(|g| (g.0, g.1 - m)).collect();
     region_vertices(&cuts, lo, hi)
         .into_iter()
@@ -1198,28 +1259,10 @@ fn pick_distance(pi: &Plane, pj: &Plane, gaps: &[(DVec3, f64)], lo: DVec3, hi: D
         .fold(0.0, law_max_f64)
 }
 
-/// Whether a pick distance `d` counts as within the certificate's margin m: d + [`R_PICK`] <= m, so a `d` within the
+/// Whether a pick distance `d` counts as within the certificate's margin `m`: d + [`R_PICK`] <= m, so a `d` within the
 /// rounding bound of m is refused.
-fn within_margin(d: f64) -> bool {
-    d + R_PICK <= EPS_SEAM / 4.0
-}
-
-thread_local! {
-    /// Near orderings: seen by [`orderings_in_box`], resolved (B + R_PICK <= m) and refused by [`same_function`].
-    static NEAR_COUNTS: std::cell::Cell<[usize; 3]> = const { std::cell::Cell::new([0; 3]) };
-}
-
-fn near_count(k: usize) {
-    NEAR_COUNTS.with(|c| {
-        let mut v = c.get();
-        v[k] += 1;
-        c.set(v);
-    });
-}
-
-/// The near-ordering counts of this thread since the last call (seen, resolved, refused), and reset them.
-pub(crate) fn take_near_counts() -> [usize; 3] {
-    NEAR_COUNTS.with(|c| c.replace([0; 3]))
+fn within_margin(d: f64, m: f64) -> bool {
+    d + R_PICK <= m
 }
 
 /// Whether two combines are one function on the box ([`orderings_in_box`]): they pick the same plane on every held
@@ -1234,8 +1277,9 @@ fn same_function(
     ords: &Orderings,
     lo: DVec3,
     hi: DVec3,
+    nc: &mut NearCounts,
 ) -> Result<bool, String> {
-    let m = EPS_SEAM / 4.0;
+    let m = box_margin(lo, hi);
     if ords.held.iter().any(|r| pick(a, r) != pick(b, r)) {
         return Ok(false);
     }
@@ -1251,13 +1295,13 @@ fn same_function(
             lo,
             hi,
         );
-        if !within_margin(d) {
-            near_count(2);
+        if !within_margin(d, m) {
+            nc.refused += 1;
             return Err(format!(
                 "on the ordering {r:?}, within {m:e} of empty in the cell, planes {i} and {j} are up to {d:e} apart"
             ));
         }
-        near_count(1);
+        nc.resolved += 1;
     }
     Ok(true)
 }
@@ -1270,8 +1314,9 @@ fn certifying_functions(
     facets: &[Vec<Vec<DVec3>>],
     lo: DVec3,
     hi: DVec3,
+    nc: &mut NearCounts,
 ) -> Result<usize, String> {
-    let ords = orderings_in_box(&rec.planes, lo, hi);
+    let ords = orderings_in_box(&rec.planes, lo, hi, nc);
     let mut reps: Vec<Combine> = Vec::new();
     for cb in all_combines(rec.planes.len()) {
         let alt = PlaneRecord {
@@ -1283,7 +1328,7 @@ fn certifying_functions(
         }
         let mut seen = false;
         for &r in &reps {
-            if same_function(r, cb, &rec.planes, &ords, lo, hi)? {
+            if same_function(r, cb, &rec.planes, &ords, lo, hi, nc)? {
                 seen = true;
                 break;
             }
@@ -1459,7 +1504,7 @@ fn dist_to_convex(x: DVec3, poly: &[DVec3], n: DVec3) -> f64 {
         .fold(f64::INFINITY, law_min_f64)
 }
 
-/// Certificate of a record (design §2 as written, on the quantised planes; margin `m = EPS_SEAM / 4`):
+/// Certificate of a record (design §2 as written, on the quantised planes; margin `m` = [`box_margin`]):
 /// - grouping: every facet vertex of group `i` is within `m` plus the position bound of plane `i`;
 /// - coverage: per facet polygon of group `i`, one term of the combine's selection of plane `i` holds at all its
 ///   vertices with margin `m` (linear inequalities on a convex polygon: then they hold on the whole polygon), and the
@@ -1476,17 +1521,14 @@ fn certify(
     lo: DVec3,
     hi: DVec3,
 ) -> Result<(), String> {
-    let m = EPS_SEAM / 4.0;
+    let m = box_margin(lo, hi);
     let pb = position_bound(max_el(hi - lo));
     for (i, polys) in facets.iter().enumerate() {
         let sel = selected_terms(&rec.planes, rec.combine, i);
         let inside = inside_terms(rec, i);
         for poly in polys {
-            for v in poly {
-                let pi = rec.planes[i].eval(*v);
-                if pi.abs() > m + pb {
-                    return Err(format!("grouping: group {i} vertex {pi:.3e} off its plane"));
-                }
+            if let Some(pi) = off_plane(&rec.planes[i], poly, m, pb) {
+                return Err(format!("grouping: group {i} vertex {pi:.3e} off its plane"));
             }
             if !sel
                 .iter()
@@ -1577,8 +1619,8 @@ fn rim_plane(pts: &[DVec3], n: DVec3, inner: DVec3) -> Plane {
 }
 
 /// One surface group's rim lines inside the box: the rim segments assigned to it, clipped to the box, grouped into lines
-/// within GROUP_TOL (longest first). Each line: its points and the inner point of its first segment.
-fn rim_lines(segs: &[(Vec<DVec3>, DVec3)], n: DVec3) -> Vec<(Vec<DVec3>, Plane)> {
+/// within the margin `m` (longest first). Each line: its points and the inner point of its first segment.
+fn rim_lines(segs: &[(Vec<DVec3>, DVec3)], n: DVec3, m: f64) -> Vec<(Vec<DVec3>, Plane)> {
     let mut idx: Vec<usize> = (0..segs.len()).collect();
     let len = |k: usize| (segs[k].0[1] - segs[k].0[0]).length();
     idx.sort_by(|&a, &b| len(b).total_cmp(&len(a)).then(a.cmp(&b)));
@@ -1590,7 +1632,7 @@ fn rim_lines(segs: &[(Vec<DVec3>, DVec3)], n: DVec3) -> Vec<(Vec<DVec3>, Plane)>
             let mut all = l.0.clone();
             all.extend(pts.iter().copied());
             let pl = rim_plane(&all, n, l.1);
-            if all.iter().all(|v| pl.eval(*v).abs() <= GROUP_TOL) && pl.eval(*inner) < 0.0 {
+            if all.iter().all(|v| pl.eval(*v).abs() <= m) && pl.eval(*inner) < 0.0 {
                 l.0 = all;
                 l.2 = pl;
                 placed = true;
@@ -1614,7 +1656,8 @@ fn make_record(
     hi: DVec3,
 ) -> Result<PlaneRecord, String> {
     let (c, h) = cell_centre_size(lo, hi);
-    if position_bound(h) > GROUP_TOL {
+    let m = margin(h);
+    if position_bound(h) > m {
         return Err(format!("cell size {h} over the position bound"));
     }
     let combine = combine_by_edges(
@@ -1650,7 +1693,7 @@ fn make_record(
             })
             .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
         match best {
-            Some((i, dev)) if dev <= GROUP_TOL => per[i].push((seg.to_vec(), r.inner)),
+            Some((i, dev)) if dev <= m => per[i].push((seg.to_vec(), r.inner)),
             _ => return Err("a rim segment off every surface plane".to_string()),
         }
     }
@@ -1661,7 +1704,7 @@ fn make_record(
             rim_combine.push(RimSide::Inside);
             continue;
         }
-        let lines = rim_lines(segs, q[i].n);
+        let lines = rim_lines(segs, q[i].n, m);
         if lines.len() > MAX_PLANES {
             return Err(format!("{} rim planes on surface plane {i}", lines.len()));
         }
@@ -1730,6 +1773,34 @@ pub fn build_cell_to(
     hi: DVec3,
     depth: u32,
     d_max: u32,
+) -> Built {
+    build_cell_counted(faces, rim_segs, lo, hi, depth, d_max).0
+}
+
+/// [`build_cell_to`] with the near orderings of this build ([`NearCounts`], over the cell and every cell it splits
+/// into). The counts are returned, never kept: two builds' counts do not mix.
+#[must_use]
+pub fn build_cell_counted(
+    faces: &[Face],
+    rim_segs: &[RimSeg],
+    lo: DVec3,
+    hi: DVec3,
+    depth: u32,
+    d_max: u32,
+) -> (Built, NearCounts) {
+    let mut nc = NearCounts::default();
+    let b = build_into(faces, rim_segs, lo, hi, depth, d_max, &mut nc);
+    (b, nc)
+}
+
+fn build_into(
+    faces: &[Face],
+    rim_segs: &[RimSeg],
+    lo: DVec3,
+    hi: DVec3,
+    depth: u32,
+    d_max: u32,
+    nc: &mut NearCounts,
 ) -> Built {
     let polys: Vec<(Vec<DVec3>, DVec3)> = faces
         .iter()
@@ -1800,7 +1871,7 @@ pub fn build_cell_to(
             _ => Err("the extension or its rim plane outside the cell's offset range".to_string()),
         }
     } else {
-        let gs = group(polys);
+        let gs = group(polys, lo, hi);
         if gs.len() > MAX_PLANES {
             Err(format!("{} planes", gs.len()))
         } else {
@@ -1828,10 +1899,12 @@ pub fn build_cell_to(
             let facets: Vec<Vec<Vec<DVec3>>> = gs.iter().map(|g| g.polys.clone()).collect();
             make_record(&planes, &facets, &clipped, lo, hi)
                 .and_then(|rec| certify(&rec, &facets, lo, hi).map(|()| rec))
-                .and_then(|rec| match certifying_functions(&rec, &facets, lo, hi)? {
-                    1 => Ok(rec),
-                    k => Err(format!("{k} distinct functions certify")),
-                })
+                .and_then(
+                    |rec| match certifying_functions(&rec, &facets, lo, hi, nc)? {
+                        1 => Ok(rec),
+                        k => Err(format!("{k} distinct functions certify")),
+                    },
+                )
         }
     };
     let why = match attempt {
@@ -1844,7 +1917,7 @@ pub fn build_cell_to(
     let kids = (0..8)
         .map(|k| {
             let (clo, chi) = child_box(lo, hi, k);
-            build_cell_to(faces, rim_segs, clo, chi, depth + 1, d_max)
+            build_into(faces, rim_segs, clo, chi, depth + 1, d_max, nc)
         })
         .collect();
     Built::Split(kids)
@@ -1890,17 +1963,17 @@ pub(crate) mod tests {
         }
     }
 
-    // oracle (closed form): the grouping bound for a 0.25 box is m + pb, m = EPS_SEAM / 4 = 2.5e-3 and
-    // pb = sqrt(3) * 0.25 * NORMAL_ANGLE_ERR + 0.25 / 2^15 = 3.334e-4 + 7.6e-6 = 3.410e-4, so m + pb = 2.841e-3.
-    // A facet at z = 0.003 is 1.6e-4 past it and is refused by grouping (first check); a margin raised by more than
-    // 6 % (2m + pb = 5.341e-3 among them) lets it through grouping, and the containment check then refuses it under
-    // another name, so the assert on "grouping" is red. The same facet at z = 0.002 (below m, so containment holds)
-    // passes; a margin lowered by more than a third refuses it.
+    // oracle (closed form): the grouping bound for a 0.25 box is m + pb, m = min(EPS_SEAM / 4, 5.5e-3 * 0.25) =
+    // min(2.5e-3, 1.375e-3) = 1.375e-3 and pb = sqrt(3) * 0.25 * NORMAL_ANGLE_ERR + 0.25 / 2^15 = 3.334e-4 + 7.6e-6 =
+    // 3.410e-4, so m + pb = 1.716e-3. A facet at z = 0.002 is 2.84e-4 past it and is refused by grouping (first check);
+    // a margin raised by more than 21 % (the constant EPS_SEAM / 4 among them, 2.841e-3) lets it through grouping, and
+    // the facet covers the plane's whole section of the box, so containment passes too: the assert on "grouping" is
+    // red. The same facet at z = 0.001 (below m) passes; a margin under 6.59e-4 (less than half) refuses it.
     #[test]
     fn a_facet_off_its_plane_by_more_than_the_margin_is_refused() {
-        let bound = EPS_SEAM / 4.0 + position_bound(0.25);
-        assert!((bound - 2.841e-3).abs() < 1e-6, "bound {bound}");
-        assert!(bound < 0.003 && 0.003 < 2.0 * EPS_SEAM / 4.0 + position_bound(0.25));
+        let bound = margin(0.25) + position_bound(0.25);
+        assert!((bound - 1.716e-3).abs() < 1e-6, "bound {bound}");
+        assert!(bound < 0.002 && 0.002 < EPS_SEAM / 4.0 + position_bound(0.25));
         let rec = PlaneRecord {
             planes: vec![Plane {
                 n: DVec3::Z,
@@ -1919,12 +1992,12 @@ pub(crate) mod tests {
                 DVec3::new(0.0, 0.25, z),
             ]]]
         };
-        let off = certify(&rec, &sq(0.003), lo, hi);
+        let off = certify(&rec, &sq(0.002), lo, hi);
         assert!(
             off.as_ref().is_err_and(|e| e.contains("grouping")),
             "{off:?}"
         );
-        assert_eq!(certify(&rec, &sq(0.002), lo, hi), Ok(()));
+        assert_eq!(certify(&rec, &sq(0.001), lo, hi), Ok(()));
     }
 
     // oracle: a flat sheet is one plane, s = z exactly
@@ -2109,10 +2182,11 @@ pub(crate) mod tests {
                         })
                         .collect();
                     let facets: Vec<Vec<Vec<DVec3>>> =
-                        group(polys).into_iter().map(|g| g.polys).collect();
+                        group(polys, lo, hi).into_iter().map(|g| g.polys).collect();
                     let certifying = match &b {
                         Built::Record(r) => {
-                            certifying_functions(r, &facets, lo, hi).expect("orderings in the cell")
+                            certifying_functions(r, &facets, lo, hi, &mut NearCounts::default())
+                                .expect("orderings in the cell")
                         }
                         _ => 0,
                     };
@@ -2156,7 +2230,15 @@ pub(crate) mod tests {
         lo: DVec3,
         hi: DVec3,
     ) -> Result<bool, String> {
-        same_function(a, b, planes, &orderings_in_box(planes, lo, hi), lo, hi)
+        same_function(
+            a,
+            b,
+            planes,
+            &orderings_in_box(planes, lo, hi, &mut NearCounts::default()),
+            lo,
+            hi,
+            &mut NearCounts::default(),
+        )
     }
 
     // oracle by hand: P0 = -0.6x - 0.8y - 0.2, P1 = 0.8x - 0.6y - 0.3, P2 = x - 0.45 on the unit box. At each of the 8
@@ -2238,7 +2320,7 @@ pub(crate) mod tests {
         let (lo, hi) = (DVec3::ZERO, DVec3::ONE);
         let v = planes.map(|p| p.eval(DVec3::new(0.5, 0.8, 0.5)));
         assert!(v[2] < v[1] && v[1] < v[0], "{v:?}");
-        let ords = orderings_in_box(&planes, lo, hi);
+        let ords = orderings_in_box(&planes, lo, hi, &mut NearCounts::default());
         assert!(ords.held.contains(&vec![2, 1, 0]), "{ords:?}");
         let same = one_function(
             Combine::MaxMin(0, 1, 2),
@@ -2269,7 +2351,7 @@ pub(crate) mod tests {
             },
         ];
         let (lo, hi) = (DVec3::ZERO, DVec3::ONE);
-        let ords = orderings_in_box(&planes, lo, hi);
+        let ords = orderings_in_box(&planes, lo, hi, &mut NearCounts::default());
         assert_eq!(ords.held.len(), 3, "{ords:?}");
         assert_eq!(ords.near.len(), 3, "{ords:?}");
         for r in &ords.held {
@@ -2308,7 +2390,7 @@ pub(crate) mod tests {
             DVec3::new(0.0, 0.003125, 0.0),
             DVec3::new(0.003125, 0.00625, 0.003125),
         );
-        let ords = orderings_in_box(&planes, lo, hi);
+        let ords = orderings_in_box(&planes, lo, hi, &mut NearCounts::default());
         assert_eq!((ords.held.len(), ords.near.len()), (1, 1), "{ords:?}");
         assert_eq!(ords.held, vec![vec![0, 1]], "a < b held");
         assert_eq!(
@@ -2326,7 +2408,7 @@ pub(crate) mod tests {
                 (p.len() >= 3 && area(&p) > 0.0).then_some((p, f.n))
             })
             .collect();
-        group(polys).into_iter().map(|g| g.polys).collect()
+        group(polys, lo, hi).into_iter().map(|g| g.polys).collect()
     }
 
     /// The rectangle `z = z0 + tilt * x` for x in `xs`, y in [-1, 1], facing `up` (+z) or down.
@@ -2360,7 +2442,7 @@ pub(crate) mod tests {
     // facing +z at z = +-T: no combine at the root (split). T4 a plate |z| < T for x < 0 meeting a wall x > 0:
     // min(-x, max(z - T, -z - T)). T5 the plate's end, solid x < 0, |z| < T: max(x, z - T, -z - T); and two plates
     // |z| > T for x < 0 (a gap with a convex cap): max(x, min(T - z, z + T)). T6 T1, T2 and T4 with one face tilted
-    // 1e-9 rad: the same. T7 a slab 0.5 GROUP_TOL thick: refused at the root, not split. Each record is at depth 0, its
+    // 1e-9 rad: the same. T7 a slab 0.5 m(h) thick: refused at the root, not split. Each record is at depth 0, its
     // s is the closed form on a grid within the quantisation bound, and one function certifies
     /// A name, the faces, the closed form by hand, and the combine it must take.
     type ParallelCase = (
@@ -2464,17 +2546,23 @@ pub(crate) mod tests {
             panic!("no parallel case {name}");
         };
         {
-            take_near_counts();
-            let b = build_cell(&faces, &[], lo, hi, 0);
+            let (b, nc) = build_cell_counted(&faces, &[], lo, hi, 0, D_MAX);
             let st = b.stats();
-            let [seen, resolved, refused] = take_near_counts();
+            let [seen, resolved, refused] = nc.as_array();
             eprintln!("parallel {name}: {st:?}, near orderings seen {seen} resolved {resolved} refused {refused}");
             let r = match &b {
                 Built::Record(r) => r,
                 other => panic!("{name}: expected a record at the root, got {other:?}"),
             };
             assert!(want(&r.combine), "{name}: {:?}", r.combine);
-            let k = certifying_functions(r, &facets_in(&faces, lo, hi), lo, hi).expect("orderings");
+            let k = certifying_functions(
+                r,
+                &facets_in(&faces, lo, hi),
+                lo,
+                hi,
+                &mut NearCounts::default(),
+            )
+            .expect("orderings");
             assert_eq!(k, 1, "{name}: {k} functions certify");
             for x in grid(lo, hi) {
                 assert!(
@@ -2557,14 +2645,15 @@ pub(crate) mod tests {
         assert_eq!(b.stats().errors, 0, "T3: {:?}", b.stats());
     }
 
-    // T7: a slab 0.5 GROUP_TOL thick is refused at the root with its reason, not split to D_MAX
+    // T7: a slab 0.5 m thick (m = margin(0.2) = min(2.5e-3, 1.1e-3) = 1.1e-3) is refused at the root with its reason,
+    // not split to D_MAX
     #[test]
     fn parallel_t7_a_thin_slab_is_refused_at_the_root() {
         let (lo, hi) = PARALLEL_CELL;
         let all = (-1.0, 1.0);
         let thin = [
-            z_rect(0.25 * GROUP_TOL, 0.0, all, true),
-            z_rect(-0.25 * GROUP_TOL, 0.0, all, false),
+            z_rect(0.25 * margin(0.2), 0.0, all, true),
+            z_rect(-0.25 * margin(0.2), 0.0, all, false),
         ]
         .concat();
         match build_cell(&thin, &[], lo, hi, 0) {
@@ -2918,8 +3007,8 @@ pub(crate) mod tests {
     }
 
     // a sheet crossing itself (an X of two planes, z = 0.003 facing +z and y = 0.004 facing +y, through the whole box,
-    // crossing off the split grid) has no convex or concave pair until the cell is below GROUP_TOL, where max of the two
-    // planes stays within 2 GROUP_TOL of both facets, so the X certifies at depth (measured before the ordering form:
+    // crossing off the split grid) has no convex or concave pair until the cell is below the margin, where max of the two
+    // planes stays within 2 m of both facets, so the X certifies at depth (measured before the ordering form:
     // depth 5, 0 errors)
     #[test]
     fn a_self_crossing_certifies_at_depth() {
@@ -2946,7 +3035,9 @@ pub(crate) mod tests {
     // where the two cut planes meet the face z = 1
     #[test]
     fn the_pick_distance_reaches_a_line_face_vertex() {
-        let m = EPS_SEAM / 4.0;
+        // the unit box: m = min(EPS_SEAM / 4, 5.5e-3) = 2.5e-3
+        let m = margin(1.0);
+        assert_eq!(m, EPS_SEAM / 4.0);
         let gaps = [
             (DVec3::new(-0.8, 0.6, 0.0), 0.4 + m),
             (DVec3::new(0.0, -0.8, 0.6), 0.05 + m),
@@ -2964,15 +3055,16 @@ pub(crate) mod tests {
         assert!((b - 1.0 / 60.0).abs() <= 1e-12 && b > m, "{b:e}");
     }
 
-    // the decision at the boundary: m = EPS_SEAM / 4 itself is refused (within R_PICK of m), a distance 2 R_PICK
-    // below m is the same function
+    // the decision at the boundary: m itself is refused (within R_PICK of m), a distance 2 R_PICK below m is the same
+    // function; at the constant cap and at a small cell's m(h) alike
     #[test]
     fn a_pick_distance_at_the_margin_is_refused() {
-        let m = EPS_SEAM / 4.0;
-        assert!(!within_margin(m));
-        assert!(!within_margin(m - 0.5 * R_PICK));
-        assert!(within_margin(m - 2.0 * R_PICK));
-        assert!(within_margin(0.0));
+        for m in [EPS_SEAM / 4.0, margin(0.01)] {
+            assert!(!within_margin(m, m));
+            assert!(!within_margin(m - 0.5 * R_PICK, m));
+            assert!(within_margin(m - 2.0 * R_PICK, m));
+            assert!(within_margin(0.0, m));
+        }
     }
 
     // the X at offsets of its crossing line (y0, z0) against the split grid of LAYER_CELL (walls at multiples of
@@ -3000,10 +3092,9 @@ pub(crate) mod tests {
                 DVec3::new(2.0, y0, 2.0),
                 DVec3::new(2.0, y0, -1.0),
             ));
-            take_near_counts();
-            let b = build_cell(&x, &[], lo, hi, 0);
+            let (b, nc) = build_cell_counted(&x, &[], lo, hi, 0, D_MAX);
             let st = b.stats();
-            let [seen, resolved, refused] = take_near_counts();
+            let [seen, resolved, refused] = nc.as_array();
             eprintln!("X {name} (y {y0}, z {z0}): {st:?}, near orderings seen {seen} resolved {resolved} refused {refused}");
             run += 1;
             if st.errors != 0 {
@@ -3096,7 +3187,7 @@ pub(crate) mod tests {
                     (q.len() >= 3 && area(&q) > 0.0).then_some((q, f.n))
                 })
                 .collect();
-            group(polys).iter().map(|g| g.plane).collect()
+            group(polys, lo, hi).iter().map(|g| g.plane).collect()
         };
         let rec = make_record(&planes, &facets, &[], lo, hi).expect("a record from the edge rule");
         certify(&rec, &facets, lo, hi).expect("the edge rule's record certifies");
@@ -3130,7 +3221,8 @@ pub(crate) mod tests {
             is1 >= 1 && is2 >= 1 && other.is_empty(),
             "f1 {is1} f2 {is2} other {other:?}"
         );
-        let k = certifying_functions(&rec, &facets, lo, hi).expect("orderings in the cell");
+        let k = certifying_functions(&rec, &facets, lo, hi, &mut NearCounts::default())
+            .expect("orderings in the cell");
         assert_eq!(k, 2, "{k} distinct functions certify");
         let b = build_cell(&faces, &[], lo, hi, 0);
         eprintln!("two functions: build {:?}", b.stats());
@@ -3163,6 +3255,208 @@ pub(crate) mod tests {
                 i128::from(a) * i128::from(b),
                 "{a} x {b}: p {p} e {e}"
             );
+        }
+    }
+
+    // oracle (closed form, by hand): m(h) = min(EPS_SEAM / 4, 5.5e-3 h). At h = 0.25, 5.5e-3 x 0.25 = 1.375e-3 < 2.5e-3;
+    // at h = 1, 5.5e-3 > 2.5e-3 so the cap; the cap is reached at h = 2.5e-3 / 5.5e-3 = 0.4545. The quantisation bound
+    // pb(h) = 1.3642e-3 h is at most m(h) / 4 below the cap (1.3642e-3 / 5.5e-3 = 0.248) and passes it above
+    // h = 2.5e-3 / 4 / 1.3642e-3 = 0.458.
+    #[test]
+    fn the_margin_is_linear_in_h_up_to_its_cap() {
+        assert!((margin(0.25) - 1.375e-3).abs() < 1e-18, "{}", margin(0.25));
+        assert_eq!(margin(1.0), 2.5e-3);
+        assert!((margin(0.01) - 5.5e-5).abs() < 1e-19, "{}", margin(0.01));
+        assert!(margin(0.45) < EPS_SEAM / 4.0 && margin(0.46) == EPS_SEAM / 4.0);
+        for h in [1e-4, 1e-3, 0.0047, 0.0375, 0.25, 0.3, 0.45, 0.458] {
+            assert!(
+                position_bound(h) <= margin(h) / 4.0,
+                "h {h}: pb {} m {}",
+                position_bound(h),
+                margin(h)
+            );
+        }
+        assert!(position_bound(0.47) > margin(0.47) / 4.0);
+    }
+
+    /// Every bit of a grouping: per group its plane and its polygons' vertices, in order.
+    fn group_bits(gs: &[Group]) -> Vec<u64> {
+        gs.iter()
+            .flat_map(|g| {
+                let mut v = vec![g.plane.n.x, g.plane.n.y, g.plane.n.z, g.plane.d];
+                for p in &g.polys {
+                    v.push(f64::from(u32::try_from(p.len()).expect("small")));
+                    v.extend(p.iter().flat_map(|x| [x.x, x.y, x.z]));
+                }
+                v
+            })
+            .map(f64::to_bits)
+            .collect()
+    }
+
+    /// The polygons of `faces` in the box, in the faces' order, as the build hands them to [`group`].
+    fn polys_in(faces: &[Face], lo: DVec3, hi: DVec3) -> Vec<(Vec<DVec3>, DVec3)> {
+        faces
+            .iter()
+            .filter_map(|f| {
+                let p = clip_box(&f.v, lo, hi);
+                (p.len() >= 3 && area(&p) > 0.0).then_some((p, f.n))
+            })
+            .collect()
+    }
+
+    /// The tip of a 45 degree square pyramid (base [0, 2]^2, apex (1, 1, 1)) and a box of edge 0.0047 around it, off
+    /// the split grid: the apex leaf of the census scene.
+    fn apex_leaf() -> (Vec<Face>, DVec3, DVec3) {
+        let p = |x: f64, y: f64, z: f64| DVec3::new(x, y, z);
+        let v = [
+            p(0., 0., 0.),
+            p(2., 0., 0.),
+            p(2., 2., 0.),
+            p(0., 2., 0.),
+            p(1., 1., 1.),
+        ];
+        let faces = [[0, 1, 4], [1, 2, 4], [2, 3, 4], [3, 0, 4]]
+            .iter()
+            .map(|t: &[usize; 3]| Face::new(v[t[0]], v[t[1]], v[t[2]]))
+            .collect();
+        let lo = p(0.9981, 0.9973, 0.9969);
+        (faces, lo, lo + DVec3::splat(0.0047))
+    }
+
+    // the grouping is a function of the polygons as a set: reversing, rotating or swapping neighbours in the input gives
+    // the same groups bit for bit (planes and polygons in order). Scenes with equal-area pieces (a quad's two triangles)
+    // are included, where an input-index tie-break would order them by position in the input.
+    #[test]
+    fn grouping_does_not_depend_on_the_facet_order() {
+        let (apex, alo, ahi) = apex_leaf();
+        let (llo, lhi) = LAYER_CELL;
+        let mut x = layer(0.0123, true);
+        x.extend(quad(
+            DVec3::new(-1.0, 0.0371, -1.0),
+            DVec3::new(-1.0, 0.0371, 2.0),
+            DVec3::new(2.0, 0.0371, 2.0),
+            DVec3::new(2.0, 0.0371, -1.0),
+        ));
+        let flat = quad(
+            DVec3::new(-1.0, -1.0, 0.1),
+            DVec3::new(2.0, -1.0, 0.1),
+            DVec3::new(2.0, 2.0, 0.1),
+            DVec3::new(-1.0, 2.0, 0.1),
+        )
+        .to_vec();
+        let scenes: Vec<(&str, Vec<Face>, DVec3, DVec3)> = vec![
+            (
+                "fold",
+                fold(60.0, true),
+                DVec3::new(0.0, -0.125, -0.125),
+                DVec3::new(0.25, 0.125, 0.125),
+            ),
+            (
+                "box on floor",
+                box_on_floor(false),
+                DVec3::splat(-0.1),
+                DVec3::splat(0.1),
+            ),
+            ("flat", flat, DVec3::ZERO, DVec3::splat(0.25)),
+            ("X", x, llo, lhi),
+            ("apex leaf", apex, alo, ahi),
+        ];
+        let mut compared = 0;
+        for (name, faces, lo, hi) in &scenes {
+            let polys = polys_in(faces, *lo, *hi);
+            assert!(polys.len() >= 2, "{name}: {} polygons", polys.len());
+            let want = group_bits(&group(polys.clone(), *lo, *hi));
+            let n = polys.len();
+            let mut perms: Vec<Vec<usize>> = vec![(0..n).rev().collect()];
+            for k in 1..n {
+                perms.push((0..n).map(|i| (i + k) % n).collect());
+            }
+            perms.push(
+                (0..n)
+                    .map(|i| {
+                        if i % 2 == 0 {
+                            (i + 1).min(n - 1)
+                        } else {
+                            i - 1
+                        }
+                    })
+                    .collect(),
+            );
+            for perm in &perms {
+                let q: Vec<_> = perm.iter().map(|&i| polys[i].clone()).collect();
+                assert_eq!(
+                    group_bits(&group(q, *lo, *hi)),
+                    want,
+                    "{name}: order {perm:?}"
+                );
+                compared += 1;
+            }
+        }
+        assert!(compared >= 10, "{compared} orders compared");
+    }
+
+    // group() is a function of its arguments: the apex leaf's grouping after building a cell of another size equals a
+    // fresh one bit for bit (a margin kept from the last build would read the other cell's h)
+    #[test]
+    fn grouping_after_building_another_cell_is_bit_equal() {
+        let (faces, lo, hi) = apex_leaf();
+        let fresh = group_bits(&group(polys_in(&faces, lo, hi), lo, hi));
+        assert!(!fresh.is_empty());
+        for (other, olo, ohi) in [
+            (
+                fold(60.0, true),
+                DVec3::new(0.0, -0.125, -0.125),
+                DVec3::new(0.25, 0.125, 0.125),
+            ),
+            (box_on_floor(false), DVec3::splat(-0.1), DVec3::splat(0.1)),
+        ] {
+            let b = build_cell(&other, &[], olo, ohi, 0);
+            assert!(b.stats().records > 0, "{:?}", b.stats());
+            assert_eq!(group_bits(&group(polys_in(&faces, lo, hi), lo, hi)), fresh);
+        }
+    }
+
+    // the near-ordering counts are a value of each build: building A and then B gives B the counts of a fresh B. The
+    // scenes are the X offsets (layer plus a crossing quad), which see near orderings; at least two must see some, or
+    // the comparison has nothing to tell apart.
+    #[test]
+    fn two_builds_do_not_mix_their_near_counts() {
+        let (lo, hi) = LAYER_CELL;
+        let x_at = |y0: f64, z0: f64| {
+            let mut x = layer(z0, true);
+            x.extend(quad(
+                DVec3::new(-1.0, y0, -1.0),
+                DVec3::new(-1.0, y0, 2.0),
+                DVec3::new(2.0, y0, 2.0),
+                DVec3::new(2.0, y0, -1.0),
+            ));
+            x
+        };
+        let seeing: Vec<(Vec<Face>, NearCounts)> =
+            [(0.0507, -0.0213), (0.0371, 0.0123), (0.0991, 0.0449)]
+                .into_iter()
+                .map(|(y, z)| {
+                    let f = x_at(y, z);
+                    let nc = build_cell_counted(&f, &[], lo, hi, 0, D_MAX).1;
+                    (f, nc)
+                })
+                .filter(|(_, nc)| nc.seen > 0)
+                .collect();
+        assert!(
+            seeing.len() >= 2,
+            "{} scenes with near orderings",
+            seeing.len()
+        );
+        for (a, (fa, ca)) in seeing.iter().enumerate() {
+            for (fb, cb) in seeing.iter().skip(a + 1) {
+                let after_a = {
+                    let _ = build_cell_counted(fa, &[], lo, hi, 0, D_MAX);
+                    build_cell_counted(fb, &[], lo, hi, 0, D_MAX).1
+                };
+                assert_eq!(after_a, *cb);
+                assert_eq!(build_cell_counted(fa, &[], lo, hi, 0, D_MAX).1, *ca);
+            }
         }
     }
 }
