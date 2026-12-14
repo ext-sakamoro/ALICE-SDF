@@ -864,6 +864,9 @@ fn the_cell_walk_clear_means_no_accepted_record_root_in_its_span() {
         let file = AsplFile::from_bytes(&sc.bytes).unwrap_or_else(|e| panic!("{}", e.message()));
         attach_planes(&file, std::slice::from_mut(&mut sh), 0).expect("attach");
         let centre = Vec3::new(1.0, 0.6, 0.5);
+        // the bundle of the sweep (from one centre, 26 directions), and on the two empty-box scenes also +-Z rays across
+        // the empty box's face (x near 0, y over the leaf's root): (origin outside the level, direction, span phase)
+        let mut bundle: Vec<(Vec3, Vec3, f64)> = Vec::new();
         for dx in -1i32..=1 {
             for dy in -1i32..=1 {
                 for dz in -1i32..=1 {
@@ -873,48 +876,70 @@ fn the_cell_walk_clear_means_no_accepted_record_root_in_its_span() {
                     let dir = Vec3::new(dx as f32, dy as f32, dz as f32).normalize();
                     for k in 0..2 {
                         let off = Vec3::new(0.13 * k as f32, -0.07 * k as f32, 0.05 * k as f32);
-                        let o0 = centre + off + dir * 2.5;
-                        let Some(te) = level_entry(o0, -dir, &sc.sheet) else {
-                            continue;
-                        };
-                        let o = o0 - dir * te;
-                        let d = -dir;
-                        let tend = 2.5f64;
-                        let roots = idx.roots(o, d, 0.0, tend, dt);
-                        ref_roots += roots.len();
-                        for j in 0..50 {
-                            let ta = f64::from(j) * 0.05;
-                            let tb = (ta + 0.05).min(tend);
-                            spans += 1;
-                            let w = sh.walk_first_root_hook(
-                                o,
+                        bundle.push((centre + off + dir * 2.5, -dir, 0.0));
+                    }
+                }
+            }
+        }
+        if sc.name.starts_with("fold-135") {
+            for x in [-0.005f32, -0.000_5, 0.005] {
+                // around y = -0.6835, where fold -135's empty box lies under the leaf's cell face (its record cells
+                // are empty only there, measured; at y = -0.701 and -0.704 the cell below is a leaf)
+                for j in 0..9 {
+                    let y = -0.6835 + 0.001 * (j - 4) as f32;
+                    for d in [Vec3::Z, -Vec3::Z] {
+                        // span starts staggered by 0.005 so some span starts between the leaf's root and the face
+                        for phase in 0..10 {
+                            bundle.push((
+                                Vec3::new(x, y, 0.0) - d * 2.5,
                                 d,
-                                ta as f32,
-                                tb as f32,
-                                ValidRule::CellV1,
-                            );
-                            let refused = take_record_march_cost().walk_face_refusals;
-                            if let Some(e) = by_scene.get_mut(sc.name.as_str()) {
-                                e.0 += 1;
-                                e.1 += refused;
-                                e.2 += usize::from(refused > 0 && matches!(w, Some(Some(_))));
-                            }
-                            match w {
-                                Some(None) => {
-                                    clear += 1;
-                                    for &r in roots.iter().filter(|&&r| r >= ta && r <= tb) {
-                                        if r > ta + tol && r < tb - tol {
-                                            violations.push((sc.name.clone(), o, d, ta, tb, r));
-                                        } else {
-                                            at_ends += 1;
-                                        }
-                                    }
-                                }
-                                Some(Some(_)) => root_spans += 1,
-                                None => panic!("{}: walk exhausted", sc.name),
+                                0.005 * f64::from(phase),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        for (o0, d, phase) in bundle {
+            let Some(te) = level_entry(o0, d, &sc.sheet) else {
+                continue;
+            };
+            let o = o0 + d * te;
+            let tend = 2.5f64;
+            let roots = idx.roots(o, d, 0.0, tend, dt);
+            ref_roots += roots.len();
+            for j in 0..51 {
+                // the first span [0, phase], then spans of 0.05 from the phase
+                let ta = if j == 0 {
+                    0.0
+                } else {
+                    phase + f64::from(j - 1) * 0.05
+                };
+                let tb = if j == 0 { phase } else { (ta + 0.05).min(tend) };
+                if tb <= ta {
+                    continue;
+                }
+                spans += 1;
+                let w = sh.walk_first_root_hook(o, d, ta as f32, tb as f32, ValidRule::CellV1);
+                let refused = take_record_march_cost().walk_face_refusals;
+                if let Some(e) = by_scene.get_mut(sc.name.as_str()) {
+                    e.0 += 1;
+                    e.1 += refused;
+                    e.2 += usize::from(refused > 0 && matches!(w, Some(Some(_))));
+                }
+                match w {
+                    Some(None) => {
+                        clear += 1;
+                        for &r in roots.iter().filter(|&&r| r >= ta && r <= tb) {
+                            if r > ta + tol && r < tb - tol {
+                                violations.push((sc.name.clone(), o, d, ta, tb, r));
+                            } else {
+                                at_ends += 1;
                             }
                         }
                     }
+                    Some(Some(_)) => root_spans += 1,
+                    None => panic!("{}: walk exhausted", sc.name),
                 }
             }
         }
