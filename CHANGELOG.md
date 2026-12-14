@@ -9,6 +9,7 @@ For releases prior to v1.5.0 (v0.1.0 – v1.3.0), see [CHANGELOG-history.md](CHA
 ## [Unreleased]
 
 ### Added
+- 例 `plane_census` の `PLANE_CENSUS_COMPARE=1`: 記録の s cell (`position_bound(h)`) と ASKC の s cell (`eps`) の両方に同じ builder で記録を作り、cell・記録 (平面の数ごと)・分割の深さ・build error・記録の byte・build の時間を並べる 試験 `tests/test_sheet_field_plane_curved.rs`: 円柱と球の面 (縁つき) を半径ごとに両方の範囲で作り、build error が 0、ASKC の範囲が記録の範囲より広くないことを確かめる (半径 0.5 / 2 / 20、全半径の掃引は `--ignored`) 半径 0.2 の球の帽子 (cell より狭い) は両方の範囲で error leaf 2 つを残し、known defect `PLANE-BUILD-CURVED-CAP` として固定する
 - `sheet_field::gpu::MarchStats::ray_end_g`: 診断用 march で決まった ray (当たり・外れ) ごとに、最後の標本 (決めた step の終点、外れでは `tmax`) での最初の live sheet の `g` (shader が自分の点で読んだ値) 未決・どの箱にも無い標本は NaN sheet 1 枚の場で、窓の端がちょうど零点に乗る時の判定を shader 自身の値で確かめるために使う
 - `sheet_field::gpu::MarchStats::ray_decided_by`: 診断用 `ray_end_g` と同じ範囲で、ray を決めた規則 (端の符号変化 / cell walk の根 / 交差なし) CPU の `march_decision` と同じ `DecidedBy` で表す
 - `sheet_field::point_at`: CPU の march が標本・二分点・当たり点を計算する唯一の関数 `eval(point_at(o, d, t))` は march がそこで読んだ `g` と bit 一致する
