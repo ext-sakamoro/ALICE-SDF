@@ -824,9 +824,24 @@ fn rays_across_empty_box_faces_refuse_the_spurious_crossing() {
             rays.push(((*x - dir * 0.1).as_vec3(), dir.as_vec3(), 0.4f32));
         }
     }
-    let _ = take_empty_face_refusals();
+    let _ = take_record_march_cost();
     let (rays_n, hits) = march_against_reference(&sc, &rays, "empty box faces");
-    let refused = take_empty_face_refusals();
+    let cost = take_record_march_cost();
+    let refused = cost.empty_face_refusals;
+    // the walk fallback across a record / non-record face: its skip reads the side the f32 crossing rounds to, so it
+    // is pinned that the bracket accepts none (the lol bundle pins the same)
+    println!(
+        "fallback brackets across a record / non-record face: {}, accepted {}",
+        cost.fallback_face_crossings, cost.fallback_face_accepts
+    );
+    assert!(
+        cost.fallback_face_crossings > 0,
+        "no fallback bracket across a record / non-record face was judged"
+    );
+    assert_eq!(
+        cost.fallback_face_accepts, 0,
+        "fallback brackets across a record / non-record face accepted"
+    );
     println!("record march empty box faces: {rays_n} rays from {} empty boxes agree with the reference ({hits} hits), {refused} crossings refused at an empty box's face", starts.len());
     assert!(
         refused > 0,
