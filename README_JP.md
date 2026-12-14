@@ -189,6 +189,7 @@ feature 付きで実行する CI ステップが無いと CI を失敗させる 
 |---------|:-------:|-------------|
 | `cli` | yes | `alice-sdf` コマンドラインツール (clap) |
 | `asdf` | yes | alice-serial の bincode1 (bincode 1 の layout) によるバイナリ `.asdf` ファイル (`save_asdf` / `load_asdf`、`.asdf` の path への `io::save` / `io::load`) `cli` / `asp` / `ffi` / `python` が有効にする 無効の時は alice-serial を build せず `.asdf` の path を拒否する (`.asdf.json` は使える) |
+| `triangle-cells` | yes | CPU の march が ASKC の sidecar の三角形の cell を評価する (三角形と縁の線分から s と d_b) 平面の記録がすべての三角形の cell を置き換えるまで有効 無効の時は折れ目の cell を持つ場を検証で拒否し、march は三角形の評価を持たない |
 | `image` | | ハイトマップとテクスチャフィット用の PNG / JPEG デコード |
 | `texture-fit` | | ビットマップテクスチャを手続き的なノイズ式で近似する `image` と `cli` を含む |
 | `jit` | | Cranelift によるネイティブ評価 (スカラーと 8 幅) |
@@ -371,6 +372,7 @@ ALICE-Law の `scripts/gen-law-readme-block.py` が ALICE-Law `616619eb636d` と
 | `terrain` | 未申告 |  |
 | `test-hooks` | 未申告 |  |
 | `texture-fit` | 未申告 |  |
+| `triangle-cells` | 未申告 |  |
 | `unity` | 未申告 |  |
 | `unreal` | 未申告 |  |
 | `volume` | 未申告 |  |
