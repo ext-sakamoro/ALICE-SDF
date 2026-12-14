@@ -146,6 +146,12 @@ fn apex() -> Mesh {
 
 /// Where the ray `o + d t` enters the sheet's first level box (`t >= 0`, 1e-4 inside), or `None` when it misses it.
 fn level_entry(o: Vec3, d: Vec3, sh: &Sheet) -> Option<f32> {
+    level_span(o, d, sh).map(|(t0, _)| t0)
+}
+
+/// The ray's entry into and exit from the sheet's first level box (`t >= 0`, each 1e-4 inside), or `None` when it
+/// misses it.
+fn level_span(o: Vec3, d: Vec3, sh: &Sheet) -> Option<(f32, f32)> {
     let lv = &sh.levels[0];
     let lo = lv.lo;
     let hi =
@@ -162,7 +168,7 @@ fn level_entry(o: Vec3, d: Vec3, sh: &Sheet) -> Option<f32> {
         t0 = t0.max(u.min(v));
         t1 = t1.min(u.max(v));
     }
-    (t0 + 1e-4 < t1).then_some(t0 + 1e-4)
+    (t0 + 1e-4 < t1 - 1e-4).then_some((t0 + 1e-4, t1 - 1e-4))
 }
 
 struct Scene {
@@ -850,13 +856,17 @@ fn the_cell_walk_clear_means_no_accepted_record_root_in_its_span() {
     let tol = dt + 4.0 * f64::from(f32::EPSILON);
     let (mut spans, mut clear, mut root_spans, mut ref_roots, mut at_ends) = (0usize, 0, 0, 0, 0);
     let mut violations = Vec::new();
+    // rays, and rays whose spans stop before the ray's level exit (must be 0)
+    let (mut rays, mut cut_short) = (0usize, 0usize);
     // the two crossing directions of an empty box's face: leaving a leaf into the empty box (fold -135, refused, no
     // root) and leaving the empty box into a leaf (its mirror, refused, then the leaf's root): (spans, face-rule
     // refusals, spans with a refusal whose walk found a root)
-    let mut by_scene: std::collections::BTreeMap<&str, (usize, usize, usize)> =
-        [("fold-135", (0, 0, 0)), ("fold-135_mirror", (0, 0, 0))]
-            .into_iter()
-            .collect();
+    let mut by_scene: std::collections::BTreeMap<&str, (usize, usize, usize, usize)> = [
+        ("fold-135", (0, 0, 0, 0)),
+        ("fold-135_mirror", (0, 0, 0, 0)),
+    ]
+    .into_iter()
+    .collect();
     let _ = take_record_march_cost();
     for sc in scenes().0 {
         let idx = RecordIndex::new(&sc);
@@ -901,31 +911,41 @@ fn the_cell_walk_clear_means_no_accepted_record_root_in_its_span() {
             }
         }
         for (o0, d, phase) in bundle {
-            let Some(te) = level_entry(o0, d, &sc.sheet) else {
+            let Some((te, tx)) = level_span(o0, d, &sc.sheet) else {
                 continue;
             };
             let o = o0 + d * te;
-            let tend = 2.5f64;
+            // the ray runs to its level exit (a fixed length cut the -Z rays above the fold's face off before it)
+            let exit = f64::from(tx - te);
+            let tend = exit;
             let roots = idx.roots(o, d, 0.0, tend, dt);
             ref_roots += roots.len();
-            for j in 0..51 {
-                // the first span [0, phase], then spans of 0.05 from the phase
+            rays += 1;
+            let mut covered = 0.0f64;
+            for j in 0.. {
+                // the first span [0, phase], then spans of 0.05 from the phase, up to the exit
                 let ta = if j == 0 {
                     0.0
                 } else {
                     phase + f64::from(j - 1) * 0.05
                 };
+                if ta >= tend {
+                    break;
+                }
                 let tb = if j == 0 { phase } else { (ta + 0.05).min(tend) };
                 if tb <= ta {
                     continue;
                 }
+                covered = covered.max(tb);
                 spans += 1;
                 let w = sh.walk_first_root_hook(o, d, ta as f32, tb as f32, ValidRule::CellV1);
-                let refused = take_record_march_cost().walk_face_refusals;
+                let cost = take_record_march_cost();
+                let refused = cost.walk_face_refusals;
                 if let Some(e) = by_scene.get_mut(sc.name.as_str()) {
                     e.0 += 1;
                     e.1 += refused;
                     e.2 += usize::from(refused > 0 && matches!(w, Some(Some(_))));
+                    e.3 += cost.empty_face_refusals;
                 }
                 match w {
                     Some(None) => {
@@ -942,6 +962,10 @@ fn the_cell_walk_clear_means_no_accepted_record_root_in_its_span() {
                     None => panic!("{}: walk exhausted", sc.name),
                 }
             }
+            // against the exit itself, not `tend`: a shortened `tend` must show here
+            if covered < exit {
+                cut_short += 1;
+            }
         }
     }
     println!(
@@ -955,13 +979,24 @@ fn the_cell_walk_clear_means_no_accepted_record_root_in_its_span() {
         "the contract compared nothing"
     );
     println!(
-        "cell walk contract by crossing direction (spans, face-rule refusals, refusals then a root): \
-         leaf -> empty box {:?}, empty box -> leaf {:?}",
+        "cell walk contract by crossing direction (spans, walk face-rule refusals, those then a root, all empty-box \
+         refusals): leaf -> empty box {:?}, empty box -> leaf {:?}",
         by_scene["fold-135"], by_scene["fold-135_mirror"]
     );
+    println!("cell walk sweep rays: {rays}, ending before their level exit {cut_short}");
+    assert!(rays > 0, "the sweep cast no ray");
+    assert_eq!(
+        cut_short, 0,
+        "sweep rays whose spans stop before the level exit"
+    );
+    // leaving a leaf into the empty box, the sweep's spans start far above the face: the cell's exact search
+    // (cellroot.rs, exact_cell_root) brackets the face crossing and refuses it before the walk's own face rule is reached
+    // (measured: on the -Z ray at y = -0.6835, all 600 span starts from face - 0.06 to face - 0.0001 answer clear with
+    // one empty-box refusal and no walk face-rule refusal); the walk's face rule in this direction is reached from an
+    // origin just above the face (a_walk_from_the_leaf_into_the_empty_box_refuses_the_face)
     assert!(
-        by_scene["fold-135"].1 > 0,
-        "no face-rule refusal leaving a leaf into the empty box"
+        by_scene["fold-135"].3 > 0,
+        "no empty-box refusal leaving a leaf into the empty box"
     );
     assert!(
         by_scene["fold-135_mirror"].1 > 0 && by_scene["fold-135_mirror"].2 > 0,
