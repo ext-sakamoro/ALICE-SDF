@@ -37,9 +37,8 @@ use sha2::{Digest, Sha256};
 
 use super::kink_build::{brick_cell, cell_box, record_cells, SheetGeom};
 use super::plane_cell::{
-    build_cell, cell_centre_size, child_box, dequantise, oct_code_is_canonical, quantise,
-    take_near_counts, Built, Combine, Face, Plane, PlaneRecord, RimPlane, RimSeg, RimSide, D_MAX,
-    MAX_PLANES, MAX_RIMS,
+    cell_centre_size, child_box, dequantise, oct_code_is_canonical, quantise, Built, Combine, Face,
+    NearCounts, Plane, PlaneRecord, RimPlane, RimSeg, RimSide, D_MAX, MAX_PLANES, MAX_RIMS,
 };
 use super::{Sheet, BRICK};
 use crate::compiled::real::LawMinMax;
@@ -814,7 +813,7 @@ pub fn sheet_cells(
     eps: f64,
 ) -> Result<(Vec<SheetCell>, [usize; 3]), AsplError> {
     gather_cells(geom, sheet, eps, &|f, r, lo, hi| {
-        build_cell(f, r, lo, hi, 0)
+        super::plane_cell::build_cell_counted(f, r, lo, hi, 0, D_MAX)
     })
 }
 
@@ -830,11 +829,11 @@ pub fn sheet_cells_to(
     d_max: u32,
 ) -> Result<(Vec<SheetCell>, [usize; 3]), AsplError> {
     gather_cells(geom, sheet, eps, &move |f, r, lo, hi| {
-        super::plane_cell::build_cell_to(f, r, lo, hi, 0, d_max)
+        super::plane_cell::build_cell_counted(f, r, lo, hi, 0, d_max)
     })
 }
 
-type BuildFn = dyn Fn(&[Face], &[RimSeg], DVec3, DVec3) -> Built + Sync;
+type BuildFn = dyn Fn(&[Face], &[RimSeg], DVec3, DVec3) -> (Built, NearCounts) + Sync;
 
 fn gather_cells(
     geom: &SheetGeom,
@@ -861,10 +860,9 @@ fn gather_cells(
                 .filter(|r| r.a.law_min(r.b).cmple(hi).all() && r.a.law_max(r.b).cmpge(lo).all())
                 .copied()
                 .collect();
-            // the counts are per thread: clear what an earlier task on this thread left, then take this cell's
-            take_near_counts();
-            let built = build(&near, &rs, lo, hi);
-            let near_counts = take_near_counts();
+            // the counts come back with the cell's build
+            let (built, nc) = build(&near, &rs, lo, hi);
+            let near_counts = nc.as_array();
             let b = BRICK as i64;
             let c = g.map(|q| q.rem_euclid(b) as usize);
             let cell = SheetCell {
