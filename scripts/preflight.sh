@@ -252,6 +252,9 @@ python3 scripts/clippy_feature_coverage.py
 step "clippy: strict (no-default-features)"
 relint; RUSTFLAGS="-Dwarnings" cargo clippy --lib --no-default-features
 
+step "clippy: strict (triangle-cells off, all targets; ci.yml と対)"
+relint; RUSTFLAGS="-Dwarnings" cargo clippy --all-targets --no-default-features --features cli,asdf,test-hooks
+
 step "clippy: strict (default, all targets)"
 relint; RUSTFLAGS="-Dwarnings" cargo clippy --all-targets
 
@@ -431,6 +434,9 @@ done
 
 step "test: record march with triangle-cells off, compared with the default run (ci.yml と対)"
 scripts/triangle_cells_off_lane.sh
+
+step "test: plane record law evaluated from the statement, mutants red (ci.yml と対)"
+scripts/plane_record_lol_gate.sh
 
 step "test: feature-gated oracles (svo / texture-fit)"
 cargo test --features "svo,texture-fit" --test test_svo_query_oracle --test test_texture_fit_oracle
