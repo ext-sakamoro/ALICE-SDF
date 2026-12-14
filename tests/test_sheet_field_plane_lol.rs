@@ -24,7 +24,7 @@ use alice_sdf::sheet_field::plane_file::{
 };
 use alice_sdf::sheet_field::plane_march::{
     attach_planes, take_bracket_accepts, take_empty_face_refusals, take_reach_zero_refusals,
-    PlaneSheet,
+    take_record_march_cost, PlaneSheet,
 };
 use alice_sdf::sheet_field::{MarchResult, RootMode, Sheet, SheetField, ValidRule, BRICK, JUMP_S};
 use glam::{DVec3, Vec3};
@@ -578,6 +578,7 @@ fn empty_box_face_refusals_are_counted_per_scene() {
     let mut paths = [0usize; 4];
     let mut reach_zero = 0usize;
     let (mut all_restarts, mut all_bit_equal) = (0usize, 0usize);
+    let mut max_dev = 0.0f64;
     for sc in scenes().0 {
         let mut sh = sc.sheet.clone();
         let file = AsplFile::from_bytes(&sc.bytes).unwrap_or_else(|e| panic!("{}", e.message()));
@@ -615,8 +616,14 @@ fn empty_box_face_refusals_are_counted_per_scene() {
                             MarchResult::Undecided => panic!("{}: undecided", sc.name),
                         }
                         // start-t invariance: the same ray started 0.03, 0.07 and 0.11 further along (still before
-                        // the first hit) gives the same hit (within the stepped reference's dt and 4 ulp of t: the
-                        // later origin is o + d t0 rounded to f32, so the march samples other f32 points)
+                        // the first hit) gives the same hit, within dt + 4 ulp. Not bit-equal: the later origin is
+                        // o + d t0 rounded to f32 (up to half an ulp off per coordinate), so the second march samples
+                        // other f32 points and its steps fall elsewhere. Bound: each march places the root at the
+                        // midpoint of a bracket at most 1 f32 ulp of t wide, or at the cell walk's root (bisected to
+                        // below that); the origin rounding moves the crossing by at most 1 ulp along d (|d| = 1, a
+                        // simple root); with t <= 1 here that is 4 f32::EPSILON in all (2 brackets + 2 roundings).
+                        // dt (1e-4 H) is the stepped reference's resolution, the bound every march-against-reference
+                        // comparison of these tests uses; the largest difference seen is printed.
                         if let MarchResult::Hit(h0) = first {
                             for t0 in [0.03f32, 0.07, 0.11] {
                                 if t0 >= h0.t {
@@ -637,6 +644,7 @@ fn empty_box_face_refusals_are_counted_per_scene() {
                                     h0.t
                                 );
                                 restarts += 1;
+                                max_dev = max_dev.max((t1 - f64::from(h0.t)).abs());
                                 bit_equal += usize::from(t1 == f64::from(h0.t));
                             }
                         }
@@ -667,10 +675,12 @@ fn empty_box_face_refusals_are_counted_per_scene() {
             let _ = ff.march_decided(*o, *d, 5.0).expect("decided");
             let _ = field.march_fixed_step(*o, *d, 5.0, 0.002);
         }
-        let refused = take_empty_face_refusals();
+        let cost = take_record_march_cost();
+        println!("record march cost {}: {cost:?}", sc.name);
+        let refused = cost.empty_face_refusals;
         total += refused;
-        let acc = take_bracket_accepts();
-        let rz = take_reach_zero_refusals();
+        let acc = cost.bracket_accepts;
+        let rz = cost.reach_zero_refusals;
         for (a, b) in paths.iter_mut().zip(acc) {
             *a += b;
         }
@@ -702,9 +712,11 @@ fn empty_box_face_refusals_are_counted_per_scene() {
         paths[0], paths[1], paths[2], paths[3]
     );
     println!(
-        "start invariance over all scenes: {all_restarts} compared, {all_bit_equal} bit-equal"
+        "start invariance over all scenes: {all_restarts} compared, {all_bit_equal} bit-equal, largest difference {max_dev:e}"
     );
     assert!(all_restarts > 0, "start invariance compared nothing");
+    // after the sign fix (g carries s's sign on a leaf face) no bracket stays inside one leaf of one sign
+    assert_eq!(reach_zero, 0, "reach-zero refusals over the 12 scenes");
     for (name, n) in ["fixed step", "floor sub", "walk fallback", "plain"]
         .iter()
         .zip(paths)
