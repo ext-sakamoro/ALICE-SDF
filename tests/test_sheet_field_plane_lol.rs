@@ -306,6 +306,18 @@ fn with_outside_cover(geom: &SheetGeom, sh: &Sheet, cells: Vec<SheetCell>) -> Ve
 }
 
 /// `m` moved by `t` (the tie scene puts the plane x = 0, a cell face of its level, across the sheet's interior).
+/// A mesh reflected in z about z = 0.043, which maps the level's z grid (-1.007 + 0.3 k) onto itself, with its winding
+/// reversed so each face keeps its side.
+fn mirrored_z((v, f, rim): Mesh) -> Mesh {
+    (
+        v.into_iter()
+            .map(|p| DVec3::new(p.x, p.y, 0.086 - p.z))
+            .collect(),
+        f.into_iter().map(|[a, b, c]| [a, c, b]).collect(),
+        rim,
+    )
+}
+
 fn shifted((v, f, rim): Mesh, t: DVec3) -> Mesh {
     (v.into_iter().map(|p| p + t).collect(), f, rim)
 }
@@ -318,6 +330,12 @@ fn scenes() -> (Vec<Scene>, Vec<String>) {
         .iter()
         .map(|phi| (format!("fold{phi}"), fold(phi.to_radians()), base))
         .collect();
+    // fold -135 reflected in z: its empty box lies above the leaf, so a ray crosses that face in the other direction
+    meshes.push((
+        "fold-135_mirror".into(),
+        mirrored_z(fold((-135f64).to_radians())),
+        base,
+    ));
     meshes.push(("corner_convex".into(), corner(false), base));
     meshes.push(("corner_concave".into(), corner(true), base));
     meshes.push(("corner_mixed".into(), mixed(false), base));
@@ -718,7 +736,7 @@ fn empty_box_face_refusals_are_counted_per_scene() {
     );
     assert!(all_restarts > 0, "start invariance compared nothing");
     // after the sign fix (g carries s's sign on a leaf face) no bracket stays inside one leaf of one sign
-    assert_eq!(reach_zero, 0, "reach-zero refusals over the 12 scenes");
+    assert_eq!(reach_zero, 0, "reach-zero refusals over the scenes");
     // the walk fallback is removed in record cells (contract: a clear walk means no accepted record root in its
     // span, the_cell_walk_clear_means_no_accepted_record_root_in_its_span), so it accepts nothing here; the march
     // still takes it there (counted as skipped)
@@ -832,6 +850,14 @@ fn the_cell_walk_clear_means_no_accepted_record_root_in_its_span() {
     let tol = dt + 4.0 * f64::from(f32::EPSILON);
     let (mut spans, mut clear, mut root_spans, mut ref_roots, mut at_ends) = (0usize, 0, 0, 0, 0);
     let mut violations = Vec::new();
+    // the two crossing directions of an empty box's face: leaving a leaf into the empty box (fold -135, refused, no
+    // root) and leaving the empty box into a leaf (its mirror, refused, then the leaf's root): (spans, face-rule
+    // refusals, spans with a refusal whose walk found a root)
+    let mut by_scene: std::collections::BTreeMap<&str, (usize, usize, usize)> =
+        [("fold-135", (0, 0, 0)), ("fold-135_mirror", (0, 0, 0))]
+            .into_iter()
+            .collect();
+    let _ = take_record_march_cost();
     for sc in scenes().0 {
         let idx = RecordIndex::new(&sc);
         let mut sh = sc.sheet.clone();
@@ -860,13 +886,20 @@ fn the_cell_walk_clear_means_no_accepted_record_root_in_its_span() {
                             let ta = f64::from(j) * 0.05;
                             let tb = (ta + 0.05).min(tend);
                             spans += 1;
-                            match sh.walk_first_root_hook(
+                            let w = sh.walk_first_root_hook(
                                 o,
                                 d,
                                 ta as f32,
                                 tb as f32,
                                 ValidRule::CellV1,
-                            ) {
+                            );
+                            let refused = take_record_march_cost().walk_face_refusals;
+                            if let Some(e) = by_scene.get_mut(sc.name.as_str()) {
+                                e.0 += 1;
+                                e.1 += refused;
+                                e.2 += usize::from(refused > 0 && matches!(w, Some(Some(_))));
+                            }
+                            match w {
                                 Some(None) => {
                                     clear += 1;
                                     for &r in roots.iter().filter(|&&r| r >= ta && r <= tb) {
@@ -895,6 +928,19 @@ fn the_cell_walk_clear_means_no_accepted_record_root_in_its_span() {
     assert!(
         spans > 0 && clear > 0 && root_spans > 0 && ref_roots > 0,
         "the contract compared nothing"
+    );
+    println!(
+        "cell walk contract by crossing direction (spans, face-rule refusals, refusals then a root): \
+         leaf -> empty box {:?}, empty box -> leaf {:?}",
+        by_scene["fold-135"], by_scene["fold-135_mirror"]
+    );
+    assert!(
+        by_scene["fold-135"].1 > 0,
+        "no face-rule refusal leaving a leaf into the empty box"
+    );
+    assert!(
+        by_scene["fold-135_mirror"].1 > 0 && by_scene["fold-135_mirror"].2 > 0,
+        "no face-rule refusal leaving the empty box into a leaf with the leaf's root found"
     );
     assert!(
         violations.is_empty(),

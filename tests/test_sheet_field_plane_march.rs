@@ -66,10 +66,32 @@ fn scene(phi_deg: f64) -> Scene {
     scene_db(phi_deg, None)
 }
 
+/// A mesh reflected in z about z = 0.043, which maps the level's z grid (-1.007 + 0.3 k) onto itself, with its winding
+/// reversed so each face keeps its side: an empty box below a leaf becomes one above it, on the same kind of cell face.
+fn mirrored_z(
+    (v, f, rim): (Vec<DVec3>, Vec<[u32; 3]>, Vec<[u32; 2]>),
+) -> (Vec<DVec3>, Vec<[u32; 3]>, Vec<[u32; 2]>) {
+    (
+        v.into_iter()
+            .map(|p| DVec3::new(p.x, p.y, 0.086 - p.z))
+            .collect(),
+        f.into_iter().map(|[a, b, c]| [a, c, b]).collect(),
+        rim,
+    )
+}
+
+/// The fold -135 scene reflected by [`mirrored_z`]: the empty box lies above the leaf.
+fn scene_mirrored(phi_deg: f64) -> Scene {
+    scene_mesh(mirrored_z(fold(phi_deg.to_radians())), None)
+}
+
 /// [`scene`] with the level's trilinear d_b channel set to `db` everywhere when given (a constant row quantises to a
 /// d_b step of 0); the records are built from the faces and rims as before.
 fn scene_db(phi_deg: f64, db: Option<f32>) -> Scene {
-    let (v, f, rim) = fold(phi_deg.to_radians());
+    scene_mesh(fold(phi_deg.to_radians()), db)
+}
+
+fn scene_mesh((v, f, rim): (Vec<DVec3>, Vec<[u32; 3]>, Vec<[u32; 2]>), db: Option<f32>) -> Scene {
     let geom = SheetGeom {
         verts: &v,
         faces: &f,
@@ -1187,5 +1209,62 @@ fn after_a_face_rule_refusal_the_walk_still_finds_the_root_of_the_cell() {
     assert!(
         bad.is_empty(),
         "the walk differs from the reference after a face-rule refusal"
+    );
+}
+
+// the walk's face rule, crossing a face in - direction (the half-open cell lookup gives a face point to the cell on its
+// + side, so a ray leaving a cell through its lower face reads the cell it leaves there, and the values before and
+// after the face come from two cells): fold -135, -Z rays from the leaf below its root (z = y = -0.6835) into the empty
+// box under z = -0.707. The sign change at the face is the empty box's +bd against the leaf's s < 0, refused (ruling
+// 12); the walk is clear, as the stepped reference.
+#[test]
+fn a_walk_from_the_leaf_into_the_empty_box_refuses_the_face() {
+    let sc = scene(-135.0);
+    let sh = with_planes(&sc);
+    let dt = 1e-4 * f64::from(H);
+    let _ = take_record_march_cost();
+    let mut rows = Vec::new();
+    for z0 in [-0.7055f32, -0.7065, -0.7069] {
+        let o = Vec3::new(-0.000_499_971_2, -0.6835, z0);
+        let w = sh.walk_first_root_hook(o, -Vec3::Z, 0.0, 0.05, ValidRule::CellV1);
+        let refused = take_record_march_cost().walk_face_refusals;
+        let want = reference_first_accept(&sc, &sh, o, -Vec3::Z, 0.05, dt);
+        rows.push((z0, w, refused, want));
+        assert_eq!(want, None, "the reference hits from z0 {z0}");
+        assert_eq!(w, Some(None), "the walk from z0 {z0}: {w:?}");
+        assert!(refused > 0, "the face rule did not refuse from z0 {z0}");
+    }
+    println!("walk leaf -> empty box (-Z): (z0, walk, face refusals, reference) {rows:?}");
+}
+
+// the other crossing: the fold -135 scene reflected in z (the empty box above the leaf), -Z rays from above through the
+// empty box into the leaf. The face rule refuses the empty box's +bd against the leaf's s < 0 and the walk then searches
+// the leaf cell it entered: its root (z = 0.086 + 0.6835 on the ray y = -0.6835) is the walk's answer, as the reference's.
+#[test]
+fn a_walk_from_the_empty_box_into_the_leaf_refuses_the_face_and_finds_the_leaf_root() {
+    let sc = scene_mirrored(-135.0);
+    let sh = with_planes(&sc);
+    let dt = 1e-4 * f64::from(H);
+    let tol = dt + 4.0 * f64::from(f32::EPSILON);
+    let _ = take_record_march_cost();
+    let mut rows = Vec::new();
+    for z0 in [0.80f32, 0.82, 0.85] {
+        let o = Vec3::new(-0.000_499_971_2, -0.6835, z0);
+        let w = sh.walk_first_root_hook(o, -Vec3::Z, 0.0, 0.2, ValidRule::CellV1);
+        let refused = take_record_march_cost().walk_face_refusals;
+        let want = reference_first_accept(&sc, &sh, o, -Vec3::Z, 0.2, dt);
+        rows.push((z0, w, refused, want));
+        let want = want.unwrap_or_else(|| panic!("the reference misses from z0 {z0}"));
+        let Some(Some(t)) = w else {
+            panic!("the walk from z0 {z0}: {w:?}, reference {want}");
+        };
+        assert!(
+            (f64::from(t) - want).abs() <= tol,
+            "walk {t}, reference {want} from z0 {z0}"
+        );
+        assert!(refused > 0, "the face rule did not refuse from z0 {z0}");
+    }
+    println!(
+        "walk empty box -> leaf (-Z, mirrored): (z0, walk, face refusals, reference) {rows:?}"
     );
 }
