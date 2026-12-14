@@ -115,6 +115,16 @@ thread_local! {
 }
 
 thread_local! {
+    static WALK_FACE_REFUSALS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Count one empty-face refusal by the cell walk's face rule (a sign change across a cell face; also counted in the
+/// empty-face total).
+pub(crate) fn count_walk_face_refusal() {
+    WALK_FACE_REFUSALS.with(|c| c.set(c.get() + 1));
+}
+
+thread_local! {
     static FALLBACK_RECORD_SKIPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -150,6 +160,8 @@ pub fn take_root_work() -> (usize, usize) {
 pub struct RecordMarchCost {
     /// Bisected sign changes refused with one end in an empty box of a record cell.
     pub empty_face_refusals: usize,
+    /// Of those, the ones refused by the cell walk's face rule (a sign change across a cell face).
+    pub walk_face_refusals: usize,
     /// Bisected brackets refused because the record leaf's `s` kept its sign across them.
     pub reach_zero_refusals: usize,
     /// Accepted bisected crossings per [`BracketPath`] (fixed step, floor sub-step, walk fallback, plain).
@@ -171,6 +183,7 @@ pub fn take_record_march_cost() -> RecordMarchCost {
     let (walks, exact_samples) = take_root_work();
     RecordMarchCost {
         empty_face_refusals: take_empty_face_refusals(),
+        walk_face_refusals: WALK_FACE_REFUSALS.with(|c| c.replace(0)),
         reach_zero_refusals: take_reach_zero_refusals(),
         bracket_accepts: take_bracket_accepts(),
         fallback_record_skips: FALLBACK_RECORD_SKIPS.with(|c| c.replace(0)),

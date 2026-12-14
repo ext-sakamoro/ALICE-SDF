@@ -325,6 +325,7 @@ impl Sheet {
                         // searches this cell from its entry with the entry's own sign (exact_cell_root below)
                         if self.record_empty_at(o + d * tp as f32) || self.record_empty_at(p) {
                             super::plane_march::count_empty_face_refusal();
+                            super::plane_march::count_walk_face_refusal();
                         } else {
                             let tm = self.face_crossing(o, d, tp as f32, t as f32, rule);
                             if self.crossing_accepted(o + d * tm, rule) {
