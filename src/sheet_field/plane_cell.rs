@@ -2133,7 +2133,7 @@ pub(crate) mod tests {
                         })
                         .collect();
                     let facets: Vec<Vec<Vec<DVec3>>> =
-                        group(polys).into_iter().map(|g| g.polys).collect();
+                        group(polys, lo, hi).into_iter().map(|g| g.polys).collect();
                     let certifying = match &b {
                         Built::Record(r) => {
                             certifying_functions(r, &facets, lo, hi).expect("orderings in the cell")
@@ -2350,7 +2350,7 @@ pub(crate) mod tests {
                 (p.len() >= 3 && area(&p) > 0.0).then_some((p, f.n))
             })
             .collect();
-        group(polys).into_iter().map(|g| g.polys).collect()
+        group(polys, lo, hi).into_iter().map(|g| g.polys).collect()
     }
 
     /// The rectangle `z = z0 + tilt * x` for x in `xs`, y in [-1, 1], facing `up` (+z) or down.
@@ -3120,7 +3120,7 @@ pub(crate) mod tests {
                     (q.len() >= 3 && area(&q) > 0.0).then_some((q, f.n))
                 })
                 .collect();
-            group(polys).iter().map(|g| g.plane).collect()
+            group(polys, lo, hi).iter().map(|g| g.plane).collect()
         };
         let rec = make_record(&planes, &facets, &[], lo, hi).expect("a record from the edge rule");
         certify(&rec, &facets, lo, hi).expect("the edge rule's record certifies");
