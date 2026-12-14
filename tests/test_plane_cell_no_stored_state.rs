@@ -29,7 +29,7 @@ fn stored_state(code: &str) -> Option<&'static str> {
         if lifetime {
             continue;
         }
-        let first = i == 0 || matches!(words[..i], ["pub"] | ["pub", "crate"] | ["pub", "super"]);
+        let first = i == 0 || matches!(words[..i], ["pub"] | ["pub", "crate" | "super"]);
         if first {
             return Some(if words.get(i + 1) == Some(&"mut") {
                 "static mut"
