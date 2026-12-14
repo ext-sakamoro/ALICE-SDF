@@ -215,6 +215,10 @@ impl Sheet {
                 if self.crossing_accepted(o + d * tm, rule) {
                     return ExactRoot::Root(tm);
                 }
+                if self.record_empty_at(o + d * l as f32) || self.record_empty_at(o + d * r as f32)
+                {
+                    super::plane_march::count_empty_face_refusal();
+                }
             }
             a = b;
             sa = sb;
@@ -316,6 +320,9 @@ impl Sheet {
                         let tm = self.face_crossing(o, d, tp as f32, t as f32, rule);
                         if self.crossing_accepted(o + d * tm, rule) {
                             return Walk::Root(tm);
+                        }
+                        if self.record_empty_at(o + d * tp as f32) || self.record_empty_at(p) {
+                            super::plane_march::count_empty_face_refusal();
                         }
                     }
                 }

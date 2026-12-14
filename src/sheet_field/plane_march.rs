@@ -31,6 +31,9 @@ use super::Sheet;
 use crate::compiled::real::LawMinMax;
 
 /// Where a sample's `s` and `d_b` came from.
+///
+/// Diagnostic only (ruling 14(ii) of the record march): the march never branches on it and nothing counts a mismatch
+/// between the tag and the source that was read; tests read it to see which path answered a sample.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EvalSource {
     /// The trilinear interpolation of the stored nodes.
@@ -67,6 +70,27 @@ struct Cell {
 #[derive(Debug, Clone)]
 pub struct PlaneSheet {
     cells: Vec<Cell>,
+}
+
+thread_local! {
+    /// Bisected sign changes refused where one side lay in an empty box of a record cell (ruling 12: the cost report).
+    static EMPTY_FACE_REFUSALS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Count one refused sign change at an empty box's face (the march calls this; never read by the march itself).
+pub(crate) fn count_empty_face_refusal() {
+    EMPTY_FACE_REFUSALS.with(|c| c.set(c.get() + 1));
+}
+
+/// The sign changes this thread's marches bisected and refused where one side lay in an empty box of a record cell,
+/// since the last call, and reset the count.
+///
+/// An empty box reads `s = +bd` whatever side of the solid it lies on, so where it meets a record leaf with `s < 0` the
+/// march sees a sign change, bisects it to the face and refuses it (`d_b` there is the empty box's outside constant or
+/// the leaf's `s` is not near 0). This count is the cost of that rule, reported per scene.
+#[must_use]
+pub fn take_empty_face_refusals() -> usize {
+    EMPTY_FACE_REFUSALS.with(|c| c.replace(0))
 }
 
 /// The distance from `x` (inside `lo`..`hi`) to the box's boundary.
@@ -203,6 +227,40 @@ impl PlaneSheet {
             .ok()?;
         let c = &self.cells[i];
         Some(tree_value(&c.tree, clamp_into(p, c.lo, c.hi), c.lo, c.hi))
+    }
+}
+
+impl PlaneSheet {
+    /// Whether a crossing at `p` in record cell `(level, brick, cell)` is accepted: the record leaf that holds the
+    /// clamped point accepts it ([`super::plane_cell::PlaneRecord::accepts`]: `|s| <= tau_s` and `d_b <= EPS_SEAM`,
+    /// design §3); an empty box never does. `None` when no stored cell has that key.
+    #[must_use]
+    pub fn accepts_at(
+        &self,
+        level: usize,
+        brick: usize,
+        cell: usize,
+        p: DVec3,
+        tau_s: f64,
+    ) -> Option<bool> {
+        let i = self
+            .cells
+            .binary_search_by_key(&(level, brick, cell), |c| c.key)
+            .ok()?;
+        let c = &self.cells[i];
+        let x = clamp_into(p, c.lo, c.hi);
+        let (mut node, mut lo, mut hi) = (&c.tree, c.lo, c.hi);
+        loop {
+            match node {
+                Built::Split(kids) if kids.len() == 8 => {
+                    let k = child_of(x, lo, hi);
+                    (lo, hi) = child_box(lo, hi, k);
+                    node = &kids[k];
+                }
+                Built::Record(r) => return Some(r.accepts(x, tau_s)),
+                _ => return Some(false),
+            }
+        }
     }
 }
 

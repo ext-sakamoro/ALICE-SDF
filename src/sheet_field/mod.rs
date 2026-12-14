@@ -556,6 +556,15 @@ impl Sheet {
         self.exact_s_kink(p)
     }
 
+    /// Whether `p` lies in an empty box of a record cell (no face crosses it: `s` there is `+bd`, see [`plane_march`]).
+    pub(crate) fn record_empty_at(&self, p: Vec3) -> bool {
+        self.planes.as_ref().is_some_and(|ps| {
+            self.lookup(p, 0)
+                .and_then(|c| ps.value_at(c.at.0, c.at.1, c.at.2, p.as_dvec3()))
+                .is_some_and(|v| !v.leaf)
+        })
+    }
+
     #[cfg(feature = "triangle-cells")]
     fn exact_s_kink(&self, p: Vec3) -> Option<(f32, f32)> {
         let ks = self.kink.as_ref()?;
@@ -576,6 +585,15 @@ impl Sheet {
     }
 
     fn crossing_inside(&self, p: Vec3, rule: ValidRule) -> bool {
+        // in a record cell the record's own acceptance (|s| <= tau_s, d_b <= EPS_SEAM; tau_s is the march's JUMP_S):
+        // the level's d_b step belongs to the trilinear nodes, not to the record
+        if let Some(ps) = &self.planes {
+            if let Some(ok) = self.lookup(p, 0).and_then(|c| {
+                ps.accepts_at(c.at.0, c.at.1, c.at.2, p.as_dvec3(), f64::from(JUMP_S))
+            }) {
+                return ok;
+            }
+        }
         let c = self.sample_geom(p, rule);
         c.inside && !c.masked && c.s.abs() <= JUMP_S && c.db <= 0.5 * c.db_step
     }
