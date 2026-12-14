@@ -2374,9 +2374,11 @@ pub(crate) mod tests {
         assert!(same.is_err(), "{same:?}");
     }
 
-    // the X's cell at depth 5 (a = z - 0.003, b = y - 0.004 on [0, 0.003125] x [0.003125, 0.00625] x [0, 0.003125]): by
-    // the box corners b < a reaches only 1.0e-3, within m, and a < b 5.25e-3. The near ordering is kept, not refused:
-    // Max2 and Min2 already differ on the held a < b, so they are two functions and the near one is not read
+    // a = z - 0.003, b = y - 0.00301 on the box [0, 0.003125] x [0.003125, 0.00625] x [0, 0.003125] (edge h = 0.003125,
+    // m = margin(h) = 5.5e-3 h = 1.71875e-5). By the box corners: b < a is a - b = z - y + 1e-5, largest at
+    // (z, y) = (0.003125, 0.003125), 1.0e-5 <= m, so near; a < b is b - a = y - z - 1e-5, largest at (0.00625, 0),
+    // 6.24e-3 > m, so held. The near ordering is kept, not refused: Max2 and Min2 already differ on the held a < b, so
+    // they are two functions and the near one is not read
     #[test]
     fn two_planes_on_a_near_ordering_are_not_refused() {
         let planes = [
@@ -2386,7 +2388,7 @@ pub(crate) mod tests {
             },
             Plane {
                 n: DVec3::Y,
-                d: 0.004,
+                d: 0.00301,
             },
         ];
         let (lo, hi) = (
