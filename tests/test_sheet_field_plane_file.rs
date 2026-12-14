@@ -70,7 +70,7 @@ fn records_written_and_read_back_on_the_level_index_are_the_built_ones() {
     )
     .expect("level");
     let sh = sheet(vec![lv]).expect("sheet");
-    let (cells, _) = sheet_cells(&geom, &sh, 0.01).expect("cells");
+    let (cells, _) = sheet_cells(&geom, &sh).expect("cells");
     assert!(!cells.is_empty(), "the fold has record cells");
 
     // every box is the level index's: hi = lo + H bit for bit, and the centres differ from L + (g + 0.5) H somewhere

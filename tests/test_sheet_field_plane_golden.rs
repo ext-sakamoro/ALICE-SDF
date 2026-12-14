@@ -73,7 +73,7 @@ fn scene_file(phi_deg: f64) -> (Vec<u8>, usize) {
     )
     .expect("level");
     let sh = sheet(vec![lv]).expect("sheet");
-    let (cells, _) = sheet_cells(&geom, &sh, 0.01).expect("cells");
+    let (cells, _) = sheet_cells(&geom, &sh).expect("cells");
     let stored_cells = cells
         .iter()
         .filter(|c| !matches!(c.built, Built::Empty))
@@ -95,7 +95,9 @@ fn hex(bytes: &[u8]) -> String {
 /// (fold angle in degrees, SHA-256 of the ASPL file, stored record cells), measured on x86_64 (the macOS arm64 CI
 /// job runs the same file).
 /// Angles: shallow, right, obtuse convex folds and the mirrored fold (negative angle: the second strip below the
-/// first), so both signs of every normal component and of the offsets are written.
+/// first), so both signs of every normal component and of the offsets are written. The cover of the records is
+/// position_bound(h) per level (`record_cells`): the 60, 120 and -60 degree folds store 99 cells (92 / 85 / 85 with the
+/// earlier fixed 0.01 cover; the 20 degree fold is unchanged), the same bytes on x86_64 Linux and arm64 macOS.
 const GOLDEN: &[(f64, &str, usize)] = &[
     (
         20.0,
@@ -104,18 +106,18 @@ const GOLDEN: &[(f64, &str, usize)] = &[
     ),
     (
         60.0,
-        "3b61e65b6307e3ddfe3224a5745d9b2923a1442337be81b3fada0dd21fd0b9ef",
-        92,
+        "f973cce9455f73a280804a0beb127e92d2053ec5f550fa8456a32931f498fe6e",
+        99,
     ),
     (
         120.0,
-        "66f2aa9ad3f55f30e055421e2b6da371320337f74d5d3a22eadf1e5d3f4889c7",
-        85,
+        "61afbca885c7d05ed88d6577d15b6342a83515d537953802ea74693ab4d8cd41",
+        99,
     ),
     (
         -60.0,
-        "8fed034ac6626a6aaa095ba48465360aa4a958de62cf55699e937e81bcf9b9e1",
-        85,
+        "51f23c68d2381ec7ead9603b4c947ff7ddb2d779f259ff3e2cd71e713a838e3f",
+        99,
     ),
 ];
 
