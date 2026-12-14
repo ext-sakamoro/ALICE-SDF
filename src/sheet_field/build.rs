@@ -438,5 +438,6 @@ pub fn sheet(levels: Vec<Level>) -> Result<Sheet, SheetFieldError> {
         hi,
         hc,
         kink: None,
+        planes: None,
     })
 }

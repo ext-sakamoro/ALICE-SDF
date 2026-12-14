@@ -1098,6 +1098,13 @@ impl GpuSheetField {
                     sh.levels.len()
                 )));
             }
+            // the GPU march reads no plane records yet (it follows the CPU once the CPU parity holds): a
+            // sheet with records is refused here, not marched on its trilinear values
+            if sh.planes.is_some() {
+                return Err(GpuError::InvalidFormat(format!(
+                    "sheet field: sheet {i} holds plane records, which the GPU march does not read yet"
+                )));
+            }
             if let Some(ks) = &sh.kink {
                 let (t, g) = ks.max_cell_refs();
                 if t > MAX_KINK_CELL_TRIS || g > MAX_KINK_CELL_SEGS {
@@ -2189,6 +2196,7 @@ fn kink_exact(hdr: u32, rc: vec4<u32>, pw: vec3<f32>) -> vec4<f32> {
 }
 
 // the exact (s, unsigned distance, 1) at p when p's answering cell of sheet k is an s cell, else z = 0
+// (kink cells only: the plane records of the CPU march are not uploaded, and a field holding them is refused)
 fn exact_s_here(k: u32, p: vec3<f32>) -> vec3<f32> {
     let sh = SHEETS[k];
     if (sh.p0 == NONE) { return vec3<f32>(0.0); }
