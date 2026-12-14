@@ -89,6 +89,7 @@ pub(crate) fn count_empty_face_refusal() {
 /// march sees a sign change, bisects it to the face and refuses it (`d_b` there is the empty box's outside constant or
 /// the leaf's `s` is not near 0). This count is the cost of that rule, reported per scene.
 #[must_use]
+// ALLOW-UNWIRED: wiring debt plane-record-march-cost, oracle tests/test_sheet_field_plane_lol.rs::empty_box_face_refusals_are_counted_per_scene
 pub fn take_empty_face_refusals() -> usize {
     EMPTY_FACE_REFUSALS.with(|c| c.replace(0))
 }
@@ -127,17 +128,19 @@ pub(crate) fn count_root_work(calls: usize, samples: usize) {
     });
 }
 
-/// This thread's (cell walks, exact `s` evaluations by the cell root search) since the last call, and reset them: the
-/// cost the restart after an empty-face refusal saves (a walk that stopped there is walked again from the next floor
-/// step).
+/// This thread's (cell walks, exact `s` evaluations by the cell root search) since the last call, and reset them.
 #[must_use]
+// ALLOW-UNWIRED: wiring debt plane-record-march-cost, oracle tests/test_sheet_field_plane_lol.rs::empty_box_face_refusals_are_counted_per_scene
 pub fn take_root_work() -> (usize, usize) {
     ROOT_WORK.with(|c| c.replace((0, 0)))
 }
 
-/// The record march's cost report: what this thread's marches refused, accepted and searched since the last
-/// [`take_record_march_cost`] (ruling 12: the refusals belong to the cost a run reports).
+/// The record march's cost report.
+///
+/// What this thread's marches refused, accepted and searched since the last [`take_record_march_cost`] (ruling 12:
+/// the refusals belong to the cost a run reports).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+// ALLOW-UNWIRED: wiring debt plane-record-march-cost, oracle tests/test_sheet_field_plane_lol.rs::empty_box_face_refusals_are_counted_per_scene
 pub struct RecordMarchCost {
     /// Bisected sign changes refused with one end in an empty box of a record cell.
     pub empty_face_refusals: usize,
@@ -154,6 +157,7 @@ pub struct RecordMarchCost {
 /// This thread's [`RecordMarchCost`] since the last call (or since the separate `take_*` counters were read), and
 /// reset every counter in it.
 #[must_use]
+// ALLOW-UNWIRED: wiring debt plane-record-march-cost, oracle tests/test_sheet_field_plane_lol.rs::empty_box_face_refusals_are_counted_per_scene
 pub fn take_record_march_cost() -> RecordMarchCost {
     let (walks, exact_samples) = take_root_work();
     RecordMarchCost {
@@ -182,6 +186,7 @@ pub(crate) fn count_reach_zero_refusal() {
 
 /// This thread's accepted bisected crossings per [`BracketPath`] since the last call, and reset them.
 #[must_use]
+// ALLOW-UNWIRED: wiring debt plane-record-march-cost, oracle tests/test_sheet_field_plane_lol.rs::empty_box_face_refusals_are_counted_per_scene
 pub fn take_bracket_accepts() -> [usize; 4] {
     BRACKET_ACCEPTS.with(|c| c.replace([0; 4]))
 }
@@ -189,6 +194,7 @@ pub fn take_bracket_accepts() -> [usize; 4] {
 /// This thread's brackets refused on a reach-clamp zero (see [`count_reach_zero_refusal`]) since the last call, and
 /// reset the count.
 #[must_use]
+// ALLOW-UNWIRED: wiring debt plane-record-march-cost, oracle tests/test_sheet_field_plane_lol.rs::empty_box_face_refusals_are_counted_per_scene
 pub fn take_reach_zero_refusals() -> usize {
     REACH_ZERO_REFUSALS.with(|c| c.replace(0))
 }
