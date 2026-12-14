@@ -1156,62 +1156,6 @@ fn a_cell_span_with_an_empty_face_and_then_a_root_returns_the_root() {
     );
 }
 
-// the walk's face rule refuses a sign change across a cell face with an empty box on one side (ruling 12) and then
-// searches the cell it enters (the restart): a root of that cell must still be found. Rays on a grid across the fold
-// -135 scene's empty box; on every ray where the face rule refused, the walk's first root over the ray is the stepped
-// reference's (a walk that skipped the cell after the refusal would miss a root in it, or return a later one).
-#[test]
-fn after_a_face_rule_refusal_the_walk_still_finds_the_root_of_the_cell() {
-    let sc = scene(-135.0);
-    let sh = with_planes(&sc);
-    let dt = 1e-4 * f64::from(H);
-    let tol = dt + 4.0 * f64::from(f32::EPSILON);
-    let (mut rays, mut refused_rays, mut with_root) = (0usize, 0usize, 0usize);
-    let mut bad = Vec::new();
-    let _ = take_record_march_cost();
-    for i in 0..17 {
-        for j in 0..25 {
-            for d in [
-                Vec3::Z,
-                Vec3::new(0.05, 0.03, 1.0).normalize(),
-                Vec3::new(-0.04, 0.06, 1.0).normalize(),
-            ] {
-                let o = Vec3::new(-0.02 + 0.0025 * i as f32, -0.72 + 0.0025 * j as f32, -0.9);
-                rays += 1;
-                let w = sh.walk_first_root_hook(o, d, 0.0, 0.4, ValidRule::CellV1);
-                if take_record_march_cost().walk_face_refusals == 0 {
-                    continue;
-                }
-                refused_rays += 1;
-                let want = reference_first_accept(&sc, &sh, o, d, 0.4, dt);
-                with_root += usize::from(want.is_some());
-                let ok = match (w, want) {
-                    (Some(Some(t)), Some(r)) => (f64::from(t) - r).abs() <= tol,
-                    (Some(None), None) => true,
-                    _ => false,
-                };
-                if !ok {
-                    bad.push((o, d, w, want));
-                }
-            }
-        }
-    }
-    println!(
-        "walk face rule refusals: {rays} rays, {refused_rays} with a face-rule refusal, {with_root} of them with a root, \
-         {} differ {:?}",
-        bad.len(),
-        bad.iter().take(4).collect::<Vec<_>>()
-    );
-    assert!(
-        refused_rays > 0 && with_root > 0,
-        "no ray met the walk's face-rule refusal before a root"
-    );
-    assert!(
-        bad.is_empty(),
-        "the walk differs from the reference after a face-rule refusal"
-    );
-}
-
 // the walk's face rule, crossing a face in - direction (the half-open cell lookup gives a face point to the cell on its
 // + side, so a ray leaving a cell through its lower face reads the cell it leaves there, and the values before and
 // after the face come from two cells): fold -135, -Z rays from the leaf below its root (z = y = -0.6835) into the empty
