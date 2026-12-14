@@ -48,6 +48,67 @@ fn seg_tri(p: DVec3, q: DVec3, a: DVec3, b: DVec3, c: DVec3) -> Option<DVec3> {
 /// are not coplanar meet in a segment whose ends are points where an edge of one pierces the other; the segment, not
 /// only its ends, is tested against the box (slab test), so a crossing line that passes through the box with both ends
 /// outside it counts.
+/// The triangle clipped to the box (Sutherland-Hodgman over the 6 faces), for the independent group count.
+fn clip_tri(t: [DVec3; 3], lo: DVec3, hi: DVec3) -> Vec<DVec3> {
+    let mut poly = t.to_vec();
+    for a in 0..3 {
+        for (bound, keep_ge) in [(lo[a], true), (hi[a], false)] {
+            let inside = |p: DVec3| {
+                if keep_ge {
+                    p[a] >= bound
+                } else {
+                    p[a] <= bound
+                }
+            };
+            let mut out = Vec::new();
+            for i in 0..poly.len() {
+                let (p, q) = (poly[i], poly[(i + 1) % poly.len()]);
+                if inside(p) {
+                    out.push(p);
+                }
+                if inside(p) != inside(q) {
+                    let t = (bound - p[a]) / (q[a] - p[a]);
+                    out.push(p + (q - p) * t);
+                }
+            }
+            poly = out;
+            if poly.is_empty() {
+                return poly;
+            }
+        }
+    }
+    poly
+}
+
+/// Independent count of the planes the mesh shows in a box (not the builder's grouping): the triangles whose clip
+/// has area, clustered so a triangle joins a cluster when its normal faces the same way (dot > 0.5) and every clipped
+/// vertex lies within GROUP_TOL of the cluster's first plane.
+fn plane_groups(tris: &[[DVec3; 3]], lo: DVec3, hi: DVec3) -> usize {
+    let mut planes: Vec<(DVec3, f64)> = Vec::new();
+    for t in tris {
+        let q = clip_tri(*t, lo, hi);
+        if q.len() < 3 {
+            continue;
+        }
+        let mut a2 = DVec3::ZERO;
+        for i in 1..q.len() - 1 {
+            a2 += (q[i] - q[0]).cross(q[i + 1] - q[0]);
+        }
+        let len = a2.length();
+        if len <= 1e-18 {
+            continue;
+        }
+        let n = (t[1] - t[0]).cross(t[2] - t[0]).normalize();
+        let hit = planes
+            .iter()
+            .any(|(m, d)| m.dot(n) > 0.5 && q.iter().all(|v| (m.dot(*v) - d).abs() <= GROUP_TOL));
+        if !hit {
+            planes.push((n, n.dot(t[0])));
+        }
+    }
+    planes.len()
+}
+
 fn crosses_in(t1: [DVec3; 3], t2: [DVec3; 3], lo: DVec3, hi: DVec3) -> bool {
     let mut pts: Vec<DVec3> = Vec::new();
     for (ta, tb) in [(t1, t2), (t2, t1)] {
@@ -127,6 +188,9 @@ struct Tally {
     reasons: Vec<String>,
     /// error leaves: (lower corner, size, reason)
     errs: Vec<([f64; 3], f64, String)>,
+    /// error leaves with 4 or more independent plane groups, and of them the refused or extra-zero-set ones
+    g4: u64,
+    g4_refused_or_extra: u64,
     /// leaves (record / empty / error) and the narrowest leaf edge seen
     leaves: u64,
     min_w: f64,
@@ -161,6 +225,8 @@ impl Tally {
         self.narrow_err += o.narrow_err;
         self.cells_no_side += o.cells_no_side;
         self.cells_cross += o.cells_cross;
+        self.g4 += o.g4;
+        self.g4_refused_or_extra += o.g4_refused_or_extra;
         for i in 0..3 {
             self.agree[i] += o.agree[i];
         }
@@ -360,6 +426,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         }
+        let faces_in = |lo: DVec3, hi: DVec3| -> Vec<usize> {
+            let (a, b) = (key(lo), key(hi - DVec3::splat(cell_e * 1e-9)));
+            let mut fs: Vec<usize> = Vec::new();
+            for x in a.x..=b.x {
+                for y in a.y..=b.y {
+                    for z in a.z..=b.z {
+                        if let Some(v) = buckets.get(&glam::IVec3::new(x, y, z)) {
+                            fs.extend(v);
+                        }
+                    }
+                }
+            }
+            fs.sort_unstable();
+            fs.dedup();
+            fs
+        };
         let cross_in = |lo: DVec3, hi: DVec3| -> bool {
             let (a, b) = (key(lo), key(hi - DVec3::splat(cell_e * 1e-9)));
             let mut fs: Vec<usize> = Vec::new();
@@ -396,6 +478,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 };
                 t.by_depth[c.built.stats().depth as usize] += 1;
                 t.walk(&c.built, c.lo, c.hi);
+                // each error leaf with its independent plane-group count (the leaf box is lo..lo + h)
+                for (elo, eh, e) in &mut t.errs {
+                    let (lo, hi) = (
+                        DVec3::from_array(*elo),
+                        DVec3::from_array(*elo) + DVec3::splat(*eh),
+                    );
+                    let tris: Vec<[DVec3; 3]> = faces_in(lo, hi)
+                        .into_iter()
+                        .map(|i| faces[i].map(|k| verts[k as usize]))
+                        .collect();
+                    let g = plane_groups(&tris, lo, hi);
+                    if g >= 4 {
+                        t.g4 += 1;
+                        if e.contains("refused") || e.contains("extra zero set") {
+                            t.g4_refused_or_extra += 1;
+                        }
+                    }
+                    *e = format!("groups {g}: {e}");
+                }
                 t.walk_d(&c.built, c.lo, c.hi, 0, c.hi.x - c.lo.x);
                 let side = t.why.keys().any(|k| k.contains("no single side"));
                 let cross = cross_in(c.lo, c.hi);
@@ -500,6 +601,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for r in &tot.reasons {
         println!("[plane_census] error: {r}");
     }
+    println!(
+        "[plane_census_diag] error leaves with >= 4 plane groups (independent count): {}, of them refused or extra zero set: {}",
+        tot.g4, tot.g4_refused_or_extra
+    );
     if let Ok(path) = std::env::var("PLANE_CENSUS_ERRORS") {
         let txt = tot.errs.iter().fold(String::new(), |mut acc, (lo, h, e)| {
             use std::fmt::Write as _;
@@ -541,5 +646,42 @@ mod tests {
         let c = [v(0.0, 0.0, 0.5), v(1.0, 0.0, 0.5), v(0.5, 0.0, 1.0)];
         let d = [v(0.0, 0.2, 0.0), v(1.0, 0.2, 0.0), v(0.5, 0.2, 0.4)];
         assert!(!crosses_in(c, d, DVec3::ZERO, DVec3::ONE));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pyramid() -> Vec<[DVec3; 3]> {
+        let p = |x: f64, y: f64, z: f64| DVec3::new(x, y, z);
+        let v = [
+            p(0., 0., 0.),
+            p(2., 0., 0.),
+            p(2., 2., 0.),
+            p(0., 2., 0.),
+            p(1., 1., 1.),
+        ];
+        [[0, 1, 4], [1, 2, 4], [2, 3, 4], [3, 0, 4]]
+            .iter()
+            .map(|t: &[usize; 3]| [v[t[0]], v[t[1]], v[t[2]]])
+            .collect()
+    }
+
+    #[test]
+    fn the_pyramid_tip_shows_4_groups_a_face_interior_1_a_crease_2() {
+        let tris = pyramid();
+        let b = |c: DVec3, r: f64| (c - DVec3::splat(r), c + DVec3::splat(r));
+        let (lo, hi) = b(DVec3::new(1.0, 1.0, 1.0), 0.01);
+        assert_eq!(plane_groups(&tris, lo, hi), 4);
+        // the face y = 0 side, x = 1, z = 0.5: on the face (y = z / 1 slope) away from its creases
+        let (lo, hi) = b(DVec3::new(1.0, 0.5, 0.5), 0.01);
+        assert_eq!(plane_groups(&tris, lo, hi), 1);
+        // the crease between faces 0 and 1 at (1.5, 0.5, 0.5)
+        let (lo, hi) = b(DVec3::new(1.5, 0.5, 0.5), 0.01);
+        assert_eq!(plane_groups(&tris, lo, hi), 2);
+        // a box off the mesh
+        let (lo, hi) = b(DVec3::new(5.0, 5.0, 5.0), 0.01);
+        assert_eq!(plane_groups(&tris, lo, hi), 0);
     }
 }
