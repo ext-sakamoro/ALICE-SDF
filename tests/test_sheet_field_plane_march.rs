@@ -23,9 +23,9 @@ use alice_sdf::sheet_field::plane_cell::{
 };
 use alice_sdf::sheet_field::plane_file::{sheet_cells, write_aspl, AsplFile, AsplSheet};
 use alice_sdf::sheet_field::plane_march::{
-    attach_planes, take_empty_face_refusals, tree_value, EvalSource,
+    attach_planes, take_empty_face_refusals, take_root_work, tree_value, EvalSource,
 };
-use alice_sdf::sheet_field::{MarchResult, Sheet, SheetField, ValidRule, BRICK, JUMP_S};
+use alice_sdf::sheet_field::{MarchResult, RootMode, Sheet, SheetField, ValidRule, BRICK, JUMP_S};
 use glam::{DVec3, Vec3};
 
 const H: f32 = 0.3;
@@ -903,7 +903,9 @@ fn the_leaf_root_just_past_an_empty_face_is_found_after_the_refusal() {
     let d = Vec3::Z;
     let dt = 1e-4 * f64::from(H);
     let _ = take_empty_face_refusals();
+    let _ = take_root_work();
     let mut rows = Vec::new();
+    let mut work = Vec::new();
     for y in [-0.701f32, -0.702, -0.703, -0.704, -0.705, -0.706] {
         let o = Vec3::new(-0.000_499_971_2, y, -0.9);
         let want = reference_first_accept(&sc, &sh, o, d, 0.4, dt).expect("the reference hits");
@@ -916,10 +918,128 @@ fn the_leaf_root_just_past_an_empty_face_is_found_after_the_refusal() {
             "y {y}: march {t}, reference {want}"
         );
         rows.push((y, want - 0.193));
+        work.push(take_root_work());
     }
+    println!(
+        "record march root past an empty face: (cell walks, exact s samples) per ray {work:?}"
+    );
     let refused = take_empty_face_refusals();
     assert!(refused > 0, "no sign change was refused at the empty face");
     println!(
         "record march root past an empty face: (y, hit past the face) {rows:?}, {refused} refusals"
     );
+}
+
+// the empty-box refusal of a bisected bracket (ruling 12's literal), called directly: in the march it is shadowed by the
+// reach-zero refusal (a g-bisection of an empty box against a leaf converges inside the leaf, whose g is -0 at its face),
+// so only this test reaches it. The fold -135 scene, x = -0.0005: z < -0.707 is an empty box beside the face x = -0.0005,
+// z >= -0.707 a record leaf whose s is about -0.0166 at its face and crosses 0 at z = y = -0.6835.
+#[test]
+fn a_bracket_with_one_end_in_an_empty_box_is_refused_where_called_directly() {
+    let sc = scene(-135.0);
+    let sh = with_planes(&sc);
+    let at = |z: f32| Vec3::new(-0.000_499_971_2, -0.6835, z);
+    let (empty, leaf, past) = (at(-0.72), at(-0.705), at(-0.68));
+    // the ends are what the comment says they are, read from the stored trees by brute force (not by the march)
+    let cells = stored_cells(&sc);
+    let probe = |p: Vec3| -> Option<f64> {
+        let x = p.as_dvec3();
+        let (_, lo, hi, t) = cells
+            .iter()
+            .find(|(_, lo, hi, _)| x.cmpge(*lo).all() && x.cmplt(*hi).all())
+            .expect("a record cell");
+        let mut all = Vec::new();
+        leaves(t, *lo, *hi, &mut all);
+        brute_leaf(&all, x, *hi).2.map(|r| r.s(x))
+    };
+    assert!(probe(empty).is_none(), "z -0.72 is not an empty box");
+    let (sl, sp) = (probe(leaf), probe(past));
+    assert!(
+        sl.is_some_and(|v| v < 0.0) && sp.is_some_and(|v| v > 0.0),
+        "leaf ends {sl:?} {sp:?}"
+    );
+    // empty | leaf with the midpoint in the leaf (whose |s| <= tau_s and d_b <= EPS_SEAM, so the leaf alone accepts)
+    assert!(!sh.bracket_crossing_inside_hook(empty, leaf, leaf, ValidRule::CellV1));
+    assert!(!sh.bracket_crossing_inside_hook(leaf, empty, leaf, ValidRule::CellV1));
+    // leaf | leaf of one sign: the reach clamp's zero, refused
+    assert!(!sh.bracket_crossing_inside_hook(leaf, at(-0.70), leaf, ValidRule::CellV1));
+    // leaf | leaf across the leaf's own root: accepted
+    assert!(sh.bracket_crossing_inside_hook(leaf, past, at(-0.6835), ValidRule::CellV1));
+}
+
+// the march's sign test reads the sign of s: in a record leaf g = sign(s) reach, and reach = min(|s|, bd) is 0 on the
+// leaf box's face, so a leaf with s < 0 gave g = -0 there, which (g < 0) reads as not negative. A fixed step that lands
+// exactly on that face (the fold -135 leaf z >= -0.707 beside the empty box, ray x = -0.0005) then compares the empty
+// box's +bd before it and the face's -0 as one sign, and the face's -0 with the positive s past the leaf's root
+// (z = y = -0.704, 0.003 past the face, inside the next step) as one sign again: the root is skipped. The stepped
+// reference (which reads s) hits it.
+#[test]
+fn a_fixed_step_on_a_negative_leaf_face_keeps_the_root_just_past_it() {
+    let sc = scene(-135.0);
+    let sh = with_planes(&sc);
+    let field = SheetField::new(vec![sh.clone()], ValidRule::CellV1);
+    let face = -0.707f32;
+    let (h, k) = (0.01f32, 20u32);
+    let t_face = (f64::from(k) * f64::from(h)) as f32;
+    let o = Vec3::new(-0.000_499_971_2, -0.704, face - t_face);
+    let d = Vec3::Z;
+    let p_face = o + d * t_face;
+    // the precondition: step k lands on the face, in the leaf, with s < 0 and reach 0
+    let at = sh.sample(p_face, ValidRule::CellV1);
+    assert_eq!(p_face.z, face, "step {k} is not on the face");
+    assert!(at.s < 0.0 && at.f == 0.0, "the face sample {at:?}");
+    let dt = 1e-4 * f64::from(H);
+    let want = reference_first_accept(&sc, &sh, o, d, 0.4, dt).expect("the reference hits");
+    let got = match field.march_fixed_step(o, d, 0.4, h) {
+        MarchResult::Hit(hh) => f64::from(hh.t),
+        other => panic!("fixed step: {other:?}, reference {want}"),
+    };
+    assert!(
+        (got - want).abs() <= dt + 4.0 * f64::from(f32::EPSILON),
+        "fixed step {got}, reference {want} (face at {t_face})"
+    );
+    println!("record march fixed step on a negative leaf face: hit {got}, reference {want}, face at {t_face}, g there {:e}", at.g);
+}
+
+// the sheets without plane records march as before the record fixes: a digest of first hits over a ray grid on the
+// fold and rim scenes' plain sheets (no records attached), in the three march modes, printed for the before / after
+// comparison of a change confined to record cells
+#[test]
+fn plain_sheet_march_digest() {
+    let mut digest = 0xcbf2_9ce4_8422_2325u64;
+    let mut eat = |x: u64| {
+        digest ^= x;
+        digest = digest.wrapping_mul(0x0000_0100_0000_01b3);
+    };
+    let mut n = 0usize;
+    for phi in [60.0, -135.0, 20.0] {
+        let sc = scene(phi);
+        let field = SheetField::new(vec![sc.sheet.clone()], ValidRule::CellV1);
+        let mut ff = field.clone();
+        ff.set_root_mode(RootMode::FixedFloor);
+        for i in 0..12 {
+            for j in 0..12 {
+                let o = Vec3::new(-0.9 + 0.15 * i as f32, -0.9 + 0.15 * j as f32, -0.95);
+                let d =
+                    Vec3::new(0.05 * (i as f32 - 6.0), 0.03 * (j as f32 - 6.0), 1.0).normalize();
+                for r in [
+                    field
+                        .march_decided(o, d, 2.0)
+                        .unwrap_or(MarchResult::Undecided),
+                    ff.march_decided(o, d, 2.0)
+                        .unwrap_or(MarchResult::Undecided),
+                    field.march_fixed_step(o, d, 2.0, 0.005),
+                ] {
+                    n += 1;
+                    match r {
+                        MarchResult::Hit(h) => eat(u64::from(h.t.to_bits()) << 1 | 1),
+                        MarchResult::Miss => eat(2),
+                        MarchResult::Undecided => eat(4),
+                    }
+                }
+            }
+        }
+    }
+    assert!(n > 0);
+    println!("plain sheet march digest: {digest:016x} over {n} marches");
 }
