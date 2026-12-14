@@ -643,6 +643,20 @@ struct Group {
     plane: Plane,
 }
 
+/// MEASUREMENT (census, never landed): a group is merged when its facet polygons lie on mesh planes whose normals
+/// differ (dot below 1 - 1e-9), so grouping joined distinct planes.
+fn merged_group(g: &Group) -> bool {
+    let n: Vec<DVec3> = g
+        .polys
+        .iter()
+        .filter(|q| q.len() >= 3)
+        .map(|q| (q[1] - q[0]).cross(q[2] - q[0]))
+        .filter(|v| v.length() > 0.0)
+        .map(DVec3::normalize)
+        .collect();
+    n.iter().any(|a| n.iter().any(|b| a.dot(*b) < 1.0 - 1e-9))
+}
+
 fn max_dev(plane: &Plane, polys: &[Vec<DVec3>]) -> f64 {
     polys
         .iter()
@@ -1827,7 +1841,15 @@ pub fn build_cell_to(
                 .collect();
             let facets: Vec<Vec<Vec<DVec3>>> = gs.iter().map(|g| g.polys.clone()).collect();
             make_record(&planes, &facets, &clipped, lo, hi)
-                .and_then(|rec| certify(&rec, &facets, lo, hi).map(|()| rec))
+                .and_then(|rec| {
+                    certify(&rec, &facets, lo, hi).map(|()| rec).map_err(|e| {
+                        if gs.iter().any(merged_group) {
+                            format!("merged group: {e}")
+                        } else {
+                            e
+                        }
+                    })
+                })
                 .and_then(|rec| match certifying_functions(&rec, &facets, lo, hi)? {
                     1 => Ok(rec),
                     k => Err(format!("{k} distinct functions certify")),
