@@ -7,8 +7,8 @@
 //! convex outline corner is the max of the two line distances and a reflex one the min.
 
 use alice_sdf::sheet_field::plane_cell::{
-    build_cell, build_cell_to, position_bound, quantise, Built, Combine, Face, Plane, PlaneRecord,
-    RimSeg, D_B_INSIDE, EPS_SEAM, GROUP_TOL,
+    build_cell, build_cell_to, margin, position_bound, quantise, Built, Combine, Face, Plane,
+    PlaneRecord, RimSeg, D_B_INSIDE, EPS_SEAM,
 };
 use glam::DVec3;
 
@@ -262,7 +262,7 @@ fn quantised_planes_stay_within_the_position_bound() {
     let h = 0.25;
     let b = position_bound(h);
     assert!((b - (3f64.sqrt() * h * 7.7e-4 + h / 32768.0)).abs() < 1e-15);
-    // below GROUP_TOL follows (2.5e-3); the h at which the bound passes GROUP_TOL is pinned below
+    // below a quarter of the margin follows (m(0.25) = 1.375e-3); the h at which the bound passes m is pinned below
     assert!(b < 3.5e-4, "{b}");
     let c = DVec3::new(0.3, -0.2, 0.1);
     let mut k = 0u32;
@@ -291,9 +291,10 @@ fn quantised_planes_stay_within_the_position_bound() {
         worst > 0.0,
         "quantisation changed nothing: the test did not measure it"
     );
-    // the largest cell the bound allows: GROUP_TOL = EPS_SEAM / 4 = 2.5e-3 is passed between h = 1.8 and 1.9
-    // (by hand: 1.732 * 1.8 * 7.7e-4 + 1.8 / 32768 = 2.456e-3; at 1.9, 2.592e-3)
-    assert!(position_bound(1.8) < GROUP_TOL && position_bound(1.9) > GROUP_TOL);
+    // the largest cell the bound allows: there m = min(EPS_SEAM / 4, 5.5e-3 h) is at its cap 2.5e-3, passed between
+    // h = 1.8 and 1.9 (by hand: 1.732 * 1.8 * 7.7e-4 + 1.8 / 32768 = 2.456e-3; at 1.9, 2.592e-3)
+    assert!(margin(1.8) == EPS_SEAM / 4.0 && margin(1.9) == EPS_SEAM / 4.0);
+    assert!(position_bound(1.8) < margin(1.8) && position_bound(1.9) > margin(1.9));
 }
 
 // degenerate inputs: each has one stated result, asserted (not only "does not panic")
@@ -320,7 +321,7 @@ fn degenerate_inputs_give_their_stated_result() {
     assert_eq!(r.d_b(DVec3::new(0.2, 0.2, 0.0)), D_B_INSIDE);
 
     let (big_lo, big_hi) = (DVec3::new(-2.0, -2.0, -2.0), DVec3::new(2.0, 2.0, 2.0));
-    assert!(position_bound(4.0) > GROUP_TOL);
+    assert!(position_bound(4.0) > margin(4.0));
     match build_cell_to(&f, &[], big_lo, big_hi, 0, 0) {
         Built::Error(e) => assert!(e.contains("position bound"), "{e}"),
         other => panic!("a cell over the position bound gave {other:?}"),
