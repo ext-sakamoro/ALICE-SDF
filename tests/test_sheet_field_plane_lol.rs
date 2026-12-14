@@ -1008,3 +1008,225 @@ fn the_cell_walk_clear_means_no_accepted_record_root_in_its_span() {
         violations.len()
     );
 }
+
+// The first root at a face between two record cells: each record holds its zero within position_bound of the
+// surface, so on the two sides of a face the zeros may sit a few 1e-5 apart, the nearer cell's just before the face
+// and the farther cell's just past it. The march returns the first root along the ray, the nearer cell's, from every
+// start: a ray along a cell axis through such a face (the nearer cell's s changes sign between the start and the
+// face, the farther cell's s at the face has the start's sign) must hit at or before the face, on a zero of the nearer
+// cell's record. Judged over the record/record faces of the scenes: on 5 lines across each face the nearer cell's zero
+// on the face is bisected, and up to 2 points a few 1e-6 from it where the two zeros lie on either side of the face
+// are taken, both directions, 3 starts in the nearer cell; the count judged is asserted non-zero
+#[test]
+fn the_first_root_at_a_record_record_face_is_the_nearer_cells() {
+    use alice_sdf::sheet_field::plane_cell::position_bound;
+    use alice_sdf::sheet_field::plane_cell::EPS_SEAM;
+    use alice_sdf::sheet_field::plane_march::EvalSource;
+    let (mut judged, mut excluded) = (0usize, 0usize);
+    let mut max_dev = 0.0f64;
+    let mut fails = Vec::new();
+    for sc in scenes().0 {
+        let mut sh = sc.sheet.clone();
+        let file = AsplFile::from_bytes(&sc.bytes).unwrap_or_else(|e| panic!("{}", e.message()));
+        attach_planes(&file, std::slice::from_mut(&mut sh), 0).expect("attach");
+        let probe = sh.clone();
+        let field = SheetField::new(vec![sh], ValidRule::CellV1);
+        let lv = &probe.levels[0];
+        let h = lv.h;
+        let pb = position_bound(f64::from(h)) as f32;
+        let n = [
+            lv.nb[0] as i32 * BRICK as i32,
+            lv.nb[1] as i32 * BRICK as i32,
+            lv.nb[2] as i32 * BRICK as i32,
+        ];
+        let rec = |p: Vec3| {
+            let v = probe.sample(p, ValidRule::CellV1);
+            (v.source == EvalSource::Record).then_some(v.s)
+        };
+        let mut scene_judged = 0usize;
+        for ax in 0..3usize {
+            let (u, v) = ((ax + 1) % 3, (ax + 2) % 3);
+            let mut e = Vec3::ZERO;
+            e[ax] = 1.0;
+            for i in 0..n[0] {
+                for j in 0..n[1] {
+                    for k in 0..n[2] {
+                        let c = [i, j, k];
+                        if c[ax] + 1 >= n[ax] {
+                            continue;
+                        }
+                        let mut face = lv.lo + Vec3::new(i as f32, j as f32, k as f32) * h;
+                        face[ax] += h;
+                        let mut mid = face;
+                        mid[u] += 0.5 * h;
+                        mid[v] += 0.5 * h;
+                        if rec(mid - e * 1e-5).is_none() || rec(mid + e * 1e-5).is_none() {
+                            continue;
+                        }
+                        for sgn in [1.0f32, -1.0] {
+                            let d = e * sgn;
+                            let near = |q: Vec3| rec(q - d * 1e-5);
+                            let far = |q: Vec3| rec(q + d * 1e-5);
+                            for a in 0..5 {
+                                let at = |w: f32| {
+                                    let mut q = face;
+                                    q[u] += (a as f32 + 0.5) / 5.0 * h;
+                                    q[v] += w * h;
+                                    q
+                                };
+                                let mut w0 = 0.0f32;
+                                let Some(mut s0) = near(at(w0)) else { continue };
+                                for m in 1..=64 {
+                                    let w1 = m as f32 / 64.0;
+                                    let Some(s1) = near(at(w1)) else { break };
+                                    if (s1 < 0.0) != (s0 < 0.0) {
+                                        let (mut l, mut r) = (w0, w1);
+                                        for _ in 0..40 {
+                                            let mm = f32::midpoint(l, r);
+                                            match near(at(mm)) {
+                                                Some(sm) if (sm < 0.0) == (s0 < 0.0) => l = mm,
+                                                Some(_) => r = mm,
+                                                None => break,
+                                            }
+                                        }
+                                        let mut taken = 0usize;
+                                        for k in -40i32..=40 {
+                                            // up to 2 points per zero crossing of the line (the judging cost)
+                                            if taken == 2 {
+                                                break;
+                                            }
+                                            let mut q = at(l);
+                                            q[v] += k as f32 * 2e-6;
+                                            let (Some(s_near), Some(s_far)) = (near(q), far(q))
+                                            else {
+                                                continue;
+                                            };
+                                            if s_near.abs() > 2.0 * pb || s_far.abs() > 2.0 * pb {
+                                                continue;
+                                            }
+                                            let mut any = false;
+                                            for back in [0.35f32, 0.6, 0.85] {
+                                                let o = q - d * (back * h);
+                                                let Some(s_start) = rec(o) else { continue };
+                                                if (s_start < 0.0) == (s_near < 0.0)
+                                                    || (s_far < 0.0) != (s_start < 0.0)
+                                                {
+                                                    continue;
+                                                }
+                                                let t_face = back * h;
+                                                // the nearer cell's first zero on the ray: the first sign change of
+                                                // its own s over 256 steps to 1e-5 before the face, bisected in f64
+                                                let s_at = |t: f64| rec(o + d * t as f32);
+                                                let t_end = f64::from(t_face) - 1e-5;
+                                                // the span's end read the way the scan reads it (from o): its sign
+                                                // must differ from the start's, else the zero lies in the last 1e-5
+                                                // before the face (read from q it may round to the other sign)
+                                                if s_at(t_end)
+                                                    .is_none_or(|s| (s < 0.0) == (s_start < 0.0))
+                                                {
+                                                    continue;
+                                                }
+                                                let mut zero = None;
+                                                let mut ta = 0.0f64;
+                                                let mut sa = f64::from(s_start);
+                                                for m in 1..=256 {
+                                                    let tb = t_end * f64::from(m) / 256.0;
+                                                    let Some(sb) = s_at(tb) else { break };
+                                                    let sb = f64::from(sb);
+                                                    if (sb < 0.0) != (sa < 0.0) {
+                                                        let (mut l, mut r, mut sl) = (ta, tb, sa);
+                                                        for _ in 0..60 {
+                                                            let mm = l.midpoint(r);
+                                                            let Some(sm) = s_at(mm) else { break };
+                                                            if (f64::from(sm) < 0.0) == (sl < 0.0) {
+                                                                l = mm;
+                                                                sl = f64::from(sm);
+                                                            } else {
+                                                                r = mm;
+                                                            }
+                                                        }
+                                                        zero = Some(l.midpoint(r));
+                                                        break;
+                                                    }
+                                                    ta = tb;
+                                                    sa = sb;
+                                                }
+                                                let Some(t_z) = zero else {
+                                                    fails.push(format!(
+                                                        "{} q {q} d {d} back {back}: no zero of the nearer cell found",
+                                                        sc.name
+                                                    ));
+                                                    continue;
+                                                };
+                                                // that zero is a crossing the record accepts only where its d_b is
+                                                // within EPS_SEAM (the record's acceptance at its own point); past
+                                                // the rim the march rightly refuses it, and the case is not judged
+                                                let db_z = probe
+                                                    .sample(o + d * t_z as f32, ValidRule::CellV1)
+                                                    .db;
+                                                if f64::from(db_z) > EPS_SEAM {
+                                                    excluded += 1;
+                                                    continue;
+                                                }
+                                                any = true;
+                                                judged += 1;
+                                                scene_judged += 1;
+                                                // the march's root and this zero are both bisected to well below an
+                                                // f32 ulp of t; each is then read at f32 points o + d t, whose
+                                                // coordinates round by half an ulp of |p|: 4 ulp of t + |o| bounds the
+                                                // two roundings on each side
+                                                let tol = 4.0
+                                                    * f64::from(f32::EPSILON)
+                                                    * (f64::from(t_face)
+                                                        + f64::from(o.abs().max_element()));
+                                                match field.march_decided(o, d, 2.0 * h).expect("decided") {
+                                                    MarchResult::Hit(hit) => {
+                                                        let dev = f64::from(hit.t) - t_z;
+                                                        max_dev = max_dev.max(dev.abs());
+                                                        if dev.abs() > tol {
+                                                            fails.push(format!(
+                                                                "{} q {q} d {d} back {back}: hit t {} zero t {t_z} (off {dev:e}, tol {tol:e}) face t {t_face}{}",
+                                                                sc.name,
+                                                                hit.t,
+                                                                if hit.t > t_face { " past the face" } else { "" }
+                                                            ));
+                                                        }
+                                                    }
+                                                    other => fails.push(format!(
+                                                        "{} q {q} d {d} back {back}: {other:?}, zero t {t_z}",
+                                                        sc.name
+                                                    )),
+                                                }
+                                            }
+                                            taken += usize::from(any);
+                                        }
+                                    }
+                                    w0 = w1;
+                                    s0 = s1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        println!(
+            "record/record first root {}: judged {scene_judged}",
+            sc.name
+        );
+    }
+    println!(
+        "record/record first root: judged {judged}, wrong {}, excluded (zero past the rim) {excluded}, largest |hit - zero| {max_dev:e}",
+        fails.len()
+    );
+    assert!(
+        judged > 0,
+        "no record/record face with a zero on both sides was judged"
+    );
+    assert!(
+        fails.is_empty(),
+        "the march returned a root past the face (the farther cell's) or no root: {} of {judged}\n{}",
+        fails.len(),
+        fails.iter().take(12).cloned().collect::<Vec<_>>().join("\n")
+    );
+}

@@ -614,6 +614,61 @@ impl Sheet {
         ps.value_at(c.at.0, c.at.1, c.at.2, p.as_dvec3())
     }
 
+    /// The level index key of the record cell the f32 point `p` looks up (`None`: no record there).
+    pub(crate) fn record_key_at(&self, p: Vec3) -> Option<(usize, usize, usize)> {
+        let ps = self.planes.as_ref()?;
+        let c = self.lookup(p, 0)?;
+        ps.value_at(c.at.0, c.at.1, c.at.2, p.as_dvec3())?;
+        Some(c.at)
+    }
+
+    /// The record of the cell `key` at `p` (clamped into that cell's box): the cell's own value, whichever cell the
+    /// f32 point would look up.
+    pub(crate) fn record_value_in(
+        &self,
+        key: (usize, usize, usize),
+        p: Vec3,
+    ) -> Option<plane_march::RecordValue> {
+        self.planes
+            .as_ref()?
+            .value_at(key.0, key.1, key.2, p.as_dvec3())
+    }
+
+    /// The record cell that owns the point `o + d t`: `walked` (the cell a search started in) while the exact point
+    /// (f64) lies in its closed box (up to f64 rounding), the f32 point's own lookup past it. On a face the f32 point may round into the
+    /// neighbour, whose record would answer for a point of the walked cell.
+    pub(crate) fn record_owner(
+        &self,
+        walked: Option<(usize, usize, usize)>,
+        o: Vec3,
+        d: Vec3,
+        t: f64,
+    ) -> Option<(usize, usize, usize)> {
+        let ps = self.planes.as_ref()?;
+        if let Some(k) = walked {
+            if let Some((lo, hi)) = ps.cell_box(k.0, k.1, k.2) {
+                let x = o.as_dvec3() + d.as_dvec3() * t;
+                // closed box up to the f64 rounding of the point and of the box: `o + d t` carries a few ulp of its
+                // coordinates and of t, and the box's corners are `L + g H` rounded to f64 (measured: walk exits 1-2
+                // ulp past `hi`); 16 ulp of the larger magnitude is far below the f32 lookup's half-ulp (2^-24 relative)
+                let m = x.abs();
+                let tol = 16.0 * f64::EPSILON * (1.0 + m.x.law_max(m.y).law_max(m.z) + t.abs());
+                if x.cmpge(lo - tol).all() && x.cmple(hi + tol).all() {
+                    return Some(k);
+                }
+            }
+        }
+        self.record_key_at(o + d * t as f32)
+    }
+
+    /// The acceptance of the record of the cell `key` at `p` ([`Self::crossing_inside`] on that cell's record).
+    pub(crate) fn record_accepts_in(&self, key: (usize, usize, usize), p: Vec3) -> bool {
+        self.planes.as_ref().is_some_and(|ps| {
+            ps.accepts_at(key.0, key.1, key.2, p.as_dvec3(), f64::from(JUMP_S))
+                .unwrap_or(false)
+        })
+    }
+
     /// Whether `p` lies in an empty box of a record cell (no face crosses it: `s` there is `+bd`, see [`plane_march`]).
     pub(crate) fn record_empty_at(&self, p: Vec3) -> bool {
         self.planes.as_ref().is_some_and(|ps| {
