@@ -556,6 +556,54 @@ impl Sheet {
         self.exact_s_kink(p)
     }
 
+    /// The march's acceptance of a sign change of `g` bisected to `[pa, pb]` with midpoint `pm`. In a record cell a
+    /// crossing is a zero of the record's `s`, never of the reach-clamped `g` (`sign(s) min(|s|, bd)` goes to zero at
+    /// every leaf box face): refused (and counted) when either end lies in an empty box (ruling 12: the empty box's
+    /// `+bd` against a leaf's `s` is no crossing), and when both ends lie in record leaves whose `s` keeps its sign
+    /// across the bracket (a leaf's face, or a split plane between two leaves of one sign); otherwise
+    /// [`Self::crossing_inside`] at the midpoint.
+    fn bracket_crossing_inside(
+        &self,
+        pa: Vec3,
+        pb: Vec3,
+        pm: Vec3,
+        rule: ValidRule,
+        path: plane_march::BracketPath,
+    ) -> bool {
+        let (va, vb) = (self.record_value_at(pa), self.record_value_at(pb));
+        if va.is_some_and(|v| !v.leaf) || vb.is_some_and(|v| !v.leaf) {
+            plane_march::count_empty_face_refusal();
+            return false;
+        }
+        if let (Some(va), Some(vb)) = (va, vb) {
+            if (va.s < 0.0) == (vb.s < 0.0) {
+                plane_march::count_reach_zero_refusal();
+                return false;
+            }
+        }
+        let ok = self.crossing_inside(pm, rule);
+        if ok {
+            plane_march::count_bracket_accept(path);
+        }
+        ok
+    }
+
+    /// The record value at `p` when `p` lies in a plane-record cell.
+    fn record_value_at(&self, p: Vec3) -> Option<plane_march::RecordValue> {
+        let ps = self.planes.as_ref()?;
+        let c = self.lookup(p, 0)?;
+        ps.value_at(c.at.0, c.at.1, c.at.2, p.as_dvec3())
+    }
+
+    /// Whether `p` lies in an empty box of a record cell (no face crosses it: `s` there is `+bd`, see [`plane_march`]).
+    pub(crate) fn record_empty_at(&self, p: Vec3) -> bool {
+        self.planes.as_ref().is_some_and(|ps| {
+            self.lookup(p, 0)
+                .and_then(|c| ps.value_at(c.at.0, c.at.1, c.at.2, p.as_dvec3()))
+                .is_some_and(|v| !v.leaf)
+        })
+    }
+
     #[cfg(feature = "triangle-cells")]
     fn exact_s_kink(&self, p: Vec3) -> Option<(f32, f32)> {
         let ks = self.kink.as_ref()?;
@@ -576,6 +624,15 @@ impl Sheet {
     }
 
     fn crossing_inside(&self, p: Vec3, rule: ValidRule) -> bool {
+        // in a record cell the record's own acceptance (|s| <= tau_s, d_b <= EPS_SEAM; tau_s is the march's JUMP_S):
+        // the level's d_b step belongs to the trilinear nodes, not to the record
+        if let Some(ps) = &self.planes {
+            if let Some(ok) = self.lookup(p, 0).and_then(|c| {
+                ps.accepts_at(c.at.0, c.at.1, c.at.2, p.as_dvec3(), f64::from(JUMP_S))
+            }) {
+                return ok;
+            }
+        }
         let c = self.sample_geom(p, rule);
         c.inside && !c.masked && c.s.abs() <= JUMP_S && c.db <= 0.5 * c.db_step
     }
@@ -1113,7 +1170,15 @@ impl SheetField {
                     }
                 }
                 let tm = f32::midpoint(a, b);
-                if sh.crossing_inside(origin + dir * tm, self.rule) && tm < thit {
+                if tm < thit
+                    && sh.bracket_crossing_inside(
+                        origin + dir * a,
+                        origin + dir * b,
+                        origin + dir * tm,
+                        self.rule,
+                        plane_march::BracketPath::FixedStep,
+                    )
+                {
                     thit = tm;
                     khit = k;
                 }
@@ -1237,7 +1302,13 @@ impl SheetField {
                                 }
                             }
                             let tm = f32::midpoint(a, b);
-                            if sh.crossing_inside(point_at(origin, dir, tm), self.rule) {
+                            if sh.bracket_crossing_inside(
+                                point_at(origin, dir, a),
+                                point_at(origin, dir, b),
+                                point_at(origin, dir, tm),
+                                self.rule,
+                                plane_march::BracketPath::FloorSub,
+                            ) {
                                 if tm < thit {
                                     thit = tm;
                                     khit = k;
@@ -1285,7 +1356,13 @@ impl SheetField {
                                 }
                                 let tm = f32::midpoint(a, b);
                                 if tm < thit
-                                    && sh.crossing_inside(point_at(origin, dir, tm), self.rule)
+                                    && sh.bracket_crossing_inside(
+                                        point_at(origin, dir, a),
+                                        point_at(origin, dir, b),
+                                        point_at(origin, dir, tm),
+                                        self.rule,
+                                        plane_march::BracketPath::WalkFallback,
+                                    )
                                 {
                                     thit = tm;
                                     khit = k;
@@ -1314,7 +1391,15 @@ impl SheetField {
                     }
                 }
                 let tm = f32::midpoint(a, b);
-                if sh.crossing_inside(point_at(origin, dir, tm), self.rule) && tm < thit {
+                if tm < thit
+                    && sh.bracket_crossing_inside(
+                        point_at(origin, dir, a),
+                        point_at(origin, dir, b),
+                        point_at(origin, dir, tm),
+                        self.rule,
+                        plane_march::BracketPath::Plain,
+                    )
+                {
                     thit = tm;
                     khit = k;
                     by_hit = DecidedBy::EndSign;
