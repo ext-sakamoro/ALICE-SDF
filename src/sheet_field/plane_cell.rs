@@ -3220,9 +3220,9 @@ pub(crate) mod tests {
         }
     }
 
-    /// MEASUREMENT tooth for the census tag: the square-pyramid tip cell at D_MAX 6 has one error leaf, where the
-    /// builder merged the 4 faces into one group and certify refused it, so the tag must be on it; a flat cell's
-    /// error-free build carries no tag.
+    /// MEASUREMENT tooth for the census tag, A' arm: on the base the square-pyramid tip leaf at D_MAX 6 is a merged
+    /// group that certify refuses (tagged); with the A' tolerance (5.5e-3 h, far under GROUP_TOL at that width) the
+    /// 4 faces no longer merge, so the leaf is refused for its 4 planes and carries no tag; a flat cell has no error.
     #[test]
     fn census_tag_marks_the_merged_apex_leaf() {
         fn errs(b: &Built, out: &mut Vec<String>) {
@@ -3254,10 +3254,7 @@ pub(crate) mod tests {
         errs(&build_cell_to(&faces, &[], lo, hi, 0, 6), &mut out);
         eprintln!("CENSUS_TAG apex errors {out:?}");
         assert_eq!(out.len(), 1, "{out:?}");
-        assert!(
-            out[0].starts_with("merged group: extra zero set"),
-            "{out:?}"
-        );
+        assert_eq!(out[0], "4 planes", "{out:?}");
         let flat = [Face::new(p(-9., -9., 0.5), p(9., -9., 0.5), p(0., 9., 0.5))];
         let mut out = Vec::new();
         errs(

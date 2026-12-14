@@ -660,7 +660,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod tests {
+mod group_count_tests {
     use super::*;
 
     fn pyramid() -> Vec<[DVec3; 3]> {
