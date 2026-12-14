@@ -407,11 +407,15 @@ fi
 
 # ── ci.yml test matrix (host = macOS ARM64 lane) ──────────────────────────
 
+# ci.yml runs every test step after the build whatever an earlier test step returned (a red lib test
+# once kept `cargo test --tests` from running at all); here the lib test runs record their failure and the
+# integration tests still run; the preflight fails at the end
+LIB_FAILED=""
 step "test: cargo test --lib"
-cargo test --lib
+cargo test --lib || LIB_FAILED="$LIB_FAILED lib"
 
 step "test: cargo test --lib --features glsl,hlsl,gpu,texture-fit (shader transpilers + texture-fit)"
-cargo test --lib --features "glsl,hlsl,gpu,texture-fit"
+cargo test --lib --features "glsl,hlsl,gpu,texture-fit" || LIB_FAILED="$LIB_FAILED lib+glsl,hlsl,gpu,texture-fit"
 
 step "test: cargo fetch --locked (the offline metadata lookup of the metal guard test)"
 cargo fetch --locked
@@ -809,4 +813,8 @@ else
   echo "skip: cargo-audit not installed" >&2
 fi
 
+if [ -n "$LIB_FAILED" ]; then
+  echo "preflight FAILED: cargo test failed for:$LIB_FAILED (the steps after them ran)" >&2
+  exit 1
+fi
 echo; echo "preflight OK"
