@@ -537,6 +537,56 @@ fn attach_refuses_mixed_foreign_and_short_files() {
     assert!(both.validate().is_err());
 }
 
+// attach_planes is all-or-nothing: when one sheet of the call is refused, no sheet of the call takes records, so a
+// field is never left with records on some sheets and the interpolated path on the others. Two refusals of the 2nd of
+// 2 sheets: one found before any record is built (the sheet holds kink cells) and one found while building (the sheet
+// sits on another level index). Mutants that set `planes` inside either loop leave the 1st sheet with records: red
+#[test]
+fn attach_refused_on_the_second_sheet_leaves_the_first_unchanged() {
+    let sc = scene(60.0);
+    let file = AsplFile {
+        sheets: vec![sc.stored.clone(), sc.stored.clone()],
+    };
+    // control: both sheets plain, both take records
+    let mut ok = vec![sc.sheet.clone(), sc.sheet.clone()];
+    attach_planes(&file, &mut ok, 0).expect("two plain sheets");
+    assert!(ok.iter().all(|s| s.planes.is_some()));
+    // the 2nd holds kink cells
+    let (v, f, rim) = fold(60f64.to_radians());
+    let geom = SheetGeom {
+        verts: &v,
+        faces: &f,
+        rim: &rim,
+        slab: 2.0 * f64::from(H),
+        uv: None,
+        nrm: None,
+    };
+    let mut with_kink = sc.sheet.clone();
+    with_kink.kink = Some(std::sync::Arc::new(KinkSheet::from_geom(&geom)));
+    let mut pair = vec![sc.sheet.clone(), with_kink];
+    let e = attach_planes(&file, &mut pair, 0).expect_err("2nd holds kink");
+    assert!(e.contains("sheet 1") && e.contains("never both"), "{e}");
+    assert!(
+        pair[0].planes.is_none(),
+        "kink refusal: the 1st sheet took records"
+    );
+    assert!(pair[1].planes.is_none());
+    // the 2nd sits on another level index
+    let mut shifted = sc.sheet.clone();
+    shifted.levels[0].lo += Vec3::splat(H);
+    let mut pair = vec![sc.sheet.clone(), shifted];
+    let e = attach_planes(&file, &mut pair, 0).expect_err("2nd foreign");
+    assert!(
+        e.contains("sheet 1") && e.contains("another level index"),
+        "{e}"
+    );
+    assert!(
+        pair[0].planes.is_none(),
+        "foreign refusal: the 1st sheet took records"
+    );
+    assert!(pair[1].planes.is_none());
+}
+
 // R5 (design note 1b): the record run with the triangle path compiled out must give the same hits as the run with it
 // compiled in. Both builds print this digest over every ray's (scene, outcome, t bits, sheet); the job that runs the
 // two builds compares the two lines (a hit count of 0 fails here, so an empty digest cannot match)
