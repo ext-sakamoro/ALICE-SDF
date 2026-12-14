@@ -69,7 +69,7 @@ quick=0
 # Feature sets, verbatim from the workflows.
 LINUX_ALL='glsl,hlsl,blinkscript,gpu,jit,svo,terrain,destruction,gi,ffi,volume,gpu-mesh,svo-gpu,openvdb,physics,codec,asp,sdf-cache,texture-fit,rust'
 # the clippy job's LINT_FEATURES: every feature but wasm (linted on wasm32 below)
-LINT_FEATURES='aaa,all-shaders,asdf,asp,blinkscript,cli,codec,destruction,ffi,font,gi,glsl,godot,gpu,gpu-mesh,gpu-slot-guard,hlsl,test-hooks,image,jit,msl,openvdb,physics,python,rust,sdf-cache,svo,svo-gpu,terrain,texture-fit,unity,unreal,volume'
+LINT_FEATURES='aaa,all-shaders,asdf,asp,blinkscript,cli,codec,destruction,ffi,font,gi,glsl,godot,gpu,gpu-mesh,gpu-slot-guard,hlsl,test-hooks,image,jit,msl,openvdb,physics,python,rust,sdf-cache,svo,svo-gpu,terrain,texture-fit,triangle-cells,unity,unreal,volume'
 DOCSRS='glsl,hlsl,jit,svo,terrain,destruction,gi,ffi,rust'
 BRIDGES='physics,codec,asp,sdf-cache'
 MSRV=1.88
@@ -444,6 +444,9 @@ for spec in test_det_golden:4 sdf_semantics_id:4; do
   cargo test --test "$name" 2>&1 | tee "${CARGO_TARGET_DIR:-target}/counted-$name.log"
   python3 scripts/libtest_count.py "${CARGO_TARGET_DIR:-target}/counted-$name.log" --min "${spec#*:}" --what "$name"
 done
+
+step "test: record march with triangle-cells off, compared with the default run (ci.yml と対)"
+scripts/triangle_cells_off_lane.sh
 
 step "test: feature-gated oracles (svo / texture-fit)"
 cargo test --features "svo,texture-fit" --test test_svo_query_oracle --test test_texture_fit_oracle
