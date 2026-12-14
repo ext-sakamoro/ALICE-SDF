@@ -652,7 +652,7 @@ fn max_dev(plane: &Plane, polys: &[Vec<DVec3>]) -> f64 {
 }
 
 /// Group polygons into planes within [`GROUP_TOL`]; deterministic order: by area, then input index.
-fn group(polys: Vec<(Vec<DVec3>, DVec3)>) -> Vec<Group> {
+fn group(polys: Vec<(Vec<DVec3>, DVec3)>, lo: DVec3, hi: DVec3) -> Vec<Group> {
     let mut idx: Vec<usize> = (0..polys.len()).collect();
     idx.sort_by(|&a, &b| {
         area(&polys[b].0)
@@ -671,7 +671,15 @@ fn group(polys: Vec<(Vec<DVec3>, DVec3)>) -> Vec<Group> {
             ps.push(poly.clone());
             let pts: Vec<DVec3> = ps.iter().flatten().copied().collect();
             let pl = fit(&pts, g.nsum + *n);
-            if max_dev(&pl, &ps) <= arm_tol() {
+            if max_dev(&pl, &ps) <= arm_tol() && (arm_mode() != "a" || {
+                let one = PlaneRecord {
+                    planes: vec![pl],
+                    combine: Combine::One,
+                    rims: Vec::new(),
+                    rim_combine: vec![RimSide::Inside],
+                };
+                certify(&one, &[ps.clone()], lo, hi).is_ok()
+            }) {
                 g.polys = ps;
                 g.nsum += *n;
                 g.plane = pl;
@@ -1209,7 +1217,13 @@ const ARM_K: f64 = 5.5e-3;
 thread_local! {
     static ARM_H: std::cell::Cell<f64> = const { std::cell::Cell::new(f64::INFINITY) };
 }
+fn arm_mode() -> String {
+    std::env::var("RA_MODE").unwrap_or_default()
+}
 fn arm_tol() -> f64 {
+    if arm_mode() == "c" {
+        return EPS_SEAM / 4.0;
+    }
     (ARM_K * ARM_H.with(std::cell::Cell::get)).min(EPS_SEAM / 4.0)
 }
 
@@ -1810,7 +1824,7 @@ pub fn build_cell_to(
             _ => Err("the extension or its rim plane outside the cell's offset range".to_string()),
         }
     } else {
-        let gs = group(polys);
+        let gs = group(polys, lo, hi);
         if gs.len() > MAX_PLANES {
             Err(format!("{} planes", gs.len()))
         } else {
@@ -3172,6 +3186,87 @@ pub(crate) mod tests {
                 p as i128 + e as i128,
                 i128::from(a) * i128::from(b),
                 "{a} x {b}: p {p} e {e}"
+            );
+        }
+    }
+
+    // MEASUREMENT (never landed): groups at the root box and the built tree per scene, under RA_MODE a / b / c
+    #[test]
+    fn ra_measure_scenes() {
+        fn errs(b: &Built, out: &mut std::collections::BTreeMap<String, usize>) {
+            match b {
+                Built::Split(k) => k.iter().for_each(|c| errs(c, out)),
+                Built::Error(e) => *out.entry(e.clone()).or_insert(0) += 1,
+                _ => {}
+            }
+        }
+        let p = |x: f64, y: f64, z: f64| DVec3::new(x, y, z);
+        let mut scenes: Vec<(String, Vec<Face>, DVec3, DVec3, u32)> = Vec::new();
+        for convex in [true, false] {
+            scenes.push((
+                format!("fold60_{}", if convex { "convex" } else { "concave" }),
+                fold(60.0, convex),
+                p(0.0, -0.125, -0.125),
+                p(0.25, 0.125, 0.125),
+                D_MAX,
+            ));
+        }
+        for flip in [false, true] {
+            scenes.push((
+                format!("box_on_floor_flip{flip}"),
+                box_on_floor(flip),
+                DVec3::splat(-0.1),
+                DVec3::splat(0.1),
+                D_MAX,
+            ));
+        }
+        let t = p(0.013, 0.007, 0.004);
+        let c = [p(1.0, 1.0, -1.0), p(-1.0, 1.0, -1.0), p(-1.0, -1.0, -1.0), p(1.0, -1.0, -1.0)].map(|v| v + t);
+        scenes.push((
+            "apex_4crease_0.1box".into(),
+            (0..4).map(|i| Face::new(t, c[i], c[(i + 1) % 4])).collect(),
+            DVec3::splat(-0.05),
+            DVec3::splat(0.05),
+            D_MAX,
+        ));
+        let v = [p(0., 0., 0.), p(2., 0., 0.), p(2., 2., 0.), p(0., 2., 0.), p(1., 1., 1.)];
+        let lo = DVec3::new(f64::from(-1.013f32), f64::from(-1.021f32), f64::from(-1.007f32))
+            + DVec3::splat(6.0 * f64::from(0.3f32));
+        scenes.push((
+            "apex_pyramid45_census".into(),
+            [[0, 1, 4], [1, 2, 4], [2, 3, 4], [3, 0, 4]]
+                .iter()
+                .map(|t: &[usize; 3]| Face::new(v[t[0]], v[t[1]], v[t[2]]))
+                .collect(),
+            lo,
+            lo + DVec3::splat(f64::from(0.3f32)),
+            6,
+        ));
+        let mode = std::env::var("RA_MODE").unwrap_or_default();
+        for (name, faces, lo, hi, d) in &scenes {
+            let polys: Vec<(Vec<DVec3>, DVec3)> = faces
+                .iter()
+                .filter_map(|f| {
+                    let q = clip_box(&f.v, *lo, *hi);
+                    (q.len() >= 3 && area(&q) > 0.0).then_some((q, f.n))
+                })
+                .collect();
+            let npoly = polys.len();
+            ARM_H.with(|c| c.set(max_el(*hi - *lo)));
+            let root_groups = group(polys, *lo, *hi).len();
+            let b = build_cell_to(faces, &[], *lo, *hi, 0, *d);
+            let st = b.stats();
+            let root = match &b {
+                Built::Record(r) => format!("Record({:?})", r.combine),
+                Built::Split(_) => "Split".into(),
+                Built::Error(e) => format!("Error({e})"),
+                Built::Empty => "Empty".into(),
+            };
+            let mut e = std::collections::BTreeMap::new();
+            errs(&b, &mut e);
+            eprintln!(
+                "RA_MEAS mode={mode} scene={name} polys={npoly} root_groups={root_groups} root={root} records={} errors={} depth={} errs={e:?}",
+                st.records, st.errors, st.depth
             );
         }
     }
