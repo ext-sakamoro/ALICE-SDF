@@ -3199,6 +3199,39 @@ pub(crate) mod tests {
         assert!(!out.is_empty(), "no error leaves to read");
     }
 
+    // the T: the floor z = 0.003 across the cell and a wall y = 0.004 (+y) rising from the floor only (z >= 0.003):
+    // three half-sheets meet on the line y = 0.004, z = 0.003 (floor on both sides of the wall, the wall above). Prints
+    // what the build does with it today: the stats, the error leaves by depth and the distinct reasons
+    #[test]
+    fn xprobe_t_junction_outcome() {
+        let (lo, hi) = LAYER_CELL;
+        let mut t = layer(0.003, true);
+        t.extend(quad(
+            DVec3::new(-1.0, 0.004, 0.003),
+            DVec3::new(-1.0, 0.004, 2.0),
+            DVec3::new(2.0, 0.004, 2.0),
+            DVec3::new(2.0, 0.004, 0.003),
+        ));
+        assert!(t.last().is_some_and(|f| f.n.y > 0.99), "the wall faces +y");
+        let b = build_cell(&t, &[], lo, hi, 0);
+        let mut out = Vec::new();
+        x_leaves(&b, lo, hi, 0, &mut out);
+        let mut by_depth = [0usize; 8];
+        let mut on_line = 0;
+        for (l, h, d, _) in &out {
+            by_depth[(*d).min(7) as usize] += 1;
+            on_line += usize::from(l.y <= 0.004 && 0.004 <= h.y && l.z <= 0.003 && 0.003 <= h.z);
+        }
+        let mut reasons = Vec::new();
+        errors_of(&b, &mut reasons);
+        eprintln!(
+            "TPROBE stats={:?} error_leaves={} on_line={on_line} by_depth={by_depth:?} reasons={reasons:?}",
+            b.stats(),
+            out.len()
+        );
+        assert!(b.stats().records + out.len() > 0, "nothing built");
+    }
+
     /// The distinct error reasons of a built tree's leaves.
     fn errors_of(b: &Built, out: &mut Vec<String>) {
         match b {
