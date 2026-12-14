@@ -1,0 +1,448 @@
+//! The CPU march reading plane records (ASPL) in place of triangles: design addendum items 11-14 (record march).
+//!
+//! Each scene is a fold of two strips built on a level whose corner and cell size are not powers of 2; its record cells
+//! are written with `write_aspl`, read back with `AsplFile::from_bytes` and attached with `attach_planes`. The field then
+//! holds no kink sheet: every `s` / `d_b` in a record cell is the record's.
+//!
+//! Oracles (each states where its expected value comes from):
+//! - leaf pick (item 11): the value at a point equals the value of the leaf found by a brute-force search over every
+//!   leaf box of the decoded tree (half-open boxes, the root's upper faces closed), at the point clamped into the cell
+//!   box; points on cell faces, on every split plane, inside, and just outside the cell box.
+//! - empty boxes (item 12): inside a box no face crosses, `d_b` is the outside constant and the march accepts nothing.
+//! - step bound (item 13): on the rim scene at 45 degrees and the concave (min) fold, the march's first hit equals the
+//!   first accepted crossing found by stepping the ray at 1e-4 cell sizes over the decoded leaves (independent of the
+//!   march's steps and bounds).
+//! - provenance (item 14): the tag of every sample in a record cell is `Record`; attach refuses a sheet holding kink
+//!   cells, records built on another level index, and a file with fewer sheets.
+
+use alice_sdf::sheet_field::build::{level_from_fn, sheet};
+use alice_sdf::sheet_field::kink::KinkSheet;
+use alice_sdf::sheet_field::kink_build::SheetGeom;
+use alice_sdf::sheet_field::plane_cell::{child_box, Built, PlaneRecord, D_B_OUTSIDE, EPS_SEAM};
+use alice_sdf::sheet_field::plane_file::{sheet_cells, write_aspl, AsplFile, AsplSheet};
+use alice_sdf::sheet_field::plane_march::{attach_planes, EvalSource};
+use alice_sdf::sheet_field::{MarchResult, Sheet, SheetField, ValidRule, BRICK, JUMP_S};
+use glam::{DVec3, Vec3};
+
+const H: f32 = 0.3;
+
+fn dsin(x: f64) -> f64 {
+    f64::from(alice_det_math::sin_cos(x as f32).0)
+}
+
+fn dcos(x: f64) -> f64 {
+    f64::from(alice_det_math::sin_cos(x as f32).1)
+}
+
+/// Two 3 x 1 strips meeting at the x axis at `phi` (a sharp fold), with their rim.
+fn fold(phi: f64) -> (Vec<DVec3>, Vec<[u32; 3]>, Vec<[u32; 2]>) {
+    let (c, s) = (dcos(phi), dsin(phi));
+    let v = vec![
+        DVec3::new(0.0, 0.0, 0.0),
+        DVec3::new(3.0, 0.0, 0.0),
+        DVec3::new(0.0, 1.0, 0.0),
+        DVec3::new(3.0, 1.0, 0.0),
+        DVec3::new(0.0, c, s),
+        DVec3::new(3.0, c, s),
+    ];
+    let f = vec![[0, 1, 2], [1, 3, 2], [0, 4, 1], [1, 4, 5]];
+    let rim = vec![[0, 2], [2, 3], [3, 1], [0, 4], [4, 5], [5, 1]];
+    (v, f, rim)
+}
+
+/// A built fold scene: the sheet (no records attached), its stored records and the file read back.
+struct Scene {
+    sheet: Sheet,
+    stored: AsplSheet,
+    file: AsplFile,
+}
+
+fn scene(phi_deg: f64) -> Scene {
+    let (v, f, rim) = fold(phi_deg.to_radians());
+    let geom = SheetGeom {
+        verts: &v,
+        faces: &f,
+        rim: &rim,
+        slab: 2.0 * f64::from(H),
+        uv: None,
+        nrm: None,
+    };
+    let ks = KinkSheet::from_geom(&geom);
+    let tris: Vec<u32> = (0..f.len() as u32).collect();
+    let segs: Vec<u32> = (0..rim.len() as u32).collect();
+    let lv = level_from_fn(
+        Vec3::new(-1.013, -1.021, -1.007),
+        H,
+        [3, 2, 2],
+        |_c, _e| true,
+        |p| {
+            let (s, db, _) = ks.eval_all(p.as_dvec3(), &tris, &segs).expect("faces");
+            vec![s as f32, db as f32]
+        },
+    )
+    .expect("level");
+    let sh = sheet(vec![lv]).expect("sheet");
+    let (cells, _) = sheet_cells(&geom, &sh, 0.01).expect("cells");
+    let stored = AsplSheet::from_cells(&sh, &cells).unwrap_or_else(|e| panic!("{}", e.message()));
+    let mut bytes = Vec::new();
+    write_aspl(&mut bytes, std::slice::from_ref(&stored)).expect("write");
+    let file = AsplFile::from_bytes(&bytes).unwrap_or_else(|e| panic!("{}", e.message()));
+    Scene {
+        sheet: sh,
+        stored,
+        file,
+    }
+}
+
+fn with_planes(sc: &Scene) -> Sheet {
+    let mut sh = sc.sheet.clone();
+    attach_planes(&sc.file, std::slice::from_mut(&mut sh), 0).expect("attach");
+    sh
+}
+
+/// Every stored cell: (level, brick, cell), its box and its decoded tree (decoded here, not by the march's reader).
+fn stored_cells(sc: &Scene) -> Vec<((usize, usize, usize), DVec3, DVec3, Built)> {
+    let boxes = sc.stored.cell_boxes(&sc.sheet).expect("boxes");
+    let mut keys = Vec::new();
+    for (li, bricks) in sc.stored.levels.iter().enumerate() {
+        for br in bricks {
+            for c in (0..BRICK * BRICK * BRICK).filter(|c| br.mask[c / 32] >> (c % 32) & 1 == 1) {
+                keys.push((li, br.brick as usize, c));
+            }
+        }
+    }
+    assert_eq!(keys.len(), boxes.len());
+    keys.into_iter()
+        .zip(boxes)
+        .map(|(k, (lo, hi, t))| (k, lo, hi, t.to_built(lo, hi)))
+        .collect()
+}
+
+/// Every leaf of a tree with its box (record leaves and empty boxes).
+fn leaves<'a>(
+    b: &'a Built,
+    lo: DVec3,
+    hi: DVec3,
+    out: &mut Vec<(DVec3, DVec3, Option<&'a PlaneRecord>)>,
+) {
+    match b {
+        Built::Split(kids) => {
+            for (k, kid) in kids.iter().enumerate() {
+                let (clo, chi) = child_box(lo, hi, k);
+                leaves(kid, clo, chi, out);
+            }
+        }
+        Built::Record(r) => out.push((lo, hi, Some(r))),
+        _ => out.push((lo, hi, None)),
+    }
+}
+
+/// The brute-force leaf of `x` (inside the root box `rlo`..`rhi`): the one leaf box holding `x` half-open per axis,
+/// the root's upper faces closed.
+fn brute_leaf<'a>(
+    all: &[(DVec3, DVec3, Option<&'a PlaneRecord>)],
+    x: DVec3,
+    rhi: DVec3,
+) -> (DVec3, DVec3, Option<&'a PlaneRecord>) {
+    let inside =
+        |v: f64, lo: f64, hi: f64, root_hi: f64| v >= lo && (v < hi || (v == hi && hi == root_hi));
+    let found: Vec<_> = all
+        .iter()
+        .filter(|(lo, hi, _)| {
+            inside(x.x, lo.x, hi.x, rhi.x)
+                && inside(x.y, lo.y, hi.y, rhi.y)
+                && inside(x.z, lo.z, hi.z, rhi.z)
+        })
+        .collect();
+    assert_eq!(
+        found.len(),
+        1,
+        "point {x:?}: {} leaf boxes hold it",
+        found.len()
+    );
+    *found[0]
+}
+
+fn clamp(x: DVec3, lo: DVec3, hi: DVec3) -> DVec3 {
+    x.max(lo).min(hi)
+}
+
+/// Deterministic points in [0, 1)^3 (a 64-bit LCG).
+fn unit_points(n: usize, seed: u64) -> Vec<DVec3> {
+    let mut s = seed;
+    let mut next = || {
+        s = s
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (s >> 11) as f64 / (1u64 << 53) as f64
+    };
+    (0..n).map(|_| DVec3::new(next(), next(), next())).collect()
+}
+
+/// The split planes of a tree (each split node's midpoint), to put points on them.
+fn split_mids(b: &Built, lo: DVec3, hi: DVec3, out: &mut Vec<DVec3>) {
+    if let Built::Split(kids) = b {
+        out.push((lo + hi) * 0.5);
+        for (k, kid) in kids.iter().enumerate() {
+            let (clo, chi) = child_box(lo, hi, k);
+            split_mids(kid, clo, chi, out);
+        }
+    }
+}
+
+#[test]
+fn record_value_is_the_brute_force_leaf_at_the_clamped_point() {
+    let mut compared = 0usize;
+    let mut on_split = 0usize;
+    let mut outside = 0usize;
+    for phi in [20.0, 60.0, 120.0, -60.0] {
+        let sc = scene(phi);
+        let sh = with_planes(&sc);
+        let ps = sh.planes.as_ref().expect("planes");
+        for ((l, b, c), lo, hi, tree) in stored_cells(&sc) {
+            let mut all = Vec::new();
+            leaves(&tree, lo, hi, &mut all);
+            let mut mids = Vec::new();
+            split_mids(&tree, lo, hi, &mut mids);
+            let size = hi - lo;
+            let mut pts: Vec<(DVec3, bool)> =
+                unit_points(600, (l * 1_000_000 + b * 1000 + c) as u64)
+                    .into_iter()
+                    .map(|u| (lo + u * size, false))
+                    .collect();
+            // on every split plane: the midpoint, and points on each of its three planes
+            for (m, u) in mids.iter().zip(unit_points(mids.len(), 7)) {
+                let q = lo + u * size;
+                pts.push((*m, true));
+                pts.push((DVec3::new(m.x, q.y, q.z), true));
+                pts.push((DVec3::new(q.x, m.y, q.z), true));
+                pts.push((DVec3::new(q.x, q.y, m.z), true));
+            }
+            // on the cell's faces and corners
+            for u in unit_points(60, 11) {
+                let q = lo + u * size;
+                pts.push((DVec3::new(lo.x, q.y, q.z), false));
+                pts.push((DVec3::new(hi.x, q.y, q.z), false));
+                pts.push((DVec3::new(q.x, lo.y, q.z), false));
+                pts.push((DVec3::new(q.x, q.y, hi.z), false));
+            }
+            pts.push((lo, false));
+            pts.push((hi, false));
+            // just outside the box (the f32 lookup can name a cell whose f64 box misses the point by a rounding)
+            let e = 1e-7 * size.x;
+            for u in unit_points(40, 13) {
+                let q = lo + u * size;
+                pts.push((DVec3::new(lo.x - e, q.y, q.z), false));
+                pts.push((DVec3::new(q.x, hi.y + e, q.z), false));
+                outside += 2;
+            }
+            for (x, split) in pts {
+                let got = ps.value_at(l, b, c, x).expect("a record cell");
+                let xc = clamp(x, lo, hi);
+                let (blo, bhi, rec) = brute_leaf(&all, xc, hi);
+                let bd = (xc - blo).min(bhi - xc).min_element().max(0.0);
+                let (s, db, reach) = match rec {
+                    Some(r) => (r.s(xc), r.d_b(xc), r.s(xc).abs().min(bd)),
+                    None => (bd, D_B_OUTSIDE, bd),
+                };
+                assert_eq!(
+                    [got.s, got.db, got.reach].map(f64::to_bits),
+                    [s, db, reach].map(f64::to_bits),
+                    "fold {phi}: cell ({l}, {b}, {c}) at {x:?}: march ({}, {}, {}) vs brute ({s}, {db}, {reach})",
+                    got.s,
+                    got.db,
+                    got.reach
+                );
+                assert_eq!(got.leaf, rec.is_some());
+                compared += 1;
+                on_split += usize::from(split);
+            }
+        }
+    }
+    assert!(
+        compared > 0 && on_split > 0 && outside > 0,
+        "compared {compared}, on split planes {on_split}, outside {outside}"
+    );
+    println!("record march leaf pick: {compared} points bit-equal ({on_split} on split planes, {outside} outside the box)");
+}
+
+#[test]
+fn samples_in_record_cells_are_tagged_record_and_empty_boxes_never_accept() {
+    let (mut tagged, mut empty_pts) = (0usize, 0usize);
+    for phi in [20.0, 60.0, 120.0, -60.0] {
+        let sc = scene(phi);
+        let sh = with_planes(&sc);
+        for (_, lo, hi, tree) in stored_cells(&sc) {
+            let mut all = Vec::new();
+            leaves(&tree, lo, hi, &mut all);
+            for (blo, bhi, rec) in all {
+                // interior points only: on a shared face the f32 lookup may name the neighbour cell
+                for u in unit_points(20, 17) {
+                    let x = blo + (bhi - blo) * (0.1 + 0.8 * u);
+                    let p = x.as_vec3();
+                    let smp = sh.sample(p, ValidRule::CellV1);
+                    // the f32 point may round into a neighbouring cell; count only points that stay in this leaf box
+                    let xp = p.as_dvec3();
+                    if xp.cmplt(blo).any() || xp.cmpge(bhi).any() {
+                        continue;
+                    }
+                    assert_eq!(smp.source, EvalSource::Record, "fold {phi} at {p:?}");
+                    tagged += 1;
+                    if rec.is_none() {
+                        assert_eq!(smp.db, D_B_OUTSIDE as f32);
+                        assert!(f64::from(smp.db) > EPS_SEAM && smp.s >= 0.0);
+                        empty_pts += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(tagged > 0, "0 samples tagged");
+    println!("record march: {tagged} samples tagged Record, {empty_pts} in empty boxes");
+}
+
+/// The first accepted crossing along the ray from stepping it at `dt`: a sign change of `s` between two samples, taken
+/// at the midpoint when the midpoint's leaf accepts it (|s| <= JUMP_S, d_b <= EPS_SEAM). Record cells are read from the
+/// decoded leaves by brute force; elsewhere from the sheet's own sample (the trilinear field).
+fn reference_first_accept(
+    sc: &Scene,
+    sh: &Sheet,
+    o: Vec3,
+    d: Vec3,
+    tmax: f64,
+    dt: f64,
+) -> Option<f64> {
+    let cells = stored_cells(sc);
+    let leaf_sets: Vec<_> = cells
+        .iter()
+        .map(|(_, lo, hi, t)| {
+            let mut all = Vec::new();
+            leaves(t, *lo, *hi, &mut all);
+            (*lo, *hi, all)
+        })
+        .collect();
+    // (s, whether a crossing there is accepted): a record leaf by its record (|s| <= JUMP_S, d_b <= EPS_SEAM), an empty
+    // box never, elsewhere the march's acceptance of the trilinear sample (unmasked, |s| <= JUMP_S, d_b <= step / 2)
+    let value = |t: f64| -> (f64, bool) {
+        let x = o.as_dvec3() + d.as_dvec3() * t;
+        for (lo, hi, all) in &leaf_sets {
+            if x.cmpge(*lo).all() && x.cmplt(*hi).all() {
+                let (blo, bhi, rec) = brute_leaf(all, x, *hi);
+                return match rec {
+                    Some(r) => {
+                        let s = r.s(x);
+                        (s, s.abs() <= f64::from(JUMP_S) && r.d_b(x) <= EPS_SEAM)
+                    }
+                    None => ((x - blo).min(bhi - x).min_element(), false),
+                };
+            }
+        }
+        let s = sh.sample(x.as_vec3(), ValidRule::CellV1);
+        let ok = s.inside && !s.masked && s.s.abs() <= JUMP_S && s.db <= 0.5 * s.db_step;
+        (f64::from(if s.inside { s.s } else { s.g }), ok)
+    };
+    let n = (tmax / dt) as usize;
+    let mut prev = value(0.0).0;
+    for i in 1..=n {
+        let t = i as f64 * dt;
+        let cur = value(t).0;
+        if (prev < 0.0) != (cur < 0.0) {
+            if value(t - 0.5 * dt).1 {
+                return Some(t - 0.5 * dt);
+            }
+        }
+        prev = cur;
+    }
+    None
+}
+
+/// Rays at 1-30 degrees to the fold's faces crossing the record cells; the march's first hit against the reference.
+fn march_matches_reference(phi: f64, label: &str) -> (usize, usize) {
+    let sc = scene(phi);
+    let sh = with_planes(&sc);
+    let field = SheetField::new(vec![sh.clone()], ValidRule::CellV1);
+    let (mut rays, mut hits) = (0usize, 0usize);
+    let dt = 1e-4 * f64::from(H);
+    let mut bad = Vec::new();
+    for (i, ang) in [1.0f64, 5.0, 15.0, 30.0].iter().enumerate() {
+        for (j, x0) in [0.7f32, 1.3, 2.1].iter().enumerate() {
+            for side in [-1.0f32, 1.0] {
+                // start off the fold line, aim through the fold region at `ang` to the first strip (z = 0 plane)
+                let a = ang.to_radians();
+                let d = Vec3::new(0.11 * side, dcos(a) as f32, -(dsin(a) as f32)).normalize();
+                let o = Vec3::new(*x0, -0.45 + 0.05 * j as f32, 0.2 * side + 0.03 * i as f32);
+                let tmax = 2.0f32;
+                let want = reference_first_accept(&sc, &sh, o, d, f64::from(tmax), dt);
+                let got = match field.march_decided(o, d, tmax).expect("decided") {
+                    MarchResult::Hit(h) => Some(f64::from(h.t)),
+                    MarchResult::Miss => None,
+                    MarchResult::Undecided => panic!("undecided"),
+                };
+                rays += 1;
+                match (want, got) {
+                    (Some(w), Some(g)) if (w - g).abs() <= dt + f64::from(f32::EPSILON) * 4.0 => {
+                        hits += 1
+                    }
+                    (None, None) => {}
+                    (w, g) => bad.push(format!(
+                        "{label} ang {ang} x0 {x0} side {side}: reference {w:?}, march {g:?}"
+                    )),
+                }
+            }
+        }
+    }
+    assert!(hits > 0, "{label}: 0 hits compared over {rays} rays");
+    assert!(
+        bad.is_empty(),
+        "{label}: {} of {rays} rays differ:\n{}",
+        bad.len(),
+        bad.join("\n")
+    );
+    (rays, hits)
+}
+
+#[test]
+fn march_first_hit_matches_the_stepped_reference_on_the_rim_45_scene() {
+    let (rays, hits) = march_matches_reference(45.0, "rim 45");
+    println!("record march rim 45: {hits} hits of {rays} rays equal the reference");
+}
+
+#[test]
+fn march_first_hit_matches_the_stepped_reference_on_the_concave_fold() {
+    let (rays, hits) = march_matches_reference(-135.0, "min2 switch");
+    println!("record march min2 switch: {hits} hits of {rays} rays equal the reference");
+}
+
+#[test]
+fn attach_refuses_mixed_foreign_and_short_files() {
+    let sc = scene(60.0);
+    // a sheet that already holds kink cells
+    let (v, f, rim) = fold(60f64.to_radians());
+    let geom = SheetGeom {
+        verts: &v,
+        faces: &f,
+        rim: &rim,
+        slab: 2.0 * f64::from(H),
+        uv: None,
+        nrm: None,
+    };
+    let mut with_kink = sc.sheet.clone();
+    with_kink.kink = Some(std::sync::Arc::new(KinkSheet::from_geom(&geom)));
+    let e = attach_planes(&sc.file, std::slice::from_mut(&mut with_kink), 0).expect_err("mixed");
+    assert!(e.contains("never both"), "{e}");
+    assert!(with_kink.planes.is_none());
+    // records built on another level index: a field one cell shifted
+    let mut shifted = sc.sheet.clone();
+    shifted.levels[0].lo += Vec3::splat(H);
+    let e = attach_planes(&sc.file, std::slice::from_mut(&mut shifted), 0).expect_err("foreign");
+    assert!(e.contains("another level index"), "{e}");
+    assert!(shifted.planes.is_none());
+    // a file with fewer sheets than asked
+    let mut two = vec![sc.sheet.clone(), sc.sheet.clone()];
+    let e = attach_planes(&sc.file, &mut two, 0).expect_err("short");
+    assert!(e.contains("of 1"), "{e}");
+    // a sheet holding both is refused by validation too
+    let mut both = with_planes(&sc);
+    both.kink = Some(std::sync::Arc::new(KinkSheet::from_geom(&geom)));
+    assert!(both.validate().is_err());
+}
