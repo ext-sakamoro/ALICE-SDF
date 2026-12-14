@@ -116,6 +116,15 @@ thread_local! {
 }
 
 thread_local! {
+    static FALLBACK_RECORD_SKIPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Count one clear walk whose fallback bisection was skipped in a record cell (diagnostic only).
+pub(crate) fn count_fallback_record_skip() {
+    FALLBACK_RECORD_SKIPS.with(|c| c.set(c.get() + 1));
+}
+
+thread_local! {
     static ROOT_WORK: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
 }
 
@@ -148,6 +157,9 @@ pub struct RecordMarchCost {
     pub reach_zero_refusals: usize,
     /// Accepted bisected crossings per [`BracketPath`] (fixed step, floor sub-step, walk fallback, plain).
     pub bracket_accepts: [usize; 4],
+    /// Clear cell walks whose step ends' `g` changed sign at a point of a record cell: the march's fallback bisection
+    /// is not taken there (a clear walk means no accepted record root in the span).
+    pub fallback_record_skips: usize,
     /// Cell walks run.
     pub walks: usize,
     /// Exact `s` evaluations by the cell root search.
@@ -164,6 +176,7 @@ pub fn take_record_march_cost() -> RecordMarchCost {
         empty_face_refusals: take_empty_face_refusals(),
         reach_zero_refusals: take_reach_zero_refusals(),
         bracket_accepts: take_bracket_accepts(),
+        fallback_record_skips: FALLBACK_RECORD_SKIPS.with(|c| c.replace(0)),
         walks,
         exact_samples,
     }
@@ -186,7 +199,6 @@ pub(crate) fn count_reach_zero_refusal() {
 
 /// This thread's accepted bisected crossings per [`BracketPath`] since the last call, and reset them.
 #[must_use]
-// ALLOW-UNWIRED: wiring debt plane-record-march-cost, oracle tests/test_sheet_field_plane_lol.rs::empty_box_face_refusals_are_counted_per_scene
 pub fn take_bracket_accepts() -> [usize; 4] {
     BRACKET_ACCEPTS.with(|c| c.replace([0; 4]))
 }
@@ -194,7 +206,6 @@ pub fn take_bracket_accepts() -> [usize; 4] {
 /// This thread's brackets refused on a reach-clamp zero (see [`count_reach_zero_refusal`]) since the last call, and
 /// reset the count.
 #[must_use]
-// ALLOW-UNWIRED: wiring debt plane-record-march-cost, oracle tests/test_sheet_field_plane_lol.rs::empty_box_face_refusals_are_counted_per_scene
 pub fn take_reach_zero_refusals() -> usize {
     REACH_ZERO_REFUSALS.with(|c| c.replace(0))
 }

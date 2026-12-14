@@ -1044,47 +1044,69 @@ fn plain_sheet_march_digest() {
     println!("plain sheet march digest: {digest:016x} over {n} marches");
 }
 
-// exact_cell_root's contract: Clear means no accepted root in the span. A span of one record cell of the fold -135 scene
-// that starts in the empty box (z < -0.707) and crosses into the leaf, whose own root is at z = -0.704: the empty
-// box's face is refused (ruling 12) and the search goes on to that root, so the answer is Root, never Clear.
+// exact_cell_root's and the walk's contract: Clear means no accepted root in the span. On the fold -135 scene the
+// record leaf z >= -0.707 (its own root at z = y = -0.704) starts a cell whose neighbour below holds the empty box. The
+// walk reaches that cell with its start rounded a hair before the face, so exact_cell_root's first sample is the empty
+// box (+bd) against the leaf's s < 0: the bracket is refused (ruling 12) and the search goes on to the root. The walk
+// over the same face refuses it by its face rule and then searches the cell. Both answer Root, never Clear.
 #[test]
 fn a_cell_span_with_an_empty_face_and_then_a_root_returns_the_root() {
     let sc = scene(-135.0);
     let sh = with_planes(&sc);
     let (x, y) = (-0.000_499_971_2f32, -0.704f32);
     let cells = stored_cells(&sc);
-    let inside = |z: f32| {
-        let p = DVec3::new(f64::from(x), f64::from(y), f64::from(z));
+    let at = |z: f64| DVec3::new(f64::from(x), f64::from(y), z);
+    let inside = |p: DVec3| {
         cells
             .iter()
             .position(|(_, lo, hi, _)| p.cmpge(*lo).all() && p.cmplt(*hi).all())
     };
-    let k = inside(-0.705).expect("a record cell holds the leaf root");
+    // the record value by brute force: None in an empty box
+    let probe = |p: DVec3| -> Option<f64> {
+        let (_, lo, hi, t) = &cells[inside(p).expect("a record cell")];
+        let mut all = Vec::new();
+        leaves(t, *lo, *hi, &mut all);
+        brute_leaf(&all, p, *hi).2.map(|r| r.s(p))
+    };
+    let k = inside(at(-0.705)).expect("a record cell holds the leaf root");
     let (lo, hi) = (cells[k].1, cells[k].2);
-    // the precondition: the same cell holds the empty box below the face
-    let z0 = (lo.z + 1e-4 * (hi.z - lo.z)) as f32;
-    assert!(z0 < -0.707, "the cell starts at {z0}, above the empty face");
-    assert_eq!(inside(z0), Some(k), "the empty box is in another cell");
-    let o = Vec3::new(x, y, z0);
+    let len = hi.z - lo.z;
+    let o = Vec3::new(x, y, -0.72);
     let d = Vec3::Z;
-    let tb = (hi.z - lo.z) * (1.0 - 2e-4);
+    let t_face = lo.z - f64::from(o.z);
+    let ta = t_face - 1e-6;
+    let p_a = (o + d * ta as f32).as_dvec3();
+    // the preconditions: the span's first sample is in the empty box of the neighbouring cell, the leaf is negative
+    assert!(
+        inside(p_a).is_some_and(|j| j != k),
+        "the start {p_a} is not in the neighbouring cell"
+    );
+    assert!(
+        probe(p_a).is_none(),
+        "the start {p_a} is not in an empty box"
+    );
+    assert!(
+        probe(at(-0.705)).is_some_and(|v| v < 0.0),
+        "the leaf is not negative at -0.705"
+    );
+    let tb = t_face + 0.99 * len;
     let dt = 1e-4 * f64::from(H);
+    let tol = dt + 4.0 * f64::from(f32::EPSILON);
     let want = reference_first_accept(&sc, &sh, o, d, tb, dt).expect("the reference hits");
-    let got = sh.exact_cell_root_hook(o, d, 0.0, tb, hi.z - lo.z, ValidRule::CellV1);
+    let got = sh.exact_cell_root_hook(o, d, ta, tb, len, ValidRule::CellV1);
     let Some(Some(t)) = got else {
         panic!("exact_cell_root: {got:?}, reference root at {want}");
     };
     assert!(
-        (f64::from(t) - want).abs() <= dt + 4.0 * f64::from(f32::EPSILON),
+        (f64::from(t) - want).abs() <= tol,
         "exact_cell_root root {t}, reference {want}"
     );
-    // the walk over the same span: the same root (its face rule or its cell search refuses the empty face)
     let w = sh.walk_first_root_hook(o, d, 0.0, tb as f32, ValidRule::CellV1);
     let Some(Some(tw)) = w else {
         panic!("walk: {w:?}, reference root at {want}");
     };
     assert!(
-        (f64::from(tw) - want).abs() <= dt + 4.0 * f64::from(f32::EPSILON),
+        (f64::from(tw) - want).abs() <= tol,
         "walk root {tw}, reference {want}"
     );
 }
