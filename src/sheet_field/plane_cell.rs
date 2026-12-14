@@ -3401,6 +3401,9 @@ pub(crate) mod tests {
     #[test]
     fn grouping_after_building_another_cell_is_bit_equal() {
         let (faces, lo, hi) = apex_leaf();
+        // the leaf's own margin, m(0.0047) = 2.585e-5, keeps the pyramid's 4 faces apart (45 degree creases); a margin
+        // read from a larger cell (1.1e-3 to 2.5e-3) merges them
+        assert_eq!(group(polys_in(&faces, lo, hi), lo, hi).len(), 4);
         let fresh = group_bits(&group(polys_in(&faces, lo, hi), lo, hi));
         assert!(!fresh.is_empty());
         for (other, olo, ohi) in [
