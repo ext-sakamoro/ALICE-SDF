@@ -345,7 +345,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut o = 4;
     let gver = u32_at(&g, &mut o);
     let ns = u32_at(&g, &mut o) as usize;
-    let sheets = ix.read_sheets(&mut fh, 0..ns)?;
+    // the cell and error lines go to their files per sheet, in sheet order (the order the whole-part tally kept), so
+    // no part-wide list of lines is held; the sheets are read one at a time below for the same reason
+    let mut cells_out = match std::env::var("PLANE_CENSUS_CELLS") {
+        Ok(path) => Some((std::io::BufWriter::new(std::fs::File::create(&path)?), path)),
+        Err(_) => None,
+    };
+    let mut errs_out = match std::env::var("PLANE_CENSUS_ERRORS") {
+        Ok(path) => Some((std::io::BufWriter::new(std::fs::File::create(&path)?), path)),
+        Err(_) => None,
+    };
+    let (mut n_cell_lines, mut n_errs) = (0usize, 0usize);
     let mut tot = Tally::default();
     // the edge length h of the record cells, counted per cell (the budget is stated at this h)
     let mut cell_h: std::collections::BTreeMap<u64, usize> = std::collections::BTreeMap::new();
@@ -356,7 +366,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut s_cells = 0usize;
     // the largest coordinate magnitude of the part, for the evaluation bound of n.x - d
     let mut max_abs = 0.0f64;
-    for sh in &sheets {
+    for si in 0..ns {
+        let one = ix.read_sheets(&mut fh, si..si + 1)?;
+        let Some(sh) = one.first() else {
+            return Err(format!("sheet {si}: not read").into());
+        };
         let slab = f64_at(&g, &mut o);
         let nv = u32_at(&g, &mut o) as usize;
         let verts: Vec<DVec3> = (0..nv)
@@ -530,6 +544,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 x
             });
         tot.add(&part);
+        n_cell_lines += tot.cell_lines.len();
+        n_errs += tot.errs.len();
+        if let Some((w, _)) = cells_out.as_mut() {
+            use std::io::Write as _;
+            for l in &tot.cell_lines {
+                writeln!(w, "{l}")?;
+            }
+        }
+        if let Some((w, _)) = errs_out.as_mut() {
+            use std::io::Write as _;
+            for (lo, h, e) in &tot.errs {
+                writeln!(w, "{} {} {} {} {e}", lo[0], lo[1], lo[2], h)?;
+            }
+        }
+        tot.cell_lines.clear();
+        tot.errs.clear();
     }
     if o != g.len() {
         return Err(format!("geometry: {} trailing bytes", g.len() - o).into());
@@ -594,12 +624,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if e <= m / 4.0 { "OK" } else { "FAIL" }
         );
     }
-    if let Ok(path) = std::env::var("PLANE_CENSUS_CELLS") {
-        std::fs::write(&path, tot.cell_lines.join("\n") + "\n")?;
-        println!(
-            "[plane_census_diag] {} root cells written to {path}",
-            tot.cell_lines.len()
-        );
+    if let Some((mut w, path)) = cells_out.take() {
+        use std::io::Write as _;
+        // the whole-part form wrote the lines joined by newlines plus one newline, so an empty list was one newline
+        if n_cell_lines == 0 {
+            writeln!(w)?;
+        }
+        w.flush()?;
+        println!("[plane_census_diag] {n_cell_lines} root cells written to {path}");
     }
     for (k, v) in &tot.why {
         println!("[plane_census_diag] error reason x {v}: {k}");
@@ -615,17 +647,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "[plane_census_diag] error leaves with >= 4 plane groups (independent count): {}, of them refused or extra zero set: {}",
         tot.g4, tot.g4_refused_or_extra
     );
-    if let Ok(path) = std::env::var("PLANE_CENSUS_ERRORS") {
-        let txt = tot.errs.iter().fold(String::new(), |mut acc, (lo, h, e)| {
-            use std::fmt::Write as _;
-            let _ = writeln!(acc, "{} {} {} {} {e}", lo[0], lo[1], lo[2], h);
-            acc
-        });
-        std::fs::write(&path, txt)?;
-        println!(
-            "[plane_census] {} error leaves written to {path}",
-            tot.errs.len()
-        );
+    if let Some((mut w, path)) = errs_out.take() {
+        use std::io::Write as _;
+        w.flush()?;
+        println!("[plane_census] {n_errs} error leaves written to {path}");
     }
     Ok(())
 }
