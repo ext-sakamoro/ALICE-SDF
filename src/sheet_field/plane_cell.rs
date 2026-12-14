@@ -3972,34 +3972,43 @@ pub(crate) mod tests {
         }
     }
 
-    // the near-ordering counts are a value of each build: building A and then B gives B the counts of a fresh B. The
-    // scenes are the X offsets (layer plus a crossing quad), which see near orderings; at least two must see some, or
-    // the comparison has nothing to tell apart.
+    /// A square pyramid with its tip at `t` and slope `k` (its 4 faces fall by `k` per unit outward), as 4 triangles.
+    fn pyramid(t: DVec3, k: f64) -> Vec<Face> {
+        let c = [
+            DVec3::new(1.0, 1.0, -k),
+            DVec3::new(-1.0, 1.0, -k),
+            DVec3::new(-1.0, -1.0, -k),
+            DVec3::new(1.0, -1.0, -k),
+        ]
+        .map(|v| v + t);
+        (0..4).map(|i| Face::new(t, c[i], c[(i + 1) % 4])).collect()
+    }
+
+    // the near-ordering counts are a value of each build: building A and then B gives B the counts of a fresh B. Under
+    // the margin m(h) a near ordering needs two planes within m of each other over a whole cell, which a sweep of 178
+    // scenes (folds 10..170 degrees, slabs and same-facing layer pairs with gaps 1e-5..1e-2, box_on_floor, pyramids)
+    // found only at shallow pyramid tips (slope 0.1): those three tips see 2 each, every other scene 0. The scenes are
+    // those three; all must see some, or the comparison has nothing to tell apart.
     #[test]
     fn two_builds_do_not_mix_their_near_counts() {
-        let (lo, hi) = LAYER_CELL;
-        let x_at = |y0: f64, z0: f64| {
-            let mut x = layer(z0, true);
-            x.extend(quad(
-                DVec3::new(-1.0, y0, -1.0),
-                DVec3::new(-1.0, y0, 2.0),
-                DVec3::new(2.0, y0, 2.0),
-                DVec3::new(2.0, y0, -1.0),
-            ));
-            x
-        };
-        let seeing: Vec<(Vec<Face>, NearCounts)> =
-            [(0.0507, -0.0213), (0.0371, 0.0123), (0.0991, 0.0449)]
-                .into_iter()
-                .map(|(y, z)| {
-                    let f = x_at(y, z);
-                    let nc = build_cell_counted(&f, &[], lo, hi, 0, D_MAX).1;
-                    (f, nc)
-                })
-                .filter(|(_, nc)| nc.seen > 0)
-                .collect();
-        assert!(
-            seeing.len() >= 2,
+        let (lo, hi) = (DVec3::splat(-0.05), DVec3::splat(0.05));
+        let seeing: Vec<(Vec<Face>, NearCounts)> = [
+            DVec3::new(0.013, 0.007, 0.004),
+            DVec3::new(0.0021, -0.0033, 0.0011),
+            DVec3::new(-0.017, 0.011, -0.006),
+        ]
+        .into_iter()
+        .map(|tip| {
+            let f = pyramid(tip, 0.1);
+            let nc = build_cell_counted(&f, &[], lo, hi, 0, D_MAX).1;
+            eprintln!("near counts: tip {tip:?} {nc:?}");
+            (f, nc)
+        })
+        .filter(|(_, nc)| nc.seen > 0)
+        .collect();
+        assert_eq!(
+            seeing.len(),
+            3,
             "{} scenes with near orderings",
             seeing.len()
         );
