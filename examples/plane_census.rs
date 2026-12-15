@@ -123,7 +123,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut cell_h: std::collections::BTreeMap<u64, usize> = std::collections::BTreeMap::new();
     // the ASKC bytes the records stand for: the s cells' entries (12 bytes) and their references (4 bytes each)
     let (mut askc_cells, mut askc_refs) = (0usize, 0usize);
-    // near orderings of the build: seen, resolved, refused
+    // near orderings of the build: seen, empty, resolved, refused
     let mut tot_near = [0usize; 4];
     let mut s_cells = 0usize;
     for sh in &sheets {
