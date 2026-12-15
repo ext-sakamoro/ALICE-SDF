@@ -711,6 +711,47 @@ fn kink_attach_refuses_a_sheet_that_holds_plane_records() {
     assert!(recorded.kink.is_none());
 }
 
+// with triangle-cells compiled out the march holds no triangle evaluation, so a field whose sheet holds kink cells is
+// refused at validation; with the feature on the same sheet validates. The triangle-cells-off lane runs this file in
+// both builds, so each arm runs. A build without the refusal validates the kink sheet with the feature off: red
+#[test]
+fn a_sheet_with_kink_cells_validates_only_with_triangle_cells() {
+    let sc = scene(60.0);
+    let (v, f, rim) = fold(60f64.to_radians());
+    let geom = SheetGeom {
+        verts: &v,
+        faces: &f,
+        rim: &rim,
+        slab: 2.0 * f64::from(H),
+        uv: None,
+        nrm: None,
+    };
+    let (rec, _) = kink_sheet(&geom, &sc.sheet, 0.01);
+    assert!(rec.is_some(), "the fold has kink cells to write");
+    let mut bytes = Vec::new();
+    write_askc(
+        &mut bytes,
+        &[(rec, 2.0 * f64::from(H), sc.sheet.levels.len())],
+    )
+    .expect("write");
+    let kf = KinkFile::read(&mut &bytes[..]).expect("read");
+    let mut sh = sc.sheet;
+    kf.attach(std::slice::from_mut(&mut sh), 0)
+        .expect("a sheet without records");
+    assert!(sh.kink.is_some());
+    let r = sh.validate();
+    #[cfg(feature = "triangle-cells")]
+    r.expect("a kink sheet validates with triangle-cells");
+    #[cfg(not(feature = "triangle-cells"))]
+    {
+        let e = r.expect_err("a kink sheet without triangle-cells");
+        assert!(
+            e.to_string().contains("no triangle-cells evaluation"),
+            "{e}"
+        );
+    }
+}
+
 /// The first hit along each ray, march against the stepped reference; returns (rays, hits) and fails on any difference.
 fn march_against_reference(sc: &Scene, rays: &[(Vec3, Vec3, f32)], label: &str) -> (usize, usize) {
     let sh = with_planes(sc);
