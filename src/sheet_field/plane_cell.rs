@@ -4,7 +4,7 @@
 //! trilinear `s` cannot follow the surface (folds, ridges, corners). The record is field data of fixed size: the cell
 //! holds no vertex or index list, and evaluating it intersects no triangle. Triangles are read only by the build.
 //!
-//! Build ([`build_cell`]), per cell box:
+//! Build ([`build_cell_counted`]), per cell box:
 //! 1. Clip every face crossing the box to the box (convex polygons).
 //! 2. Group the polygons into planes. A polygon joins a group when the group's least-squares plane (fitted to all the
 //!    group's polygon vertices, normal oriented with the faces' normals) stays within the margin m(h) ([`margin`]) of every vertex of
@@ -1973,28 +1973,26 @@ fn seg_dist(x: DVec3, a: DVec3, b: DVec3) -> f64 {
     (x - (a + ab * t)).length()
 }
 
-/// Build the record (or split) for the box [lo, hi] from the faces that may cross it; `rim_segs` the sheet's rim
-/// segments (only whether one crosses the box is read).
+/// Build the record (or split) for the box [lo, hi] at the deepest split [`D_MAX`]: [`build_cell_counted`] without
+/// the counts, for the tests of this module and of `plane_file` (production builds through `build_cell_counted`).
+#[cfg(test)]
 #[must_use]
-pub fn build_cell(faces: &[Face], rim_segs: &[RimSeg], lo: DVec3, hi: DVec3, depth: u32) -> Built {
-    build_cell_to(faces, rim_segs, lo, hi, depth, D_MAX)
-}
-
-/// [`build_cell`] with another deepest split than [`D_MAX`] (a census measures what a deeper split resolves).
-#[must_use]
-pub fn build_cell_to(
+pub(crate) fn build_cell(
     faces: &[Face],
     rim_segs: &[RimSeg],
     lo: DVec3,
     hi: DVec3,
     depth: u32,
-    d_max: u32,
 ) -> Built {
-    build_cell_counted(faces, rim_segs, lo, hi, depth, d_max).0
+    build_cell_counted(faces, rim_segs, lo, hi, depth, D_MAX).0
 }
 
-/// [`build_cell_to`] with the near orderings of this build ([`NearCounts`], over the cell and every cell it splits
-/// into). The counts are returned, never kept: two builds' counts do not mix.
+/// Build the record (or split) for the box [lo, hi] from the faces that may cross it, with the near orderings.
+///
+/// `rim_segs` are the sheet's rim segments (only whether one crosses the box is read). No split goes deeper than
+/// `d_max` ([`D_MAX`] in production; a census measures what a deeper split resolves). The near orderings
+/// ([`NearCounts`]) cover the cell and every cell it splits into; they are returned, never kept: two builds' counts do
+/// not mix.
 #[must_use]
 pub fn build_cell_counted(
     faces: &[Face],
