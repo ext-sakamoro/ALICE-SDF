@@ -66,8 +66,10 @@ fn box_margin(lo: DVec3, hi: DVec3) -> f64 {
     margin(max_el(hi - lo))
 }
 
-/// Near orderings of a build: seen by [`orderings_in_box`], resolved (B + [`R_PICK`] <= m) and refused (the cell
-/// splits) by [`same_function`]. A value the build fills and returns: two builds never share it.
+/// Near orderings of a build.
+///
+/// Seen by [`orderings_in_box`], resolved (B + [`R_PICK`] <= m) and refused (the cell splits) by [`same_function`]. A
+/// value the build fills and returns: two builds never share it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct NearCounts {
     /// Near orderings seen.
