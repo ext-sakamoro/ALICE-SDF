@@ -192,11 +192,21 @@ fn arc_sheet(c: DVec3, r: f64, sign: f64) -> (Vec<Face>, Vec<RimSeg>) {
         let (a, b) = (p(k, r), p(k + 1, r));
         if sign > 0.0 {
             f.push(Face::new(c, a, b));
-            rim.push(RimSeg { a, b, n: DVec3::Z, inner: c });
+            rim.push(RimSeg {
+                a,
+                b,
+                n: DVec3::Z,
+                inner: c,
+            });
         } else {
             let (a2, b2) = (p(k, 2.0 * r), p(k + 1, 2.0 * r));
             f.extend(quad(a, a2, b2, b));
-            rim.push(RimSeg { a, b, n: DVec3::Z, inner: 0.5 * (a2 + b2) });
+            rim.push(RimSeg {
+                a,
+                b,
+                n: DVec3::Z,
+                inner: 0.5 * (a2 + b2),
+            });
         }
     }
     (f, rim)
@@ -210,7 +220,12 @@ fn a_convex_arc_rim_leaves_no_error() {
     let (f, rim) = arc_sheet(DVec3::new(-0.9, 0.125, 0.0), 1.0, 1.0);
     let mut e = Vec::new();
     errors(&build_cell(&f, &rim, LO, HI), &mut e);
-    assert!(e.is_empty(), "{} error leaves: {:?}", e.len(), &e[..e.len().min(4)]);
+    assert!(
+        e.is_empty(),
+        "{} error leaves: {:?}",
+        e.len(),
+        &e[..e.len().min(4)]
+    );
 }
 
 // oracle (exact distance): the same arc seen from outside (radius 1 about x = 1.1, the sheet beyond it), a reflex rim
@@ -219,5 +234,10 @@ fn a_reflex_arc_rim_leaves_no_error() {
     let (f, rim) = arc_sheet(DVec3::new(1.1, 0.125, 0.0), 1.0, -1.0);
     let mut e = Vec::new();
     errors(&build_cell(&f, &rim, LO, HI), &mut e);
-    assert!(e.is_empty(), "{} error leaves: {:?}", e.len(), &e[..e.len().min(4)]);
+    assert!(
+        e.is_empty(),
+        "{} error leaves: {:?}",
+        e.len(),
+        &e[..e.len().min(4)]
+    );
 }
