@@ -619,7 +619,8 @@ fn mark_s_cells(
 ///
 /// Per axis `lo = f64(level.lo) + f64(g) * f64(level.h)` (the product rounded, then the sum) and
 /// `hi = lo + f64(level.h)`. Every record cell is built and read back in this box, so the plane codes stored for it
-/// decode to the same bits in the builder and in a reader.
+/// decode to the same bits in the builder and in a reader. Every step is exact in f64 for a level that passes
+/// [`super::build::level_grid_exact`] (about `|L| / h < 2^29`); a sheet refuses a level past it by name.
 #[must_use]
 pub fn cell_box(lv: &super::Level, g: [i64; 3]) -> (DVec3, DVec3) {
     let h = f64::from(lv.h);

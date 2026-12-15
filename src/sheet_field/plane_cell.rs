@@ -90,7 +90,7 @@ impl NearCounts {
 ///
 /// A refused junction is a cell where two surface groups meet at an edge line with 4 half-sheets (a crossing) or 3
 /// (a junction, k = 3) sharing a stretch of it. A value the build fills and returns: two builds never share it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct JunctionCounts {
     /// Cells refused as a crossing (4 half-sheets).
     pub crossings: usize,
@@ -98,6 +98,38 @@ pub struct JunctionCounts {
     pub junctions_k3: usize,
     /// Cells split because a pair of groups had no single side at their edge.
     pub no_single_side_splits: usize,
+    /// Cells split because the record made from their grouped planes failed the certificate (split-on-fail): the
+    /// grouping passed every polygon at m with no quantisation bound, so a failure comes from the combine across
+    /// groups. A nonzero count on a part is a finding to report, not a silent recovery.
+    pub certify_splits: usize,
+    /// The largest ratio, over the build's records and their planes, of the f64 evaluation error bound
+    /// [`eval_error_bound`] at the cell's farthest corner to a quarter of the cell's margin m(h) (0 when no record).
+    /// Below 1 the evaluation of `n . x - d` in f64 stays within m(h) / 4, as the position bound does.
+    pub eval_floor_ratio: f64,
+}
+
+/// Rounding bound of evaluating `p(x) = n . x - d` in f64.
+///
+/// f64 is the precision of the ASPL record contract ([`super::plane_file`]). The evaluation is 3 products, 2 sums and
+/// a difference, so the bound is `gamma_6 (|n| |x| + |d|)` with `gamma_k = k u / (1 - k u)`, `u = 2^-53` (Higham,
+/// Accuracy and Stability of Numerical Algorithms, 2nd ed., §3.1).
+#[must_use]
+pub fn eval_error_bound(p: &Plane, x: DVec3) -> f64 {
+    let u = f64::EPSILON / 2.0;
+    let g6 = 6.0 * u / (1.0 - 6.0 * u);
+    g6 * (p.n.length() * x.length() + p.d.abs())
+}
+
+/// The largest [`eval_error_bound`] of `rec`'s planes (surface and rim) over the corners of `lo`..`hi`, as a
+/// ratio to a quarter of the box's margin.
+fn eval_floor_ratio(rec: &PlaneRecord, lo: DVec3, hi: DVec3) -> f64 {
+    let quarter = box_margin(lo, hi) / 4.0;
+    let far = lo.abs().law_max(hi.abs());
+    rec.planes
+        .iter()
+        .chain(rec.rims.iter().map(|r| &r.plane))
+        .map(|p| eval_error_bound(p, far) / quarter)
+        .fold(0.0, f64::law_max)
 }
 
 /// The most surface planes one record holds.
@@ -1334,17 +1366,27 @@ fn orderings_in_box(planes: &[Plane], lo: DVec3, hi: DVec3, nc: &mut NearCounts)
     out
 }
 
-/// Rounding bound of [`pick_distance`]: the planes' normals are unit, the cells lie within a few units of the origin
-/// and the offsets are a few units, so every value and vertex coordinate is below 8 in magnitude and each takes at most
-/// a few tens of rounded operations (2^-46 each at that size); a vertex from a near-singular 2 x 2 solve can be further
-/// off, and every such error is taken towards a refusal (points within `R_PICK` outside a half-space or a face are
-/// kept, which can only raise B; same only when B + `R_PICK` <= m)
+/// Rounding bound of [`pick_distance`] for a box whose coordinates are below 8 in magnitude ([`r_pick`] scales it to
+/// larger boxes): the planes' normals are unit and the offsets are of the size of the coordinates, so every value
+/// and vertex coordinate is below 8 and each takes at most a few tens of rounded operations (2^-46 each at that
+/// size); a vertex from a near-singular 2 x 2 solve can be further off, and every such error is taken towards a
+/// refusal (points within `r_pick` outside a half-space or a face are kept, which can only raise B; same only when
+/// B + `r_pick` <= m)
 const R_PICK: f64 = 1e-9;
+
+/// The rounding bound of [`pick_distance`] in the box `lo`..`hi`: [`R_PICK`] while every coordinate of the box is
+/// below 8 in magnitude, and in proportion to the largest one above that (each rounded operation's error is
+/// relative to the size of its operands, which the box bounds through the vertices and offsets it holds).
+fn r_pick(lo: DVec3, hi: DVec3) -> f64 {
+    let size = max_el(lo.abs().law_max(hi.abs()));
+    R_PICK * (size / 8.0).law_max(1.0)
+}
 
 /// The vertices of the box `lo`..`hi` cut by the half-spaces `g . x - d >= 0` of `cuts` (two at most): the box corners
 /// inside both, each cut plane crossing each of the 12 box edges where it is inside the other, and the line where the
-/// two cut planes meet crossing each of the 6 box faces (points within [`R_PICK`] outside are kept).
+/// two cut planes meet crossing each of the 6 box faces (points within [`r_pick`] outside are kept).
 fn region_vertices(cuts: &[(DVec3, f64)], lo: DVec3, hi: DVec3) -> Vec<DVec3> {
+    let r = r_pick(lo, hi);
     let corner = |k: u8| {
         DVec3::new(
             if k & 1 == 0 { lo.x } else { hi.x },
@@ -1355,7 +1397,7 @@ fn region_vertices(cuts: &[(DVec3, f64)], lo: DVec3, hi: DVec3) -> Vec<DVec3> {
     let inside = |x: DVec3, skip: usize| {
         cuts.iter()
             .enumerate()
-            .all(|(k, c)| k == skip || c.0.dot(x) - c.1 >= -R_PICK)
+            .all(|(k, c)| k == skip || c.0.dot(x) - c.1 >= -r)
     };
     let mut out: Vec<DVec3> = (0..8u8)
         .map(corner)
@@ -1389,7 +1431,7 @@ fn region_vertices(cuts: &[(DVec3, f64)], lo: DVec3, hi: DVec3) -> Vec<DVec3> {
                 let (r1, r2) = (c1.1 - c1.0[ax] * fixed, c2.1 - c2.0[ax] * fixed);
                 let xu = (r1 * c2.0[v] - r2 * c1.0[v]) / det;
                 let xv = (c1.0[u] * r2 - c2.0[u] * r1) / det;
-                let near = |t: f64, a: usize| t >= lo[a] - R_PICK && t <= hi[a] + R_PICK;
+                let near = |t: f64, a: usize| t >= lo[a] - r && t <= hi[a] + r;
                 if near(xu, u) && near(xv, v) {
                     let mut x = DVec3::ZERO;
                     x[ax] = fixed;
@@ -1414,10 +1456,10 @@ fn pick_distance(pi: &Plane, pj: &Plane, gaps: &[(DVec3, f64)], lo: DVec3, hi: D
         .fold(0.0, law_max_f64)
 }
 
-/// Whether a pick distance `d` counts as within the certificate's margin `m`: d + [`R_PICK`] <= m, so a `d` within the
+/// Whether a pick distance `d` counts as within the certificate's margin `m`: d + `r` <= m ([`r_pick`] of the box), so a `d` within the
 /// rounding bound of m is refused.
-fn within_margin(d: f64, m: f64) -> bool {
-    d + R_PICK <= m
+fn within_margin(d: f64, m: f64, r: f64) -> bool {
+    d + r <= m
 }
 
 /// Whether two combines are one function on the box ([`orderings_in_box`]): they pick the same plane on every held
@@ -1450,10 +1492,10 @@ fn same_function(
             lo,
             hi,
         );
-        if !within_margin(d, m) {
+        if !within_margin(d, m, r_pick(lo, hi)) {
             nc.refused += 1;
             return Err(format!(
-                "on the ordering {r:?}, within {m:e} of empty in the cell, planes {i} and {j} are up to {d:e} apart"
+                "{REFUSED}on the ordering {r:?}, within {m:e} of empty in the cell, planes {i} and {j} are up to {d:e} apart"
             ));
         }
         nc.resolved += 1;
@@ -1991,6 +2033,7 @@ fn build_into(
     t: &mut Tally,
 ) -> Built {
     let polys = cell_polys(faces, lo, hi);
+    let mut certify_failed = false;
     if polys.is_empty() && depth > 0 {
         // a child of a split with no face: no surface there
         return Built::Empty;
@@ -2082,7 +2125,11 @@ fn build_into(
                 .collect();
             let facets: Vec<Vec<Vec<DVec3>>> = gs.iter().map(|g| g.polys.clone()).collect();
             make_record(&planes, &facets, &clipped, lo, hi)
-                .and_then(|rec| certify(&rec, &facets, lo, hi).map(|()| rec))
+                .and_then(|rec| {
+                    certify(&rec, &facets, lo, hi)
+                        .map(|()| rec)
+                        .inspect_err(|_| certify_failed = true)
+                })
                 .and_then(
                     |rec| match certifying_functions(&rec, &facets, lo, hi, &mut t.near)? {
                         1 => Ok(rec),
@@ -2092,7 +2139,13 @@ fn build_into(
         }
     };
     let why = match attempt {
-        Ok(rec) => return Built::Record(rec),
+        Ok(rec) => {
+            t.junction.eval_floor_ratio = t
+                .junction
+                .eval_floor_ratio
+                .law_max(eval_floor_ratio(&rec, lo, hi));
+            return Built::Record(rec);
+        }
         Err(e) => e,
     };
     if depth >= d_max || why.starts_with(REFUSED) {
@@ -2100,6 +2153,9 @@ fn build_into(
     }
     if why == NO_SINGLE_SIDE {
         t.junction.no_single_side_splits += 1;
+    }
+    if certify_failed {
+        t.junction.certify_splits += 1;
     }
     let kids = (0..8)
         .map(|k| {
@@ -3280,11 +3336,27 @@ pub(crate) mod tests {
     #[test]
     fn a_pick_distance_at_the_margin_is_refused() {
         for m in [EPS_SEAM / 4.0, margin(0.01)] {
-            assert!(!within_margin(m, m));
-            assert!(!within_margin(m - 0.5 * R_PICK, m));
-            assert!(within_margin(m - 2.0 * R_PICK, m));
-            assert!(within_margin(0.0, m));
+            assert!(!within_margin(m, m, R_PICK));
+            assert!(!within_margin(m - 0.5 * R_PICK, m, R_PICK));
+            assert!(within_margin(m - 2.0 * R_PICK, m, R_PICK));
+            assert!(within_margin(0.0, m, R_PICK));
         }
+    }
+
+    // oracle (closed form): r_pick = R_PICK while the box's largest coordinate magnitude is below 8, and
+    // R_PICK x (size / 8) above it. A unit box and a box reaching -7.5 keep 1e-9; a box at x in 800..800.25 (a part in mm)
+    // gets 1e-9 x 800.25 / 8 = 1.0003125e-7, and one reaching z = -1600 gets 2e-7 (the sign does not lower it)
+    #[test]
+    fn the_pick_rounding_bound_grows_with_the_box_coordinates() {
+        assert_eq!(r_pick(DVec3::ZERO, DVec3::ONE), R_PICK);
+        assert_eq!(r_pick(DVec3::splat(-7.5), DVec3::splat(-7.25)), R_PICK);
+        let far = r_pick(DVec3::new(800.0, 0.0, 0.0), DVec3::new(800.25, 0.25, 0.25));
+        assert!((far - 1.000_312_5e-7).abs() < 1e-20, "{far:e}");
+        let neg = r_pick(
+            DVec3::new(0.0, 0.0, -1600.0),
+            DVec3::new(0.25, 0.25, -1599.75),
+        );
+        assert!((neg - 2e-7).abs() < 1e-20, "{neg:e}");
     }
 
     // the X at offsets of its crossing line (y0, z0) against the split grid of LAYER_CELL (walls at multiples of
@@ -3619,6 +3691,12 @@ pub(crate) mod tests {
             crossings,
             junctions_k3,
             no_single_side_splits,
+            certify_splits: 0,
+            eval_floor_ratio: 0.0,
+        };
+        let counts = |j: JunctionCounts| JunctionCounts {
+            eval_floor_ratio: 0.0,
+            ..j
         };
         for (name, faces, l, u, want) in [
             ("X", x_of(0.004, 0.003), lo, hi, one(1, 0, 0)),
@@ -3633,7 +3711,8 @@ pub(crate) mod tests {
         ] {
             let jc = build_cell_census(&faces, &[], l, u, 0, D_MAX).2;
             eprintln!("{name}: {jc:?}");
-            assert_eq!(jc, want, "{name}");
+            assert_eq!(counts(jc), want, "{name}");
+            assert!(jc.eval_floor_ratio < 1.0, "{name}: {jc:?}");
             sum.crossings += jc.crossings;
             sum.junctions_k3 += jc.junctions_k3;
             sum.no_single_side_splits += jc.no_single_side_splits;
@@ -3642,6 +3721,82 @@ pub(crate) mod tests {
         assert!(
             sum.crossings > 0 && sum.junctions_k3 > 0 && sum.no_single_side_splits > 0,
             "{sum:?}"
+        );
+    }
+
+    // oracle (closed form): a flat face z = c through a depth-6 cell of h = 0.25 at x, y, z = 800 (part coordinates in
+    // mm). h6 = 0.25 / 64, m = 5.5e-3 h6 = 2.1484375e-5, m / 4 = 5.37109375e-6. The farthest corner is 800 + h6 on each
+    // axis, |x| = sqrt(3) (800 + h6) = 1385.647...; |n| = 1 and |d| = c = 800 + h6 / 2. gamma_6 = 6.661e-16, so the bound
+    // is 6.661e-16 x (1385.647 + 800.002) = 1.4559e-12 and the ratio 2.7106e-7: far below 1, the margin holds in f64
+    #[test]
+    fn the_f64_evaluation_error_stays_under_a_quarter_margin_at_part_coordinates() {
+        let h6 = 0.25 / 64.0;
+        let lo = DVec3::splat(800.0);
+        let hi = lo + DVec3::splat(h6);
+        let c = 800.0 + 0.5 * h6;
+        let f = quad(
+            DVec3::new(799.0, 799.0, c),
+            DVec3::new(801.0, 799.0, c),
+            DVec3::new(801.0, 801.0, c),
+            DVec3::new(799.0, 801.0, c),
+        );
+        let (b, _, jc) = build_cell_census(&f, &[], lo, hi, 0, D_MAX);
+        let Built::Record(rec) = &b else {
+            panic!("{b:?}")
+        };
+        // the stored plane is the quantised one: its normal is tilted from +z by the code's step, which moves d by up
+        // to ~0.4 at |x| = 800; the bound is taken at the stored n and d, as the reader evaluates them
+        let p = &rec.planes[0];
+        assert!(
+            (p.n.z.abs() - 1.0).abs() < 1e-6 && (p.d.abs() - c).abs() < 1.0,
+            "{p:?}"
+        );
+        let u = f64::EPSILON / 2.0;
+        let g6 = 6.0 * u / (1.0 - 6.0 * u);
+        let want =
+            g6 * (p.n.length() * 3f64.sqrt() * (800.0 + h6) + p.d.abs()) / (5.5e-3 * h6 / 4.0);
+        eprintln!(
+            "eval floor ratio {:e}, closed form {want:e}",
+            jc.eval_floor_ratio
+        );
+        assert!(jc.eval_floor_ratio > 0.0, "no record evaluated");
+        assert!(
+            (jc.eval_floor_ratio / want - 1.0).abs() < 1e-9,
+            "{:e} vs {want:e}",
+            jc.eval_floor_ratio
+        );
+        assert!(jc.eval_floor_ratio < 1.0);
+    }
+
+    // split-on-fail is counted per build: a sweep of 59 scenes (folds 10..170 degrees both ways, box_on_floor both
+    // ways, pyramids of slope 0.1 / 0.3 / 1 / 3 at three tips, same-facing layer pairs 1e-5..3e-3 apart, the apex
+    // leaf) found it only at the pyramid tip (0.013, 0.007, 0.004): 1 at slope 0.1, 7 at 0.3, 2 at 3, every other
+    // scene 0 (notebook run 12-15). The pin: those three counts, and 0 on a fold and a box beside them
+    #[test]
+    fn split_on_fail_is_counted_where_the_record_fails_its_certificate() {
+        let (lo, hi) = (DVec3::splat(-0.05), DVec3::splat(0.05));
+        let tip = DVec3::new(0.013, 0.007, 0.004);
+        for (k, want) in [(0.1, 1), (0.3, 7), (3.0, 2)] {
+            let jc = build_cell_census(&pyramid(tip, k), &[], lo, hi, 0, D_MAX).2;
+            eprintln!("pyramid slope {k}: {jc:?}");
+            assert_eq!(jc.certify_splits, want, "slope {k}");
+        }
+        let (flo, fhi) = (
+            DVec3::new(0.0, -0.125, -0.125),
+            DVec3::new(0.25, 0.125, 0.125),
+        );
+        assert_eq!(
+            build_cell_census(&fold(60.0, true), &[], flo, fhi, 0, D_MAX)
+                .2
+                .certify_splits,
+            0
+        );
+        let b = DVec3::splat(0.1);
+        assert_eq!(
+            build_cell_census(&box_on_floor(false), &[], -b, b, 0, D_MAX)
+                .2
+                .certify_splits,
+            0
         );
     }
 
