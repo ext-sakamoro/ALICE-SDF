@@ -7,10 +7,20 @@
 //! convex outline corner is the max of the two line distances and a reflex one the min.
 
 use alice_sdf::sheet_field::plane_cell::{
-    build_cell, build_cell_to, margin, position_bound, quantise, Built, Combine, Face, Plane,
-    PlaneRecord, RimSeg, D_B_INSIDE, EPS_SEAM,
+    build_cell_counted, margin, position_bound, quantise, Built, Combine, Face, Plane, PlaneRecord,
+    RimSeg, D_B_INSIDE, D_MAX, EPS_SEAM,
 };
 use glam::DVec3;
+
+/// The build at the deepest split `d_max`, without the near-ordering counts.
+fn build_cell_to(f: &[Face], r: &[RimSeg], lo: DVec3, hi: DVec3, depth: u32, d_max: u32) -> Built {
+    build_cell_counted(f, r, lo, hi, depth, d_max).0
+}
+
+/// The build at the production deepest split [`D_MAX`].
+fn build_cell(f: &[Face], r: &[RimSeg], lo: DVec3, hi: DVec3, depth: u32) -> Built {
+    build_cell_to(f, r, lo, hi, depth, D_MAX)
+}
 
 fn quad(a: DVec3, b: DVec3, c: DVec3, d: DVec3) -> [Face; 2] {
     [Face::new(a, b, c), Face::new(a, c, d)]
