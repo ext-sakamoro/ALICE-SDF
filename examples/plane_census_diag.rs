@@ -215,7 +215,10 @@ impl FaceIndex {
     }
 }
 
-/// Whether two faces of the index that share no vertex cross inside the box lo..hi.
+/// Whether two faces of the index that share no vertex cross inside the closed box lo..hi. A per-cell flag compared
+/// with the same cell's build ("no single side"), whose facets are clipped to the closed box: a crossing on the face two
+/// cells share touches both and flags both. The census reports cells with a crossing, not crossings, so nothing counts
+/// one crossing twice.
 fn cell_has_crossing(
     idx: &FaceIndex,
     faces: &[[u32; 3]],
@@ -798,21 +801,32 @@ mod face_index_tests {
         assert!(cell_has_crossing(&idx, &faces, &verts, up_lo, up_hi));
     }
 
-    // probe: two faces that both straddle x = 1 and cross on a segment lying in x = 1 (face 1 in z = 0.4, face 2 in
-    // z = x - 0.6); both cells hold both faces, and the closed box test meets the segment from both sides
+    // two faces that both straddle x = 1 and cross only on a segment lying in x = 1: both cells hold both faces and
+    // both flag the crossing (a per-cell flag on closed boxes, as the build clips facets; the census counts cells)
     #[test]
-    fn probe_a_crossing_in_the_plane_from_two_straddling_faces() {
+    fn a_crossing_on_the_shared_plane_flags_both_cells() {
+        // face 0 lies in z = 0.4 across x = 1; face 1 meets z = 0.4 on x = 1, y 0.375..0.525, so the two cross on
+        // x = 1, y 0.4..0.525 only: on the plane the two cells share
         let tris = [
             [v(0.6, 0.4, 0.4), v(1.4, 0.4, 0.4), v(0.9, 0.6, 0.4)],
             [v(0.7, 0.3, 0.1), v(1.3, 0.45, 0.7), v(0.7, 0.6, 0.1)],
         ];
         let (idx, faces, verts) = index(&tris);
-        let lower = cell_has_crossing(&idx, &faces, &verts, DVec3::ZERO, v(1.0, 1.0, 1.0));
-        let upper = cell_has_crossing(&idx, &faces, &verts, v(1.0, 0.0, 0.0), v(2.0, 1.0, 1.0));
-        eprintln!(
-            "PROBE_PLANE lower={lower} upper={upper} faces_lower={:?} faces_upper={:?}",
-            idx.faces_in(DVec3::ZERO, v(1.0, 1.0, 1.0)),
-            idx.faces_in(v(1.0, 0.0, 0.0), v(2.0, 1.0, 1.0))
+        let (lower, upper) = (
+            (DVec3::ZERO, v(1.0, 1.0, 1.0)),
+            (v(1.0, 0.0, 0.0), v(2.0, 1.0, 1.0)),
         );
+        assert_eq!(idx.faces_in(lower.0, lower.1), vec![0, 1]);
+        assert_eq!(idx.faces_in(upper.0, upper.1), vec![0, 1]);
+        assert!(cell_has_crossing(&idx, &faces, &verts, lower.0, lower.1));
+        assert!(cell_has_crossing(&idx, &faces, &verts, upper.0, upper.1));
+        // a cell that stops short of x = 1 holds no part of the crossing
+        assert!(!cell_has_crossing(
+            &idx,
+            &faces,
+            &verts,
+            DVec3::ZERO,
+            v(0.99, 1.0, 1.0)
+        ));
     }
 }
