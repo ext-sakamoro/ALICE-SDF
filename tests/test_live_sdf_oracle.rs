@@ -53,11 +53,12 @@ fn world_with(live: &LiveSdf, as_participant: bool, substeps: usize) -> PhysicsW
         ..PhysicsConfig::default()
     };
     let mut world = PhysicsWorld::new(config);
-    world.add_sdf_collider(SdfCollider::new_static(
-        Box::new(live.clone()),
-        Vec3Fix::ZERO,
-        QuatFix::IDENTITY,
-    ));
+    world
+        .add_sdf_collider(
+            SdfCollider::new_static(Box::new(live.clone()), Vec3Fix::ZERO, QuatFix::IDENTITY)
+                .expect("a live SDF of a field without walls declares none"),
+        )
+        .expect("the collider covers every body");
     if as_participant {
         world
             .add_participant(Box::new(live.clone()))
@@ -144,7 +145,9 @@ fn a_crater_carved_after_settling_drops_the_ball_by_its_radius() {
     ));
     let dt = Fix128::from_f32(1.0 / 60.0);
     for _ in 0..240 {
-        world.step(dt);
+        world
+            .step(dt)
+            .expect("a step of this scene is never refused");
     }
     let flat_before = world.bodies[1].position.y.to_f32();
     let over_crater_before = world.bodies[0].position.y.to_f32();
@@ -174,13 +177,17 @@ fn a_crater_carved_after_settling_drops_the_ball_by_its_radius() {
     // The shape's generation changed, so the next step wakes the parked
     // bodies (alice-physics 2.1) without a call from the caller.
     assert!(live.changes_since(g).generation > g);
-    world.step(dt);
+    world
+        .step(dt)
+        .expect("a step of this scene is never refused");
     assert!(
         !world.is_sleeping(0),
         "the ball over the crater is woken by the shape change"
     );
     for _ in 0..240 {
-        world.step(dt);
+        world
+            .step(dt)
+            .expect("a step of this scene is never refused");
     }
     let flat = world.bodies[1].position.y.to_f32();
     let in_crater = world.bodies[0].position.y.to_f32();
@@ -227,13 +234,18 @@ fn stepping_the_world_advances_the_modifiers_the_collider_sees() {
     let mut reference = ModifiedSdf::new(Box::new(CompiledSdfField::new(CompiledSdf::compile(
         &slab(),
     ))))
+    .expect("a compiled SDF field declares no walls")
     .with_modifier(Box::new(erosion()));
     let bare = CompiledSdfField::new(CompiledSdf::compile(&slab()));
 
     let g0 = wired.generation();
     for _ in 0..steps {
-        world.step(dt);
-        world_unwired.step(dt);
+        world
+            .step(dt)
+            .expect("a step of this scene is never refused");
+        world_unwired
+            .step(dt)
+            .expect("a step of this scene is never refused");
         reference.update(dt.to_f32());
     }
     assert!(wired.generation() > g0, "the participant changed the shape");
@@ -828,7 +840,9 @@ fn a_world_restore_refuses_the_shape_under_other_semantics() {
     live.subtract_sphere(CRATER_C, CRATER_R).expect("crater");
     let mut world = world_with(&live, true, 4);
     for _ in 0..3 {
-        world.step(Fix128::from_ratio(1, 60));
+        world
+            .step(Fix128::from_ratio(1, 60))
+            .expect("a step of this scene is never refused");
     }
     let blob = world.snapshot_world();
 

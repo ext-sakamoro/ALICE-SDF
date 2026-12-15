@@ -73,6 +73,13 @@ fn contact_words(c: &alice_physics::collider::Contact) -> Vec<(i64, u64)> {
 fn unit_sphere_collider() -> SdfCollider {
     let field = sdf_to_physics_field(&SdfNode::sphere(1.0));
     SdfCollider::new_static(Box::new(field), Vec3Fix::ZERO, QuatFix::IDENTITY)
+        .expect("a compiled SDF field declares no walls")
+}
+
+/// The contact of a point with a collider whose field has no walls (its read is
+/// never refused).
+fn contact(p: Vec3Fix, collider: &SdfCollider) -> Option<alice_physics::collider::Contact> {
+    collide_point_sdf(p, collider).expect("the field has no walls")
 }
 
 /// Points whose exact signed distance to the unit sphere is representable in
@@ -153,7 +160,7 @@ fn a_rebuilt_collider_gives_bit_identical_contacts() {
     let mut compared = 0;
     for (p, _) in EXACT_POINTS {
         let pf = Vec3Fix::from_f32(p[0], p[1], p[2]);
-        match (collide_point_sdf(pf, &a), collide_point_sdf(pf, &b)) {
+        match (contact(pf, &a), contact(pf, &b)) {
             (Some(ca), Some(cb)) => {
                 assert_eq!(
                     contact_words(&ca),
@@ -182,14 +189,14 @@ fn a_rebuilt_collider_gives_bit_identical_contacts() {
 fn repeated_collisions_are_bit_identical_in_every_contact_field() {
     let collider = unit_sphere_collider();
     let inside = Vec3Fix::from_f32(0.25, -0.5, 0.125);
-    let first = collide_point_sdf(inside, &collider).expect("point inside must collide");
+    let first = contact(inside, &collider).expect("point inside must collide");
     let first = contact_words(&first);
     assert!(
         first.len() == 10,
         "Contact grew a field; extend contact_words"
     );
     for i in 0..32 {
-        let c = collide_point_sdf(inside, &collider).expect("still colliding");
+        let c = contact(inside, &collider).expect("still colliding");
         assert_eq!(contact_words(&c), first, "contact drifted on call {i}");
     }
 }
@@ -372,14 +379,14 @@ fn a_point_exactly_on_the_surface_does_not_collide() {
             0.0_f32.to_bits(),
             "the point {p:?} is not exactly on the surface; the case is vacuous"
         );
-        let c = collide_point_sdf(Vec3Fix::from_f32(p[0], p[1], p[2]), &collider);
+        let c = contact(Vec3Fix::from_f32(p[0], p[1], p[2]), &collider);
         assert!(c.is_none(), "a surface point collided at {p:?}");
     }
     // Positive control: just inside must collide, or the test above proves
     // nothing (a collider that never collides would pass it).
     let just_inside = Vec3Fix::from_f32(0.9375, 0.0, 0.0);
     assert!(
-        collide_point_sdf(just_inside, &collider).is_some(),
+        contact(just_inside, &collider).is_some(),
         "the control point inside did not collide; the assertion above is vacuous"
     );
 }

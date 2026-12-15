@@ -48,16 +48,27 @@ fn world(live: &LiveSdf) -> PhysicsWorld {
         ..PhysicsConfig::default()
     });
     let (p, r, s) = pose();
-    world.add_sdf_collider(SdfCollider::new_static(Box::new(live.clone()), p, r).with_scale(s));
+    world
+        .add_sdf_collider(
+            SdfCollider::new_static(Box::new(live.clone()), p, r)
+                .expect("a live SDF of a field without walls declares none")
+                .with_scale(s),
+        )
+        .expect("the collider covers every body");
     world
         .add_participant(Box::new(live.clone()))
         .expect("register the shape as a participant");
     let other = LiveSdf::new(slab());
-    world.add_sdf_collider(SdfCollider::new_static(
-        Box::new(other),
-        Vec3Fix::from_f32(-40.0, 0.0, 0.0),
-        QuatFix::IDENTITY,
-    ));
+    world
+        .add_sdf_collider(
+            SdfCollider::new_static(
+                Box::new(other),
+                Vec3Fix::from_f32(-40.0, 0.0, 0.0),
+                QuatFix::IDENTITY,
+            )
+            .expect("a compiled SDF field declares no walls"),
+        )
+        .expect("the collider covers every body");
     world.set_sdf_collision_radius(Fix128::from_f32(RHO));
     world
 }
@@ -90,7 +101,9 @@ fn drop_until_contact(world: &mut PhysicsWorld, x: f32, z: f32, height: f32) -> 
     ));
     let dt = Fix128::from_f32(1.0 / 60.0);
     for step in 0..600 {
-        world.step(dt);
+        world
+            .step(dt)
+            .expect("a step of this scene is never refused");
         if world
             .last_step_sdf_contacts()
             .iter()
@@ -193,7 +206,7 @@ fn a_fast_impact_carves_and_the_ball_sinks_into_its_crater() {
 
     let dt = Fix128::from_f32(1.0 / 60.0);
     for _ in 0..360 {
-        w.step(dt);
+        w.step(dt).expect("a step of this scene is never refused");
     }
     let y = w.bodies[0].position.y.to_f32() as f64;
     let top = POS[1];
@@ -247,7 +260,7 @@ fn several_substep_records_of_one_body_carve_one_crater() {
     let dt = Fix128::from_f32(1.0 / 60.0);
     let mut records = 0;
     for _ in 0..400 {
-        w.step(dt);
+        w.step(dt).expect("a step of this scene is never refused");
         records = w
             .last_step_sdf_contacts()
             .iter()
@@ -297,15 +310,18 @@ fn moving_slab_hit(live: &LiveSdf, carrier_vy: f32) -> PhysicsWorld {
     carrier.velocity = Vec3Fix::from_f32(0.0, carrier_vy, 0.0);
     let k = w.add_body(carrier);
     w.add_sdf_collider(
-        SdfCollider::new_dynamic(Box::new(live.clone()), k).with_scale(Fix128::from_f32(2.0)),
-    );
+        SdfCollider::new_dynamic(Box::new(live.clone()), k)
+            .expect("a live SDF of a field without walls declares none")
+            .with_scale(Fix128::from_f32(2.0)),
+    )
+    .expect("the collider covers every body");
     w.set_sdf_collision_radius(Fix128::from_f32(RHO));
     let mut ball = RigidBody::new_dynamic(Vec3Fix::from_f32(0.5, 1.5, 0.3), Fix128::ONE);
     ball.velocity = Vec3Fix::from_f32(0.0, -20.0, 0.0);
     w.add_body(ball);
     let dt = Fix128::from_f32(1.0 / 60.0);
     for _ in 0..120 {
-        w.step(dt);
+        w.step(dt).expect("a step of this scene is never refused");
         if w.last_step_sdf_contacts().iter().any(|c| c.body_index == 1) {
             return w;
         }
