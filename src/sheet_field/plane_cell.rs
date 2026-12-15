@@ -60,8 +60,9 @@ pub const EPS_SEAM: f64 = 0.01;
 /// `position_bound(h) <= margin(h) / 4` needs at least 4 x 1.3642e-3 = 5.457e-3. A dropped piece of surface wider than `MARGIN_K * h` fails the certificate.
 pub const MARGIN_K: f64 = 5.5e-3;
 
-/// How far past its rim (in `d_b`) a record of a cell of edge `h` accepts a crossing ([`PlaneRecord::accepts`]): the
-/// one definition of the band, read by the build, the decoder's checks and every measure of the records.
+/// How far past its rim (in `d_b`) a record of a cell of edge `h` accepts a crossing ([`PlaneRecord::accepts`]).
+///
+/// The one definition of the band, read by the build, the decoder's checks and every measure of the records.
 ///
 /// `m(h) - pb(h)` ([`margin`], [`position_bound`]): a crossing accepted at `d_b <= band` is at most `m` in-plane past
 /// the true rim (the quantised rim plane is within `pb` of it), so the certificate, which walks exactly this band,
@@ -73,8 +74,10 @@ pub fn band(h: f64) -> f64 {
     margin(h) - position_bound(h)
 }
 
-/// The cell edge at which [`band`] stops bridging two quantised rim planes (`m(h) = 3 pb(h)`): below the margin's cap
-/// `MARGIN_K >= 3 pb / h` holds, so the crossing is on the cap, `h* = (EPS_SEAM / 4) / (3 pb(1))` (0.6109).
+/// The cell edge at which [`band`] stops bridging two quantised rim planes (`m(h) = 3 pb(h)`).
+///
+/// Below the margin's cap `MARGIN_K >= 3 pb / h` holds, so the crossing is on the cap, `h* = (EPS_SEAM / 4) / (3 pb(1))`
+/// (0.6109).
 #[must_use]
 pub fn h_star() -> f64 {
     (EPS_SEAM / 4.0) / (3.0 * position_bound(1.0))
@@ -2085,7 +2088,7 @@ fn rim_regions(sheet: &[Face], m: f64, t: f64) -> Result<Vec<Vec<Plane>>, String
         }
     }
     const SHORT: f64 = 1.0 - 1.0e-12;
-    let a_v = m / (std::f64::consts::PI / f64::from(RIM_VERTEX_SIDES)).cos();
+    let a_v = m / alice_det_math::sin_cos64(std::f64::consts::PI / f64::from(RIM_VERTEX_SIDES)).1;
     if a_v.partial_cmp(&t) != Some(std::cmp::Ordering::Less) {
         return Err(format!(
             "rim regions: the vertex polygon's circumradius {a_v:e} is not below t = {t:e}"
@@ -2118,10 +2121,13 @@ fn rim_regions(sheet: &[Face], m: f64, t: f64) -> Result<Vec<Vec<Plane>>, String
             },
         ];
         // the inscribed k-gon has inradius t cos(pi / k): its sides are the tangents at that radius
-        let r_in = t * (std::f64::consts::PI / f64::from(RIM_EDGE_SIDES)).cos() * SHORT;
+        let r_in = t
+            * alice_det_math::sin_cos64(std::f64::consts::PI / f64::from(RIM_EDGE_SIDES)).1
+            * SHORT;
         for j in 0..RIM_EDGE_SIDES {
             let th = 2.0 * std::f64::consts::PI * (f64::from(j) + 0.5) / f64::from(RIM_EDGE_SIDES);
-            let dir = o * th.cos() + f.n * th.sin();
+            let (sn, cs) = alice_det_math::sin_cos64(th);
+            let dir = o * cs + f.n * sn;
             edge.push(Plane {
                 n: dir,
                 d: dir.dot(a) + r_in,
@@ -2141,7 +2147,8 @@ fn rim_regions(sheet: &[Face], m: f64, t: f64) -> Result<Vec<Vec<Plane>>, String
             ];
             for j in 0..RIM_VERTEX_SIDES {
                 let th = 2.0 * std::f64::consts::PI * f64::from(j) / f64::from(RIM_VERTEX_SIDES);
-                let dir = o * th.cos() + u * th.sin();
+                let (sn, cs) = alice_det_math::sin_cos64(th);
+                let dir = o * cs + u * sn;
                 cap.push(Plane {
                     n: dir,
                     d: dir.dot(v) + m_v,
@@ -2939,11 +2946,12 @@ pub(crate) mod tests {
             at(mid + DVec3::new(0.0, -m, 0.5 * t)),
             "out to m at half height"
         );
-        let a_v = m / (std::f64::consts::PI / 8.0).cos();
+        let a_v = m / alice_det_math::sin_cos64(std::f64::consts::PI / 8.0).1;
         let b_v = (t * t - a_v * a_v).sqrt();
         // a corner of the vertex 8-gon at a: between two side normals, at angle pi / 8 off o = -y, toward -x
         let th = std::f64::consts::PI / 8.0;
-        let dir = DVec3::new(-th.sin(), -th.cos(), 0.0);
+        let (sn, cs) = alice_det_math::sin_cos64(th);
+        let dir = DVec3::new(-sn, -cs, 0.0);
         let corner = (dir * a_v + DVec3::new(0.0, 0.0, b_v)) * (1.0 - 1e-11);
         assert!(
             (corner.length() - t).abs() <= 2e-11 * t,
@@ -2991,7 +2999,10 @@ pub(crate) mod tests {
         let f = Face::new(DVec3::ZERO, DVec3::X, DVec3::Y);
         let e = rim_regions(&[f], 1.0, 1.05).expect_err("a = 1.0824 > t = 1.05");
         assert!(e.contains("circumradius"), "{e}");
-        assert!(rim_regions(&[f], 1.0, 1.09).is_ok(), "a = 1.0824 < t = 1.09");
+        assert!(
+            rim_regions(&[f], 1.0, 1.09).is_ok(),
+            "a = 1.0824 < t = 1.09"
+        );
     }
 
     /// A fold along the x axis: face A in z = 0 for y in [0, 1] (normal +z), face B from the fold edge at dihedral

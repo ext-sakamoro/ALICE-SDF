@@ -103,7 +103,7 @@ fn a_crossing_past_the_band_is_refused_and_inside_it_accepted() {
 fn the_certificate_walks_the_accepted_band() {
     let h = 0.25;
     let (m, pb) = (margin(h), position_bound(h));
-    let d = 0.5 * (pb + m);
+    let d = f64::midpoint(pb, m);
     assert!(d > pb && d < m && d + band(h) > m);
     let (f, rim) = half_sheet(0.1, 0.1 + d);
     let b = build_cell(&f, &rim, LO, HI);
@@ -151,7 +151,7 @@ fn strip_sheet(x0: f64) -> (Vec<Face>, Vec<RimSeg>) {
             a: DVec3::new(x0, y0, 0.0),
             b: DVec3::new(x0, y1, 0.0),
             n: DVec3::Z,
-            inner: DVec3::new(-1.0, 0.5 * (y0 + y1), 0.0),
+            inner: DVec3::new(-1.0, f64::midpoint(y0, y1), 0.0),
         });
     }
     (f, rim)
@@ -185,7 +185,10 @@ fn errors(b: &Built, out: &mut Vec<String>) {
 fn arc_sheet(c: DVec3, r: f64, sign: f64) -> (Vec<Face>, Vec<RimSeg>) {
     let p = |k: i32, rr: f64| {
         let a = (f64::from(k) * 5.0 - 20.0 + if sign > 0.0 { 0.0 } else { 180.0 }).to_radians();
-        c + DVec3::new(a.cos(), a.sin(), 0.0) * rr
+        c + {
+            let (sn, cs) = alice_det_math::sin_cos64(a);
+            DVec3::new(cs, sn, 0.0)
+        } * rr
     };
     let (mut f, mut rim) = (Vec::new(), Vec::new());
     for k in 0..8 {
