@@ -592,7 +592,69 @@ def _inert_value(v: str) -> bool:
     return '$(' not in v and '`' not in v and '<(' not in v
 
 
-BUILD_PREFIX_ALLOWED = ('CARGO_TARGET_DIR',)   # a prefix that changes where the build goes, not what it builds
+# a prefix that changes where or how the build is made (the target directory, a profile setting such as LTO or codegen
+# units), not which cfg arms compile: allowed in front of a command, in scripts and on run: lines alike
+BUILD_PREFIX_ALLOWED = re.compile(r'^(?:CARGO_TARGET_DIR|CARGO_PROFILE_\w+)$')
+
+
+def front_reason(front: list[str], wrappers: bool = True) -> str | None:
+    """why the words in front of `cargo test` keep the checker from knowing what it builds (None: they cannot change
+    it). Assignments go through the build-env list; a wrapper is resolved, not skipped: `env` with its VAR= words
+    (any option, such as -i / -u / -S, refuses: it clears, unsets or re-splits the environment), `time` (-p only) and
+    `nice` (-n N only) which only time or reprioritise the run, `command` without options (it only skips a shell
+    function of that name). Every other wrapper (exec, timeout, xargs, sudo, stdbuf ...) refuses by name. With
+    wrappers=False (a workflow run: line) only the environment is resolved (assignments and `env`) and other words in
+    front are passed over, as the run: lines were read before"""
+    k = 0
+    while k < len(front):
+        t = front[k]
+        if re.match(r'^[A-Za-z_]\w*=', t):
+            bad = build_prefix([t])
+            if bad:
+                return f'runs with {bad} set in front, which changes what cargo builds'
+            k += 1
+            continue
+        if t == 'env':
+            k += 1
+            if k < len(front) and front[k].startswith('-'):
+                return f'runs behind env {front[k]}, which changes the environment the checker cannot read'
+            continue
+        if t == 'time':
+            k += 1 + (k + 1 < len(front) and front[k + 1] == '-p')
+            if k < len(front) and front[k].startswith('-'):
+                return f'runs behind time {front[k]}, an option the checker does not read'
+            continue
+        if t == 'nice':
+            if k + 2 < len(front) and front[k + 1] == '-n' and re.fullmatch(r'-?\d+', front[k + 2]):
+                k += 3
+            else:
+                k += 1
+            if k < len(front) and front[k].startswith('-'):
+                return f'runs behind nice {front[k]}, an option the checker does not read'
+            continue
+        if t == 'command':
+            k += 1
+            if k < len(front) and front[k].startswith('-'):
+                return f'runs behind command {front[k]}, which may pick another cargo'
+            continue
+        if not wrappers:
+            k += 1
+            continue
+        return f'runs behind {t}, a command the checker does not read'
+    return None
+
+
+def build_prefix(toks: list[str]) -> str | None:
+    """the first VAR=value in front of the command that changes what cargo builds (None: none)"""
+    for t in toks:
+        if not re.match(r'^[A-Za-z_]\w*=', t):
+            break
+        name = t.split('=', 1)[0]
+        if BUILD_ENV.match(name) and not BUILD_PREFIX_ALLOWED.match(name):
+            return name
+    return None
+
+
 BUILD_ENV = re.compile(r'^(?:PATH|IFS|RUSTFLAGS|RUSTDOCFLAGS|CARGO_\w*|RUSTC\w*)$')   # who runs, or with which flags
 
 
@@ -810,10 +872,11 @@ class _ScriptReader:
         whole = toks
         while toks and re.match(r'^[A-Za-z_]\w*=', toks[0]):
             name = toks[0].split('=', 1)[0]
-            if toks[1:] and BUILD_ENV.match(name) and name not in BUILD_PREFIX_ALLOWED:
+            if toks[1:] and build_prefix([toks[0]]):
                 why = why or f'runs with {name} set in front, which changes what cargo builds'
             toks = toks[1:]
-        is_cargo_test = len(toks) > 1 and toks[0] == 'cargo' and toks[1] == 'test'
+        at0 = next((i for i in range(len(toks) - 1) if toks[i] == 'cargo' and toks[i + 1] == 'test'), None)
+        is_cargo_test = at0 is not None and front_reason(toks[:at0]) is None
         if not is_cargo_test and not _inert(whole, self.set_e, self.assigned):
             # recorded before it runs: a cargo test after it (here or in a later line) is refused
             mark = (n, ' '.join(whole[:3]))
@@ -850,10 +913,10 @@ class _ScriptReader:
         at = next((i for i in range(len(toks) - 1) if toks[i] == 'cargo' and toks[i + 1] == 'test'), None)
         if at is None:
             return
-        if at > 0 and not sub and toks[0] not in ('time', 'env', 'nice', 'command', 'exec'):
-            # the command in front decides whether and how the cargo test runs (xargs, timeout, a function of
-            # another file ...): refused, not guessed
-            self.refuse(n, f'runs behind {toks[0]}, a command the checker does not read')
+        front = None if sub else front_reason(toks[:at])
+        if front:
+            # the command in front decides whether and how the cargo test runs: resolved, refused when unknown
+            self.refuse(n, front)
             return
         rest = toks[at + 2:]
         head_args = rest[:rest.index('--')] if '--' in rest else rest
@@ -943,6 +1006,12 @@ def _collect_runs(step: list[str], key_indent: int, wd, where: str, package: Pac
                 # the command's own cargo test is still read below
             for t in range(len(toks) - 1):
                 if toks[t] == 'cargo' and toks[t + 1] == 'test':
+                    bad = None if sub else front_reason(toks[:t], wrappers=False)
+                    if bad:
+                        # the same rule as in front of a command in a script
+                        SCRIPT_FINDINGS.append(f'script_unreadable: {where}: `cargo test` {bad}: the checker cannot '
+                                               f'tell which arms this invocation compiles')
+                        break
                     # a VAR=value prefix on the command sets the env for this command only
                     prefix = {a.split('=', 1)[0]: a.split('=', 1)[1] for a in toks[:t] if re.match(r'^[A-Za-z_]\w*=', a)}
                     req = require_gpu or any(prefix.get(v) == '1' for v in REQUIRE_VARS)
