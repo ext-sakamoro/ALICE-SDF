@@ -1,0 +1,35 @@
+name: Metal compile count (measurement, not for main)
+on:
+  push:
+    branches: ['wip/20261215-metal-compile-count']
+permissions:
+  contents: read
+env:
+  CARGO_NET_RETRY: "5"
+  CARGO_HTTP_MULTIPLEXING: "false"
+  ALICE_GPU_SLOT: ci-hosted
+jobs:
+  count:
+    name: march_main compile count (runner ${{ matrix.runner }})
+    runs-on: macos-latest
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [1, 2]
+    steps:
+      - uses: actions/checkout@v5
+        with: { path: tool }
+      - uses: actions/checkout@v5
+        with: { path: base, ref: 1993c62250cd5e652b716cd3d6dc7bb7f092e930 }
+      - uses: actions/checkout@v5
+        with: { path: tip, ref: 963cb4f4ff826da00441d0dc1e26630ac1c4c83e }
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Count
+        shell: bash
+        run: bash tool/scripts/metal_compile_count.sh 10 "${{ matrix.runner }}"
+      - if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: logs-${{ matrix.runner }}
+          path: logs
