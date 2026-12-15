@@ -135,3 +135,89 @@ fn a_record_cell_at_or_above_h_star_is_refused() {
         "a root of edge 1 that splits to 0.5 was refused: {split:?}"
     );
 }
+
+/// The flat sheet z = 0 over x in [-1, x0], cut into strips 0.01 wide along y (y in [-1, 2]), its rim at x = x0.
+fn strip_sheet(x0: f64) -> (Vec<Face>, Vec<RimSeg>) {
+    let (mut f, mut rim) = (Vec::new(), Vec::new());
+    for k in 0..300 {
+        let (y0, y1) = (-1.0 + 0.01 * f64::from(k), -1.0 + 0.01 * f64::from(k + 1));
+        f.extend(quad(
+            DVec3::new(-1.0, y0, 0.0),
+            DVec3::new(x0, y0, 0.0),
+            DVec3::new(x0, y1, 0.0),
+            DVec3::new(-1.0, y1, 0.0),
+        ));
+        rim.push(RimSeg {
+            a: DVec3::new(x0, y0, 0.0),
+            b: DVec3::new(x0, y1, 0.0),
+            n: DVec3::Z,
+            inner: DVec3::new(-1.0, 0.5 * (y0 + y1), 0.0),
+        });
+    }
+    (f, rim)
+}
+
+// oracle (exact distance): the rim is the straight line x = 0.1 and every zero the record accepts lies within band(h)
+// = 1.034e-3 of it, under m = 1.375e-3 from the outline; the same plane as a_crossing_past_the_band (one face) is
+// certified at the top, so cutting the sheet into faces 0.01 wide (no face reaching across the 0.25 strip) must not
+// change it
+#[test]
+fn a_straight_rim_over_many_faces_certifies_as_one_face() {
+    let (f, rim) = strip_sheet(0.1);
+    let b = build_cell(&f, &rim, LO, HI);
+    assert!(
+        matches!(b, Built::Record(_)),
+        "a flat sheet with a straight rim over faces 0.01 wide was not certified: {b:?}"
+    );
+}
+
+fn errors(b: &Built, out: &mut Vec<String>) {
+    match b {
+        Built::Error(w) => out.push(w.clone()),
+        Built::Split(c) => c.iter().for_each(|x| errors(x, out)),
+        _ => {}
+    }
+}
+
+/// The arc of radius `r` about `c` in 8 edges of 5 degrees in the plane z = 0: `sign` +1, the fan of faces from `c` over
+/// the arc from -20 to 20 degrees (a convex rim); -1, quads from the arc out to radius 2 r over 160 to 200 degrees, the
+/// sheet outside the arc (a reflex rim).
+fn arc_sheet(c: DVec3, r: f64, sign: f64) -> (Vec<Face>, Vec<RimSeg>) {
+    let p = |k: i32, rr: f64| {
+        let a = (f64::from(k) * 5.0 - 20.0 + if sign > 0.0 { 0.0 } else { 180.0 }).to_radians();
+        c + DVec3::new(a.cos(), a.sin(), 0.0) * rr
+    };
+    let (mut f, mut rim) = (Vec::new(), Vec::new());
+    for k in 0..8 {
+        let (a, b) = (p(k, r), p(k + 1, r));
+        if sign > 0.0 {
+            f.push(Face::new(c, a, b));
+            rim.push(RimSeg { a, b, n: DVec3::Z, inner: c });
+        } else {
+            let (a2, b2) = (p(k, 2.0 * r), p(k + 1, 2.0 * r));
+            f.extend(quad(a, a2, b2, b));
+            rim.push(RimSeg { a, b, n: DVec3::Z, inner: 0.5 * (a2 + b2) });
+        }
+    }
+    (f, rim)
+}
+
+// oracle (exact distance): a convex rim of 8 straight edges turning 5 degrees each (radius 1, centre at x = -0.9 so the
+// arc crosses the box at x = 0.1); every zero a record accepts lies within band + pb = m of the polygon outline, so no
+// error leaf may stay at D_MAX: the build splits where a chord does not fit, it does not refuse the band
+#[test]
+fn a_convex_arc_rim_leaves_no_error() {
+    let (f, rim) = arc_sheet(DVec3::new(-0.9, 0.125, 0.0), 1.0, 1.0);
+    let mut e = Vec::new();
+    errors(&build_cell(&f, &rim, LO, HI), &mut e);
+    assert!(e.is_empty(), "{} error leaves: {:?}", e.len(), &e[..e.len().min(4)]);
+}
+
+// oracle (exact distance): the same arc seen from outside (radius 1 about x = 1.1, the sheet beyond it), a reflex rim
+#[test]
+fn a_reflex_arc_rim_leaves_no_error() {
+    let (f, rim) = arc_sheet(DVec3::new(1.1, 0.125, 0.0), 1.0, -1.0);
+    let mut e = Vec::new();
+    errors(&build_cell(&f, &rim, LO, HI), &mut e);
+    assert!(e.is_empty(), "{} error leaves: {:?}", e.len(), &e[..e.len().min(4)]);
+}
