@@ -3,9 +3,14 @@
 //! planes), the accepted zero set contained within m of its facet group (not an area match), and exact side tests.
 //! In the 0.25 cell used here m = min(2.5e-3, 1.375e-3) = 1.375e-3.
 use alice_sdf::sheet_field::plane_cell::{
-    build_cell_to, margin, side_exact, Built, Face, Plane, RimSeg, EPS_SEAM,
+    build_cell_counted, margin, side_exact, Built, Face, Plane, RimSeg, EPS_SEAM,
 };
 use glam::DVec3;
+
+/// The build at the deepest split `d_max`, without the near-ordering counts.
+fn build_cell_to(f: &[Face], r: &[RimSeg], lo: DVec3, hi: DVec3, depth: u32, d_max: u32) -> Built {
+    build_cell_counted(f, r, lo, hi, depth, d_max).0
+}
 use std::cmp::Ordering;
 
 fn quad(a: DVec3, b: DVec3, c: DVec3, d: DVec3) -> Vec<Face> {
