@@ -60,10 +60,11 @@ pub const EPS_SEAM: f64 = 0.01;
 /// `position_bound(h) <= margin(h) / 4` needs at least 4 x 1.3642e-3 = 5.457e-3. A dropped piece of surface wider than `MARGIN_K * h` fails the certificate.
 pub const MARGIN_K: f64 = 5.5e-3;
 
-/// How far past its rim (in `d_b`) a record of a cell of edge `h` accepts a crossing ([`PlaneRecord::accepts`]): the
-/// one definition of the band, read by the build, the decoder's checks and every measure of the records.
+/// How far past its rim (in `d_b`) a record of a cell of edge `h` accepts a crossing ([`PlaneRecord::accepts`]).
+///
+/// The one definition of the band, read by the build, the decoder's checks and every measure of the records.
 #[must_use]
-pub fn band(_h: f64) -> f64 {
+pub const fn band(_h: f64) -> f64 {
     EPS_SEAM
 }
 
