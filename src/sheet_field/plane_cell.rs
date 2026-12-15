@@ -29,7 +29,7 @@
 //!    certificate also cross-checks the choice: the combines of the same planes that certify must all be one function,
 //!    else split. Two combines are one function when they pick the same plane on every ordering of the planes' values
 //!    that holds on a part of the cell with nonempty interior (`certifying_functions`), with no comparison of values;
-//!    an ordering within m of empty whose two picks can differ by more than m splits the cell.
+//!    an ordering within m of empty whose two picks differ by more than m where it holds splits the cell.
 //!
 //! Before 3-5, a pair of groups whose edge line has 3 or 4 half-sheets (a junction, a crossing) sharing a stretch longer
 //! than how far the line's place is uncertain is refused at once: no record represents it and no split separates it.
@@ -68,23 +68,26 @@ fn box_margin(lo: DVec3, hi: DVec3) -> f64 {
 
 /// Near orderings of a build.
 ///
-/// Seen by [`orderings_in_box`], resolved (B + [`R_PICK`] <= m) and refused (the cell splits) by [`same_function`]. A
-/// value the build fills and returns: two builds never share it.
+/// Seen by [`orderings_in_box`]; where the two picks differ, [`same_function`] counts each as empty (it holds nowhere in
+/// the cell), resolved (B0 + [`R_PICK`] <= m) or refused (the cell splits). A value the build fills and returns: two
+/// builds never share it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct NearCounts {
     /// Near orderings seen.
     pub seen: usize,
-    /// Near orderings where the two picks agree within the margin.
+    /// Near orderings with differing picks that hold nowhere in the cell (no point has every gap at least 0).
+    pub empty: usize,
+    /// Near orderings with differing picks that agree within the margin where they hold.
     pub resolved: usize,
     /// Near orderings where the two picks can differ by more than the margin: the cell is not certified and splits.
     pub refused: usize,
 }
 
 impl NearCounts {
-    /// The counts as (seen, resolved, refused).
+    /// The counts as (seen, empty, resolved, refused).
     #[must_use]
-    pub const fn as_array(self) -> [usize; 3] {
-        [self.seen, self.resolved, self.refused]
+    pub const fn as_array(self) -> [usize; 4] {
+        [self.seen, self.empty, self.resolved, self.refused]
     }
 }
 
@@ -1448,15 +1451,24 @@ fn region_vertices(cuts: &[(DVec3, f64)], lo: DVec3, hi: DVec3) -> Vec<DVec3> {
     out
 }
 
-/// B: the largest |p_i - p_j| over the part of the box where every gap of a near ordering is at least -m (the vertices
-/// of [`region_vertices`], an affine function's extremes over a polytope being at its vertices).
-fn pick_distance(pi: &Plane, pj: &Plane, gaps: &[(DVec3, f64)], lo: DVec3, hi: DVec3) -> f64 {
-    let m = box_margin(lo, hi);
-    let cuts: Vec<(DVec3, f64)> = gaps.iter().map(|g| (g.0, g.1 - m)).collect();
-    region_vertices(&cuts, lo, hi)
-        .into_iter()
-        .map(|x| (pi.eval(x) - pj.eval(x)).abs())
-        .fold(0.0, law_max_f64)
+/// B0: the largest |p_i - p_j| over the part of the box where the near ordering holds, every gap at least 0 (the
+/// vertices of [`region_vertices`], an affine function's extremes over a polytope being at its vertices), or `None`
+/// when the ordering holds nowhere in the box. The two combines differ only there: elsewhere another ordering holds,
+/// and they are compared on that one. The gaps are not relaxed by m: relaxed, the cut on the picked pair's own gap
+/// reaches p_j - p_i = -m, so B would be at least m on every near ordering and no pair could resolve.
+fn pick_distance(
+    pi: &Plane,
+    pj: &Plane,
+    gaps: &[(DVec3, f64)],
+    lo: DVec3,
+    hi: DVec3,
+) -> Option<f64> {
+    let vs = region_vertices(gaps, lo, hi);
+    (!vs.is_empty()).then(|| {
+        vs.into_iter()
+            .map(|x| (pi.eval(x) - pj.eval(x)).abs())
+            .fold(0.0, law_max_f64)
+    })
 }
 
 /// Whether a pick distance `d` counts as within the certificate's margin `m`: d + `r` <= m ([`r_pick`] of the box), so a `d` within the
@@ -1467,10 +1479,10 @@ fn within_margin(d: f64, m: f64, r: f64) -> bool {
 
 /// Whether two combines are one function on the box ([`orderings_in_box`]): they pick the same plane on every held
 /// ordering, and on every near ordering where they pick different planes i and j, B = [`pick_distance`] satisfies
-/// B + [`R_PICK`] <= m (the two agree within the certificate's margin there, so the alternative adds no error to the
-/// emitted combine). A near ordering with B + R_PICK > m is an Err and the cell splits: it cannot tell the two
-/// functions apart within its margin, but the near ordering holds only on a sliver of the cell, a child away from the
-/// sliver sees it held or not at all, and m(h) shrinks with h.
+/// B + [`R_PICK`] <= m, B over the part of the box where the ordering holds (the two agree within the certificate's
+/// margin there, so the alternative adds no error to the emitted combine). A near ordering with B + R_PICK > m is an
+/// Err and the cell splits: the near ordering holds only on a sliver of the cell, and a child away from the sliver
+/// sees it held or not at all.
 fn same_function(
     a: Combine,
     b: Combine,
@@ -1489,13 +1501,16 @@ fn same_function(
         if i == j {
             continue;
         }
-        let d = pick_distance(
+        let Some(d) = pick_distance(
             &planes[usize::from(i)],
             &planes[usize::from(j)],
             gaps,
             lo,
             hi,
-        );
+        ) else {
+            nc.empty += 1;
+            continue;
+        };
         if !within_margin(d, m, r_pick(lo, hi)) {
             nc.refused += 1;
             return Err(format!(
@@ -2573,16 +2588,158 @@ pub(crate) mod tests {
         assert_eq!(same, Ok(false));
     }
 
+    /// The near-ordering scenes on the unit box (m = 2.5e-3): p1 = x - 1/2, p0 = p1 - c (parallel), and p2 tilted
+    /// about z by the Pythagorean triple of 286 (sin t = 572/81797), placed so that g2 = p2 - p1 is largest, `g_max`, at
+    /// (0, 1, z) and smallest, g_max - 2.80695 m, at (1, 0, z).
+    fn near_scene(c: f64, g_max: f64) -> [Plane; 3] {
+        let n = 286.0_f64;
+        let (ct, st) = ((n * n - 1.0) / (n * n + 1.0), 2.0 * n / (n * n + 1.0));
+        [
+            Plane {
+                n: DVec3::X,
+                d: 0.5 + c,
+            },
+            Plane {
+                n: DVec3::X,
+                d: 0.5,
+            },
+            Plane {
+                n: DVec3::new(ct, st, 0.0),
+                d: 0.5 - (g_max - st),
+            },
+        ]
+    }
+
+    /// Ranks per plane of the ordering written low to high.
+    fn ranks_of(low_to_high: [u8; 3]) -> Vec<u8> {
+        let mut r = vec![0u8; 3];
+        for (rank, &i) in (0u8..).zip(low_to_high.iter()) {
+            r[usize::from(i)] = rank;
+        }
+        r
+    }
+
+    /// One near-ordering scene: per near ordering where MinMax(1, 0, 2) and MaxMin(2, 0, 1) pick differently, the
+    /// least gap's maximum `best` and B0 (`None`: the ordering holds nowhere), both in units of m, against `want`
+    /// (orderings written low to high); then same_function's result and its empty / resolved / refused counts.
+    fn near_scene_case(
+        name: &str,
+        planes: &[Plane; 3],
+        want: &[([u8; 3], f64, Option<f64>)],
+    ) -> (Result<bool, String>, NearCounts) {
+        let (lo, hi) = (DVec3::ZERO, DVec3::ONE);
+        let m = box_margin(lo, hi);
+        assert_eq!(m, 2.5e-3);
+        let (a, b) = (Combine::MinMax(1, 0, 2), Combine::MaxMin(2, 0, 1));
+        let ords = orderings_in_box(planes, lo, hi, &mut NearCounts::default());
+        assert!(
+            ords.held.iter().all(|r| pick(a, r) == pick(b, r)),
+            "{name}: {ords:?}"
+        );
+        let mut differing = 0;
+        for (r, gaps) in &ords.near {
+            let (i, j) = (pick(a, r), pick(b, r));
+            if i == j {
+                continue;
+            }
+            differing += 1;
+            let best = max_least(gaps, lo, hi) / m;
+            let b0 = pick_distance(
+                &planes[usize::from(i)],
+                &planes[usize::from(j)],
+                gaps,
+                lo,
+                hi,
+            )
+            .map(|d| d / m);
+            eprintln!("near scene {name}: ranks {r:?} picks {i} {j} best {best:.6} m, B0 {b0:?} m");
+            let Some((_, wb, w0)) = want.iter().find(|w| ranks_of(w.0) == *r) else {
+                panic!("{name}: no expected row for {r:?}");
+            };
+            assert!(
+                (best - wb).abs() <= 1e-9,
+                "{name} {r:?}: best {best} m, want {wb} m"
+            );
+            match (b0, w0) {
+                (None, None) => {}
+                (Some(x), Some(y)) => {
+                    assert!((x - y).abs() <= 1e-9, "{name} {r:?}: B0 {x} m, want {y} m");
+                }
+                _ => panic!("{name} {r:?}: B0 {b0:?}, want {w0:?}"),
+            }
+        }
+        assert_eq!(
+            differing,
+            want.len(),
+            "{name}: near orderings with differing picks"
+        );
+        let mut nc = NearCounts::default();
+        let same = same_function(a, b, planes, &ords, lo, hi, &mut nc);
+        (same, nc)
+    }
+
+    // the three scenes of the near-ordering note (item 18), every number derived by hand and checked by a vertex
+    // enumeration outside the crate. Scene 1: c = -m/2, g_max 0.8 m: 0<1<2 holds nowhere (empty), 1<0<2 (B0 0.8 m) and
+    // 1<2<0 (B0 m/2) resolve: one function. Scene 2: c = 0.1 m, g_max 0.8 m: 0<1<2 is a sliver with B0 0.8 m, in
+    // (m/2, m - r_pick], resolved; 1<0<2 and 1<2<0 are empty: one function. Scene 3: c = 0.1 m, g_max 3 m: 0<1<2 has
+    // B0 3 m > m, refused, and the build would split the cell (its best, 0.1 m, is not the bound)
+    #[test]
+    fn near_ordering_scene_1_empty_and_two_resolved() {
+        let m = margin(1.0);
+        let (same, nc) = near_scene_case(
+            "1",
+            &near_scene(-0.5 * m, 0.8 * m),
+            &[
+                ([0, 1, 2], -0.5, None),
+                ([1, 0, 2], 0.3, Some(0.8)),
+                ([1, 2, 0], 0.25, Some(0.5)),
+            ],
+        );
+        assert_eq!(same, Ok(true), "{nc:?}");
+        assert_eq!((nc.empty, nc.resolved, nc.refused), (1, 2, 0), "{nc:?}");
+    }
+
+    #[test]
+    fn near_ordering_scene_2_a_sliver_within_the_margin_resolves() {
+        let m = margin(1.0);
+        let (same, nc) = near_scene_case(
+            "2",
+            &near_scene(0.1 * m, 0.8 * m),
+            &[
+                ([0, 1, 2], 0.1, Some(0.8)),
+                ([1, 0, 2], -0.1, None),
+                ([1, 2, 0], -0.05, None),
+            ],
+        );
+        assert_eq!(same, Ok(true), "{nc:?}");
+        assert_eq!((nc.empty, nc.resolved, nc.refused), (2, 1, 0), "{nc:?}");
+    }
+
+    #[test]
+    fn near_ordering_scene_3_a_wide_pick_gap_is_refused() {
+        let m = margin(1.0);
+        let (same, nc) = near_scene_case(
+            "3",
+            &near_scene(0.1 * m, 3.0 * m),
+            &[
+                ([0, 1, 2], 0.1, Some(3.0)),
+                ([1, 0, 2], -0.1, None),
+                ([1, 2, 0], -0.293_051_089_893_272_5, None),
+            ],
+        );
+        assert!(same.is_err(), "{same:?}");
+        assert_eq!((nc.empty, nc.resolved, nc.refused), (0, 0, 1), "{nc:?}");
+    }
+
     // oracle: exact rational arithmetic outside the crate (Python fractions, the same linear program over the box
     // vertices). Planes on the unit box: P0 = -0.8x + 0.6y - 0.975, P1 = x - 0.375, P2 = -0.8y + 0.6z + 0.05. The
     // orderings held (least gap over m = 0.0025): 0<1<2 (489/560), 0<2<1 (453/440), 2<0<1 (27/104), and on each of them
     // max(P0, min(P1, P2)) and min(P1, max(P0, P2)) pick the same plane (1, 2, 0). The orderings 1<0<2, 1<2<0 and
-    // 2<1<0 are near (least gap exactly 0), and on each the first picks P0 and the second P1. On the part of the box
-    // where every gap of 1<2<0 is at least -m, P0 - P1 = g1 + g2 reaches -2m = -0.005 (P0 and P1 are not adjacent
-    // there), more than m: the cell cannot tell the two apart within its margin, so it is refused (the near orderings
-    // 1<0<2 and 2<1<0 reach exactly m, which alone would not refuse)
+    // 2<1<0 are near (least gap exactly 0), and on each the first picks P0 and the second P1. Each holds only where its
+    // gaps are 0, the set where the planes meet, so B0 there is 0 up to the rounding bound: none is empty, all three
+    // resolve, and the two combines are one function (B over the region relaxed by m would reach 2m on 1<2<0)
     #[test]
-    fn a_near_ordering_whose_picks_can_be_more_than_m_apart_is_refused() {
+    fn near_orderings_that_hold_only_where_the_planes_meet_are_one_function() {
         let planes = [
             xy_plane(-0.8, 0.6, 0.975),
             xy_plane(1.0, 0.0, 0.375),
@@ -2602,14 +2759,18 @@ pub(crate) mod tests {
                 "held {r:?}"
             );
         }
-        let same = one_function(
+        let mut nc = NearCounts::default();
+        let same = same_function(
             Combine::MaxMin(0, 1, 2),
             Combine::MinMax(1, 0, 2),
             &planes,
+            &ords,
             lo,
             hi,
+            &mut nc,
         );
-        assert!(same.is_err(), "{same:?}");
+        assert_eq!(same, Ok(true), "{nc:?}");
+        assert_eq!((nc.empty, nc.resolved, nc.refused), (0, 3, 0), "{nc:?}");
     }
 
     // a = z - 0.003, b = y - 0.00301 on the box [0, 0.003125] x [0.003125, 0.00625] x [0, 0.003125] (edge h = 0.003125,
@@ -2787,8 +2948,8 @@ pub(crate) mod tests {
         {
             let (b, nc) = build_cell_counted(&faces, &[], lo, hi, 0, D_MAX);
             let st = b.stats();
-            let [seen, resolved, refused] = nc.as_array();
-            eprintln!("parallel {name}: {st:?}, near orderings seen {seen} resolved {resolved} refused {refused}");
+            let [seen, empty, resolved, refused] = nc.as_array();
+            eprintln!("parallel {name}: {st:?}, near orderings seen {seen} empty {empty} resolved {resolved} refused {refused}");
             let r = match &b {
                 Built::Record(r) => r,
                 other => panic!("{name}: expected a record at the root, got {other:?}"),
@@ -3309,7 +3470,7 @@ pub(crate) mod tests {
 
     // oracle: exact rational arithmetic outside the crate (Python fractions, the vertices of the region listed by
     // hand-written enumeration). On the unit box with the near ordering's two cuts -0.8x + 0.6y >= 0.4 and
-    // -0.8y + 0.6z >= 0.05 (the gaps' offsets are these plus m, as the ordering form passes them), p_i - p_j =
+    // -0.8y + 0.6z >= 0.05 (the gaps themselves: the region where the ordering holds), p_i - p_j =
     // 0.8x - 0.6z + 0.6 is 0 at every corner and edge-cut vertex of the region, and 1/60 at the line-face vertex
     // (1/64, 11/16, 1) (the other line-face vertex (0, 2/3, 35/36) also gives 0): B = 1/60 > m only through the line
     // where the two cut planes meet the face z = 1
@@ -3319,8 +3480,8 @@ pub(crate) mod tests {
         let m = margin(1.0);
         assert_eq!(m, EPS_SEAM / 4.0);
         let gaps = [
-            (DVec3::new(-0.8, 0.6, 0.0), 0.4 + m),
-            (DVec3::new(0.0, -0.8, 0.6), 0.05 + m),
+            (DVec3::new(-0.8, 0.6, 0.0), 0.4),
+            (DVec3::new(0.0, -0.8, 0.6), 0.05),
         ];
         let pi = Plane {
             n: DVec3::new(0.8, 0.0, -0.6),
@@ -3330,7 +3491,8 @@ pub(crate) mod tests {
             n: DVec3::ZERO,
             d: 0.0,
         };
-        let b = pick_distance(&pi, &pj, &gaps, DVec3::ZERO, DVec3::ONE);
+        let b = pick_distance(&pi, &pj, &gaps, DVec3::ZERO, DVec3::ONE)
+            .expect("the region is not empty");
         eprintln!("pick distance at the line-face vertex: {b:e}");
         assert!((b - 1.0 / 60.0).abs() <= 1e-12 && b > m, "{b:e}");
     }
@@ -3384,9 +3546,9 @@ pub(crate) mod tests {
             let x = x_of(y0, z0);
             let (b, nc, jc) = build_cell_census(&x, &[], lo, hi, 0, D_MAX);
             let st = b.stats();
-            let [seen, resolved, refused] = nc.as_array();
+            let [seen, empty, resolved, refused] = nc.as_array();
             eprintln!(
-                "X {name} (y {y0}, z {z0}): {st:?}, {jc:?}, near orderings seen {seen} resolved {resolved} refused {refused}"
+                "X {name} (y {y0}, z {z0}): {st:?}, {jc:?}, near orderings seen {seen} empty {empty} resolved {resolved} refused {refused}"
             );
             run += 1;
             let mut why = Vec::new();
