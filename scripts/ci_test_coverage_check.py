@@ -13,6 +13,11 @@
      その file を走らせる `cargo test` が 1 つ以上ある
 
 CI 側は push / pull_request で起動する .github/workflows/*.yml の `run:` から `cargo test` を読む.
+`run:` が repo の shell script (`scripts/x.sh` / `bash scripts/x.sh` / `sh scripts/x.sh`) を呼ぶ時は、その
+script の `cargo test` も同じ step の呼び出しとして読む (script が呼ぶ script も辿る). script の中の 1 行の
+配列 `name=(a b ...)` は `"${name[@]}"` / `${name[@]}` で、`"$@"` は script を呼んだ行の引数で展開する. それ以外の `$` を `--` より前に含む
+`cargo test` は読めないので、黙って飛ばさず script_unreadable として fail する (`--no-run` を字面で持つ行は
+test を 1 本も走らせないので、残りの引数が読めなくても数え方は変わらない: no_run として数える).
 `working-directory` が repo 直下でない step と、`-p` / `--manifest-path` で別 package を指す
 step は repo 直下の tests/ を走らせないので数えない.
 
@@ -389,7 +394,7 @@ def scan_workflow(path: Path, package: Package) -> list[Invocation]:
                     wd = _working_dir_of(step) or job_wd
                     env = {**job_env, **_env_of(step, item_indent + 2)}
                     _collect_runs(step, item_indent + 2, wd, f'{path.name}:{step_line}', package, invs,
-                                  any(env.get(v) == '1' for v in REQUIRE_VARS))
+                                  any(env.get(v) == '1' for v in REQUIRE_VARS), path.parents[2])
                     s = s2
                 else:
                     s += 1
@@ -397,8 +402,365 @@ def scan_workflow(path: Path, package: Package) -> list[Invocation]:
     return invs
 
 
+# repo scripts called by a run: step: their cargo test lines count as that step's, and a line the parser cannot read
+# is a finding (script_unreadable), never skipped. Filled by _collect_runs, reset by check()
+SCRIPT_FINDINGS: list[str] = []
+SCRIPT_CALL = re.compile(r'^(?:\./)?(scripts/[\w.-]+\.sh)$')
+ARRAY = re.compile(r'^\s*(?:local\s+)?([A-Za-z_]\w*)=\((.*)\)\s*$')
+
+
+def called_script(toks: list[str], root: Path | None) -> tuple[str, list[str]] | None:
+    """the repo-relative path of the shell script a command runs (`scripts/x.sh`, `bash scripts/x.sh`) and the
+    arguments it passes, if any"""
+    if root is None or not toks:
+        return None
+    i = 1 if toks[0] in ('bash', 'sh') and len(toks) > 1 else 0
+    m = SCRIPT_CALL.match(toks[i])
+    return (m.group(1), toks[i + 1:]) if m and (root / m.group(1)).is_file() else None
+
+
+HEREDOC = re.compile(r'(?<!<)<<(?!<)-?\s*([\'"]?)([A-Za-z_]\w*)\1')
+FUNC_DEF = re.compile(r'^(\s*)(?:function\s+)?([A-Za-z_][\w-]*)\s*(?:\(\s*\))?\s*\{?\s*$')
+CARGO_TEST = re.compile(r'\bcargo\s+test\b')
+SEPARATORS = (';', '&&', '||', '|', '&', ';;')
+
+
+def _logical_lines(raw: list[str]) -> tuple[list[tuple[int, str]], list[tuple[int, str]]]:
+    """(line number, text) of each command line with its backslash continuations joined, and of each heredoc body
+    line (a heredoc body is data for the command that reads it: it never runs as this script's commands)"""
+    lines: list[tuple[int, str]] = []
+    bodies: list[tuple[int, str]] = []
+    k = 0
+    while k < len(raw):
+        start, buf = k + 1, raw[k]
+        while buf.endswith('\\') and k + 1 < len(raw):
+            k += 1
+            buf = buf[:-1] + ' ' + raw[k].lstrip()
+        k += 1
+        code = '' if buf.lstrip().startswith('#') else buf
+        lines.append((start, code))
+        for m in HEREDOC.finditer(code):
+            while k < len(raw) and raw[k].strip() != m.group(2):
+                bodies.append((k + 1, raw[k]))
+                k += 1
+            k += 1
+    return lines, bodies
+
+
+def _segments(code: str) -> list[tuple[str, list[str]]]:
+    """the commands of a line with the separator before each, split outside quotes (`2>&1` is not a separator)"""
+    code = re.sub(r'\d*>&\d+|&>', '>', code)
+    lex = shlex.shlex(code, posix=True, punctuation_chars=';&|')
+    lex.whitespace_split = True
+    lex.commenters = '#'
+    out: list[tuple[str, list[str]]] = []
+    sep, cur = ';', []
+    for t in lex:
+        if t in SEPARATORS:
+            if cur:
+                out.append((sep, cur))
+            sep, cur = t, []
+        else:
+            cur.append(t)
+    if cur:
+        out.append((sep, cur))
+    return out
+
+
+SET_FLAGS = re.compile(r'^[-+][euxo]+$')
+# the commands known to leave the path to a later cargo test unchanged (allow-list: anything else before a cargo test
+# makes it script_unreadable). Not on it on purpose: cd / pushd (another directory or package), exit / return / exec,
+# set -- / shift / unset (they move "$@"), source / eval, function definitions named like a command (PATH / IFS)
+INERT_HEADS = ('echo', 'printf', ':')
+INERT_DECL = ('export', 'local', 'readonly')
+
+
+def _inert_value(v: str) -> bool:
+    return '$(' not in v and '`' not in v and '<(' not in v
+
+
+def _inert_assignment(t: str) -> bool:
+    name, eq, value = t.partition('=')
+    return bool(eq) and re.fullmatch(r'[A-Za-z_]\w*', name) is not None and name not in ('PATH', 'IFS') \
+        and _inert_value(value)
+
+
+MKTEMP = re.compile(r'^[A-Za-z_]\w*=\$\(mktemp(?:\s+[-\w./${}:]+)*\)$')
+
+
+LITERAL_VALUE = re.compile(r'^(?:[^$`]|\$\{[A-Za-z_]\w*:-[^$`{}]*\})*$')   # a literal, or an env default ${X:-lit}
+
+
+def _rm_path_ok(a: str, assigned: set[str]) -> bool:
+    """rm's path: a literal that is not / or under the home directory, or a variable assigned on the path from a
+    literal or mktemp (optionally with a /suffix)"""
+    m = re.fullmatch(r'\$\{?([A-Za-z_]\w*)\}?(/[^$`]*)?', a)
+    if m:
+        return m.group(1) in assigned
+    return '$' not in a and a not in ('/', '/*') and not a.startswith(('~', '/home', '/Users', '/root'))
+
+
+def _fail_only(toks: list[str], assigned: set[str] = frozenset()) -> bool:
+    """a command whose only effect on the path is that it can fail: under set -e a failure ends the step red (it
+    cannot make the cargo test silently not run, or run with other arguments or elsewhere), so it is admitted after
+    set -e only"""
+    if len(toks) == 1 and MKTEMP.match(toks[0]):
+        return True
+    if not toks or any(not _inert_value(t) for t in toks):
+        return False
+    head, args = toks[0], toks[1:]
+    if head == 'mkdir':
+        return bool(args) and all(a == '-p' or not a.startswith('-') for a in args)
+    if head == 'rm':
+        paths = [a for a in args if not re.fullmatch(r'-[rRf]+', a)]
+        return bool(paths) and all(not a.startswith('-') and _rm_path_ok(a, assigned) for a in paths)
+    if head == 'tee':
+        return all(a in ('-a', '--append') or not a.startswith('-') for a in args)
+    if head == 'trap':
+        return len(args) == 2 and args[1] == 'EXIT'
+    return False
+
+
+def _inert(toks: list[str], set_e: bool = False, assigned: set[str] = frozenset()) -> bool:
+    """the command leaves the path to a later cargo test unchanged: it cannot exit, move the directory, the
+    positional arguments or which cargo runs (failure under set -e fails the step, which is red, not a false run)"""
+    if set_e and _fail_only(toks, assigned):
+        return True
+    k = 0
+    while k < len(toks) and '=' in toks[k] and re.match(r'^[A-Za-z_]\w*=', toks[k]):
+        if not _inert_assignment(toks[k]):
+            return False
+        k += 1
+    rest = toks[k:]
+    if not rest:
+        return True
+    if any(not _inert_value(t) for t in rest):
+        return False
+    head, args = rest[0], rest[1:]
+    if set_e and _fail_only(rest, assigned):
+        return True
+    if head in INERT_HEADS:
+        return True
+    if head in INERT_DECL:
+        return all(_inert_assignment(a) if '=' in a else re.fullmatch(r'-?[A-Za-z_]\w*', a) is not None for a in args)
+    if head == 'set':
+        return bool(args) and all(SET_FLAGS.match(a) or a == 'pipefail' for a in args)
+    return False
+
+
+class _ScriptReader:
+    """reads one called script as bash would run it, as far as it can tell statically: a cargo test counts only where
+    it runs on every pass (the script's top level, or the condition of an if / while / until, which runs once); one
+    inside an if / case / loop body, in a heredoc, after a cd, after an earlier command joined by && or ||, or after a
+    top-level exit is refused (script_unreadable), and so is one in a function no reached call runs"""
+
+    def __init__(self, root, rel, where, package, require_gpu, seen, argv, out):
+        self.root, self.rel, self.package, self.require_gpu = root, rel, package, require_gpu
+        self.seen, self.out = seen | {rel}, out
+        self.here = f'{where} -> {rel}'
+        self.arrays: dict[str, list[str] | None] = {}
+        self.funcs: dict[str, list[tuple[int, str]]] = {}
+        self.called: set[str] = set()
+        self.taint: tuple[int, str] | None = None   # the first command on the path not known to leave it unchanged
+        self.set_e = False                           # set -e in force on the path (reached, before any taint)
+        self.assigned: set[str] = set()              # variables assigned on the path from a literal or mktemp
+        lines, bodies = _logical_lines((root / rel).read_text(encoding='utf-8').split('\n'))
+        for n, text in bodies:
+            if CARGO_TEST.search(text) and not re.search(r'(^|\s)--no-run(\s|$)', text):
+                self.refuse(n, 'is in a heredoc body (data, not a command this script runs)')
+        top = self.split_functions(lines)
+        self.run(top, None if argv is None else list(argv), None, frozenset())
+        for name, body in self.funcs.items():
+            if name not in self.called and any(CARGO_TEST.search(t) and not re.search(r'(^|\s)--no-run(\s|$)', t)
+                                               for _, t in body):
+                self.refuse(body[0][0] if body else 0, f'is in function {name}, which no call the checker reaches runs')
+
+    def refuse(self, n, why):
+        SCRIPT_FINDINGS.append(f'script_unreadable: {self.rel}:{n}: `cargo test` {why}: '
+                               f'the checker cannot tell that this invocation runs')
+
+    def split_functions(self, lines):
+        top: list[tuple[int, str]] = []
+        k = 0
+        while k < len(lines):
+            n, text = lines[k]
+            m = FUNC_DEF.match(text)
+            opens = m and ('(' in text or text.lstrip().startswith('function ')) and (
+                text.rstrip().endswith('{') or (k + 1 < len(lines) and lines[k + 1][1].strip() == '{'))
+            if not opens:
+                top.append((n, text))
+                k += 1
+                continue
+            indent, name = m.group(1), m.group(2)
+            k += 1 if text.rstrip().endswith('{') else 2
+            body = []
+            while k < len(lines) and not re.match(rf'^{re.escape(indent)}\}}\s*$', lines[k][1]):
+                body.append(lines[k])
+                k += 1
+            if k == len(lines):
+                SCRIPT_FINDINGS.append(f'script_unreadable: {self.rel}:{n}: function {name} has no closing brace '
+                                       f'at its own indent: the checker cannot tell where it ends')
+                return top
+            self.funcs[name] = body
+            k += 1
+        return top
+
+    def run(self, lines, argv, reason, active):
+        stack: list[str] = []
+        for n, text in lines:
+            m = ARRAY.match(text)
+            if m:
+                if not _inert_value(m.group(2)):
+                    self.taint = self.taint or (n, m.group(1) + '=(...)')
+                try:
+                    self.arrays[m.group(1)] = shlex.split(m.group(2))
+                except ValueError:
+                    self.arrays[m.group(1)] = None
+                continue
+            if not text.strip():
+                continue
+            try:
+                segs = _segments(text)
+            except ValueError:
+                if CARGO_TEST.search(text):
+                    self.refuse(n, 'is on a line the checker cannot split into shell words')
+                continue
+            for sep, toks in segs:
+                while toks and (toks[0] in ('then', 'else', 'do', '{', '!', '(', ')')
+                                or (stack and stack[-1] == 'case' and toks[0].endswith(')'))):
+                    toks = toks[1:]
+                if not toks:
+                    continue
+                kw = toks[0]
+                body = any(k != 'brace' for k in stack)
+                why = reason or ('is inside an if / case / loop body' if body else None) \
+                    or ('follows an earlier command joined by && or ||' if sep in ('&&', '||') else None)
+                if kw in ('if', 'while', 'until'):
+                    self.command(n, toks[1:], argv, why, active)
+                    stack.append('if' if kw == 'if' else 'loop')
+                elif kw == 'elif':
+                    self.command(n, toks[1:], argv, reason or 'is inside an if / case / loop body', active)
+                elif kw in ('for', 'select'):
+                    stack.append('loop')
+                elif kw == 'case':
+                    stack.append('case')
+                elif kw in ('fi', 'done', 'esac', '}'):
+                    if stack:
+                        stack.pop()
+                else:
+                    self.command(n, toks, argv, why, active)
+            if text.rstrip().endswith('{') and not FUNC_DEF.match(text):
+                stack.append('brace')
+
+    def command(self, n, toks, argv, why, active):
+        whole = toks
+        while toks and re.match(r'^[A-Za-z_]\w*=', toks[0]):
+            toks = toks[1:]
+        is_cargo_test = len(toks) > 1 and toks[0] == 'cargo' and toks[1] == 'test'
+        if not is_cargo_test and not _inert(whole, self.set_e, self.assigned):
+            # recorded before it runs: a cargo test after it (here or in a later line) is refused
+            mark = (n, ' '.join(whole[:3]))
+        else:
+            mark = None
+        if not toks:
+            self.taint = self.taint or mark
+            if why is None and not self.taint:
+                for t in whole:
+                    name, _, value = t.partition('=')
+                    if LITERAL_VALUE.match(value) or MKTEMP.match(t):
+                        self.assigned.add(name)
+            return
+        if why is None and self.taint and not (toks[0] in self.funcs):
+            why = f'follows `{self.taint[1]}` (line {self.taint[0]}), which is not a command known to leave the path unchanged'
+        head = toks[0]
+        if head in self.funcs:
+            if head in active:
+                return
+            if why is None and not self.taint:
+                self.called.add(head)
+            self.run(self.funcs[head], self.expand(n, toks[1:], argv, strict=False),
+                     why or (f'follows `{self.taint[1]}` (line {self.taint[0]}), which is not a command known to '
+                             f'leave the path unchanged' if self.taint else None), active | {head})
+            return
+        self.taint = self.taint or mark
+        if toks[0] == 'set' and why is None and not self.taint and any(
+                re.fullmatch(r'-[a-z]*e[a-z]*', a) for a in toks[1:]):
+            self.set_e = True
+        sub = called_script(toks, self.root)
+        if sub and sub[0] not in self.seen:
+            _ScriptReader(self.root, sub[0], self.here, self.package, self.require_gpu, self.seen,
+                          self.expand(n, sub[1], argv, strict=False), self.out).reread(why)
+        at = next((i for i in range(len(toks) - 1) if toks[i] == 'cargo' and toks[i + 1] == 'test'), None)
+        if at is None:
+            return
+        if at > 0 and not sub and toks[0] not in ('time', 'env', 'nice', 'command', 'exec'):
+            # the command in front decides whether and how the cargo test runs (xargs, timeout, a function of
+            # another file ...): refused, not guessed
+            self.refuse(n, f'runs behind {toks[0]}, a command the checker does not read')
+            return
+        rest = toks[at + 2:]
+        head_args = rest[:rest.index('--')] if '--' in rest else rest
+        head_args = [a for a in head_args if not a.startswith(('>', '<', '2>', '1>'))]
+        if '--no-run' in head_args:
+            if why is None:
+                self.out.append(Invocation(f'{self.here}:{n}', [], no_run=True))
+            return
+        if why:
+            self.refuse(n, why)
+            return
+        args = self.expand(n, head_args, argv)
+        if args is not None:
+            self.out.append(parse_invocation(f'{self.here}:{n}', args, self.package, self.require_gpu))
+
+    def reread(self, why):
+        # a nested script called from a refused position: its cargo tests inherit the refusal
+        if why is None:
+            return
+        for k in range(len(self.out) - 1, -1, -1):
+            if self.out[k].where.startswith(self.here + ':'):
+                SCRIPT_FINDINGS.append(f'script_unreadable: {self.out[k].where}: `cargo test` is in a script '
+                                       f'called where it {why}')
+                del self.out[k]
+
+    def expand(self, n, toks, argv, strict=True):
+        """the words after expansion; argv None = the arguments of a call the checker could not read. A call's
+        arguments are expanded lazily (strict=False gives None, no finding): only a cargo test that uses them needs them"""
+        out: list[str] = []
+        for t in toks:
+            if t in ('$@', '${@}'):
+                if argv is None:
+                    if strict:
+                        SCRIPT_FINDINGS.append(f'script_unreadable: {self.rel}:{n}: `cargo test` の引数の {t} は、'
+                                               f'読めない引数で呼ばれた呼び出しのもの: この呼び出しが走らせる file と '
+                                               f'feature を数えられない')
+                    return None
+                out += argv
+                continue
+            m = re.fullmatch(r'\$\{([A-Za-z_]\w*)\[@\]\}', t)
+            if m and self.arrays.get(m.group(1)) is not None:
+                out += self.arrays[m.group(1)]
+                continue
+            if '$' in t:
+                if not strict:
+                    return None
+                SCRIPT_FINDINGS.append(f'script_unreadable: {self.rel}:{n}: `cargo test` の引数の {t} を読めない '
+                                       f'(1 行の配列 name=(...) の "${{name[@]}}" と "$@" 以外の展開): '
+                                       f'この呼び出しが走らせる file と feature を数えられない')
+                return None
+            out.append(t)
+        return out
+
+
+def script_invocations(root: Path, rel: str, where: str, package: Package, require_gpu: bool,
+                       seen: frozenset = frozenset(), argv: list[str] | None = None) -> list[Invocation]:
+    """the cargo test invocations a run of a repo script reaches (see _ScriptReader)"""
+    out: list[Invocation] = []
+    _ScriptReader(root, rel, where, package, require_gpu, seen, [] if argv is None else argv, out)
+    return out
+
+
 def _collect_runs(step: list[str], key_indent: int, wd, where: str, package: Package, invs: list,
-                  require_gpu: bool = False) -> None:
+                  require_gpu: bool = False, root: Path | None = None) -> None:
     i = 0
     while i < len(step):
         ln = step[i]
@@ -414,6 +776,14 @@ def _collect_runs(step: list[str], key_indent: int, wd, where: str, package: Pac
                 toks = shlex.split(cmd)
             except ValueError:
                 toks = cmd.split()
+            sub = called_script(toks, root)
+            if sub:
+                if any('$' in a for a in sub[1]):
+                    SCRIPT_FINDINGS.append(f'script_unreadable: {where}: {sub[0]} に渡す引数の $ を読めない')
+                    continue
+                invs += script_invocations(root, sub[0], where, package, require_gpu, argv=sub[1])
+                # a wrapper (`scripts/run_tests.sh N -- cargo test ...`) gets the cargo test as its arguments:
+                # the command's own cargo test is still read below
             for t in range(len(toks) - 1):
                 if toks[t] == 'cargo' and toks[t + 1] == 'test':
                     # a VAR=value prefix on the command sets the env for this command only
@@ -467,6 +837,7 @@ def check(root: Path) -> tuple[list[str], dict]:
     package = load_package(root / 'Cargo.toml')
     files = [scan_test_file(p) for p in sorted((root / 'tests').glob('*.rs'))]
     invs: list[Invocation] = []
+    SCRIPT_FINDINGS.clear()
     wf_dir = root / '.github' / 'workflows'
     for wf in sorted(list(wf_dir.glob('*.yml')) + list(wf_dir.glob('*.yaml'))):
         invs += scan_workflow(wf, package)
@@ -474,12 +845,15 @@ def check(root: Path) -> tuple[list[str], dict]:
     stats = {'files': len(files), 'invocations': len(invs),
              'cfgs': sum(len(f.file_cfgs) + len(f.item_cfgs) for f in files)}
     violations: list[str] = []
+    stats['script_runs'] = sum(1 for i in invs if ' -> ' in i.where)
     if not files:
         violations.append('empty_scan: tests/*.rs が 0 件 (tests/ が無いか、検査器が何も見ていない)')
     if not invs:
         violations.append('empty_scan: push / pull_request で走る `cargo test` が workflow に 0 件')
     if violations:
         return violations, stats
+    # a script line the checker cannot read is a finding of its own, and the comparison still runs without it
+    violations += SCRIPT_FINDINGS
     receipt_suites, rule_problems = gpu_receipt_suites(root)
     violations += rule_problems
     receipt = Invocation(where=f'the GPU receipt ({GPU_RECEIPT_RULE})', args=[], all_features=True, require_gpu=True)
