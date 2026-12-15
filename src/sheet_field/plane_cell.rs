@@ -2507,6 +2507,8 @@ struct CellSheet<'a> {
 
 impl CellSheet<'_> {
     /// The certified record of the groups `gs`, the only function that certifies, or the step that refused it.
+    /// With several readings of an outline pair, no certified reading or more than one is [`Unmade::Outline`], so the
+    /// second try of an extra zero set does not run on such a cell: it splits.
     fn record(&self, gs: &[Group], near: &mut NearCounts) -> Result<PlaneRecord, Unmade> {
         let (lo, hi) = (self.lo, self.hi);
         if gs.len() > MAX_PLANES {
@@ -4082,6 +4084,10 @@ pub(crate) mod tests {
             DVec3::new(-0.3, 0.05, 0.013),
         );
         let half_gs = group(cell_polys(&half, lo, hi), lo, hi);
+        let h = hi.x - lo.x;
+        let bound = margin(h) + position_bound(h);
+        // per way (record outline to the true rims, true rims to the record outline): points compared, largest distance
+        let mut ways = [(0usize, 0.0f64); 2];
         for (ang, on_sheet) in [(15.0, false), (345.0, true)] {
             let mut unread = 0;
             for k in 0..40 {
@@ -4091,6 +4097,7 @@ pub(crate) mod tests {
                 let (faces, rims) = fan(p, DVec3::Z, c, DVec3::Z.cross(c), ang, turn);
                 let gs = group(cell_polys(&faces, lo, hi), lo, hi);
                 assert_eq!(gs.len(), 1);
+                let true_rims = rims;
                 let rims = clip_rims(&rims, lo, hi);
                 let h_min = 0.5 / f64::from(1u32 << D_MAX);
                 assert!(rims.iter().all(|r| (r.b - r.a).length() < margin(h_min)));
@@ -4113,6 +4120,23 @@ pub(crate) mod tests {
                 };
                 let deep = rec.d_b(DVec3::new(-0.2, p.y, p.z));
                 assert_eq!(deep <= 0.0, on_sheet, "{ang} deg at {p}: d_b {deep:e}");
+                for (t, (n, w)) in ways
+                    .iter_mut()
+                    .zip(outline_both_ways(&rec, &true_rims, &faces, lo, hi))
+                {
+                    t.0 += n;
+                    t.1 = t.1.max(w);
+                }
+                // the check's own tooth: the picked rim lines moved by 2m off the sheet are found
+                let mut moved = rec.clone();
+                for r in &mut moved.rims {
+                    r.plane.d -= 2.0 * margin(hi.x - lo.x);
+                }
+                let far = outline_both_ways(&moved, &true_rims, &faces, lo, hi);
+                assert!(
+                    far.iter().any(|&(_, w)| w > bound),
+                    "{ang} deg at {p}: rims moved by 2m not seen {far:?}"
+                );
                 match cell(&half).record(&half_gs, &mut near) {
                     Err(Unmade::Outline(why)) => {
                         assert!(!why.starts_with(REFUSED), "{why}");
@@ -4125,6 +4149,109 @@ pub(crate) mod tests {
             eprintln!("{ang} deg: {unread} of 40 unread");
             assert!(unread >= 5, "{ang} deg: {unread} of 40 unread");
         }
+        eprintln!(
+            "outline to rims {:?}, rims to outline {:?}, bound {bound:e}",
+            ways[0], ways[1]
+        );
+        for (n, w) in ways {
+            assert!(n > 0, "no point compared");
+            assert!(w <= bound, "{w:e} over {bound:e}");
+        }
+    }
+
+    /// The distance from `x` to the segment `a b`, written here apart from the build.
+    fn to_segment(x: DVec3, a: DVec3, b: DVec3) -> f64 {
+        let ab = b - a;
+        let t = ((x - a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0);
+        (x - (a + ab * t)).length()
+    }
+
+    /// A record's outline against the true outline, both ways, on the record's plane (one surface plane), at the
+    /// points of a grid over the box and a finer grid round the corner `rims[0].a`, those in the box:
+    /// (1) where the record and the true sheet disagree (one has the point, the other not; the true sheet is the
+    /// faces), the point's distance to the true rims; such a point lies between the two outlines, so a record outline
+    /// off the true one shows here; (2) for points of the true rims in the box, the least radius (in steps of 1/64 of
+    /// the bound, up to 4 bounds) at which a circle round the point has d_b of both signs.
+    /// Returns per way the points compared and the largest distance.
+    fn outline_both_ways(
+        rec: &PlaneRecord,
+        rims: &[RimSeg],
+        faces: &[Face],
+        lo: DVec3,
+        hi: DVec3,
+    ) -> [(usize, f64); 2] {
+        assert_eq!(rec.planes.len(), 1);
+        let pl = rec.planes[0];
+        let h = hi.x - lo.x;
+        let bound = margin(h) + position_bound(h);
+        let on = |x: f64, y: f64| DVec3::new(x, y, (pl.d - pl.n.x * x - pl.n.y * y) / pl.n.z);
+        let inside = |q: DVec3| (0..3).all(|c| q[c] >= lo[c] && q[c] <= hi[c]);
+        let outside = |q: DVec3| rec.d_b(q) > 0.0;
+        let in_tri = |q: DVec3, f: &Face| {
+            let x = q - f.n * f.n.dot(q - f.v[0]);
+            (0..3).all(|i| {
+                let (a, b) = (f.v[i], f.v[(i + 1) % 3]);
+                (b - a).cross(x - a).dot(f.n) >= 0.0
+            })
+        };
+        let on_sheet = |q: DVec3| faces.iter().any(|f| in_tri(q, f));
+        let mut out = [(0usize, 0.0f64); 2];
+        let c = rims[0].a;
+        let w = 4.0 * bound;
+        for (x0, x1, y0, y1, k) in [
+            (lo.x, hi.x, lo.y, hi.y, 128),
+            (c.x - w, c.x + w, c.y - w, c.y + w, 256),
+        ] {
+            for i in 0..=k {
+                for j in 0..=k {
+                    let q = on(
+                        x0 + (x1 - x0) * f64::from(i) / f64::from(k),
+                        y0 + (y1 - y0) * f64::from(j) / f64::from(k),
+                    );
+                    if !inside(q) {
+                        continue;
+                    }
+                    out[0].0 += 1;
+                    if outside(q) == on_sheet(q) {
+                        let d = rims
+                            .iter()
+                            .map(|r| to_segment(q, r.a, r.b))
+                            .fold(f64::INFINITY, f64::min);
+                        out[0].1 = out[0].1.max(d);
+                    }
+                }
+            }
+        }
+        let u = pl.n.any_orthonormal_vector();
+        let v = pl.n.cross(u);
+        for r in rims {
+            for k in 0..=64 {
+                let x = r.a + (r.b - r.a) * (f64::from(k) / 64.0);
+                if !inside(x) {
+                    continue;
+                }
+                let x = x - pl.n * pl.eval(x);
+                let mut found = 4.0 * bound;
+                for step in 1..=256 {
+                    let rad = bound * f64::from(step) / 64.0;
+                    let (mut neg, mut pos) = (!outside(x), outside(x));
+                    for j in 0..64 {
+                        let (sn, cs) =
+                            alice_det_math::sin_cos64(std::f64::consts::TAU * f64::from(j) / 64.0);
+                        let o = outside(x + (u * cs + v * sn) * rad);
+                        neg |= !o;
+                        pos |= o;
+                    }
+                    if neg && pos {
+                        found = rad;
+                        break;
+                    }
+                }
+                out[1].0 += 1;
+                out[1].1 = out[1].1.max(found);
+            }
+        }
+        out
     }
 
     /// One certified reading is taken, wherever it stands in the list; none or both is no record.
