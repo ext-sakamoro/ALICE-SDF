@@ -13,11 +13,24 @@ use alice_physics::fracture::FractureConfig;
 use alice_physics::phase_change::PhaseChangeConfig;
 use alice_physics::pressure::PressureConfig;
 use alice_physics::sdf_collider::SdfField;
+use alice_physics::sdf_collider::WalledFieldRefusal;
 use alice_physics::thermal::ThermalConfig;
 use alice_sdf::compiled::{eval_compiled, CompiledSdf};
 use alice_sdf::physics_bridge::{sdf_to_physics_field, CompiledSdfField};
 use alice_sdf::prelude::*;
 use alice_sdf::sim_bridge::{attach_physics, simulate_sdf, SimulatedSdf};
+
+/// The simulated field, or the refusal printed and the example ended (a compiled SDF
+/// declares no walls, so the physics side accepts it).
+fn accepted(sim: Result<SimulatedSdf, WalledFieldRefusal>) -> SimulatedSdf {
+    match sim {
+        Ok(sim) => sim,
+        Err(refusal) => {
+            eprintln!("the physics field refused the SDF: {refusal}");
+            std::process::exit(1);
+        }
+    }
+}
 
 fn main() {
     let node = SdfNode::sphere(1.0).smooth_union(SdfNode::box3d(0.4, 1.2, 0.4), 0.2);
@@ -36,7 +49,7 @@ fn main() {
     );
 
     // Simulation modifiers on top.
-    let mut sim = attach_physics(&node, (-2.0, -2.0, -2.0), (2.0, 2.0, 2.0));
+    let mut sim = accepted(attach_physics(&node, (-2.0, -2.0, -2.0), (2.0, 2.0, 2.0)));
     let cold = ThermalConfig {
         ambient_temperature: -30.0,
         ..ThermalConfig::default()
@@ -77,12 +90,14 @@ fn main() {
     assert_eq!(sim.distance(2.0, 0.0, 0.0), base);
 
     // The other constructors.
-    let shared = SimulatedSdf::from_arc(Arc::new(CompiledSdf::compile(&node)));
-    let plain = SimulatedSdf::new(CompiledSdf::compile(&node))
+    let shared = accepted(SimulatedSdf::from_arc(Arc::new(CompiledSdf::compile(
+        &node,
+    ))));
+    let plain = accepted(SimulatedSdf::new(CompiledSdf::compile(&node)))
         .with_bounds((-1.0, -1.0, -1.0), (1.0, 1.0, 1.0));
     println!(
         "simulate_sdf bounds {:?}, with_bounds {:?}, from_arc distance {}",
-        simulate_sdf(&node).bounds(),
+        accepted(simulate_sdf(&node)).bounds(),
         plain.bounds(),
         shared.distance(2.0, 0.0, 0.0)
     );

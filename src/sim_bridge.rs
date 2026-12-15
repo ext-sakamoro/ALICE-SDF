@@ -29,7 +29,7 @@
 //! let compiled = CompiledSdf::compile(&node);
 //!
 //! // Wrap with simulation (bounds auto-estimated or user-provided)
-//! let mut sim = SimulatedSdf::new(compiled);
+//! let mut sim = SimulatedSdf::new(compiled)?;
 //! sim.add_thermal(ThermalConfig::default(), 16);
 //!
 //! // Query modified distance
@@ -41,6 +41,7 @@
 use crate::compiled::CompiledSdf;
 use crate::physics_bridge::CompiledSdfField;
 use alice_physics::sdf_collider::SdfField;
+use alice_physics::sdf_collider::WalledFieldRefusal;
 use alice_physics::sim_modifier::{ModifiedSdf, PhysicsModifier};
 use std::sync::Arc;
 
@@ -70,21 +71,29 @@ impl SimulatedSdf {
     /// Create a new simulated SDF from a compiled SDF.
     ///
     /// Uses default bounds (-5..5). For accurate bounds, use `with_bounds`.
-    pub fn new(compiled: CompiledSdf) -> Self {
+    ///
+    /// # Errors
+    ///
+    /// The refusal of [`ModifiedSdf::new`]: a field that declares walls.
+    pub fn new(compiled: CompiledSdf) -> Result<Self, WalledFieldRefusal> {
         Self::from_arc(Arc::new(compiled))
     }
 
     /// Create from an existing `Arc<CompiledSdf>`.
-    pub fn from_arc(arc: Arc<CompiledSdf>) -> Self {
+    ///
+    /// # Errors
+    ///
+    /// The refusal of [`ModifiedSdf::new`]: a field that declares walls.
+    pub fn from_arc(arc: Arc<CompiledSdf>) -> Result<Self, WalledFieldRefusal> {
         let field = CompiledSdfField::from_arc(Arc::clone(&arc));
-        let modified = ModifiedSdf::new(Box::new(field));
+        let modified = ModifiedSdf::new(Box::new(field))?;
         let e = DEFAULT_HALF_EXTENT;
-        Self {
+        Ok(Self {
             inner: modified,
             compiled: arc,
             bounds_min: (-e, -e, -e),
             bounds_max: (e, e, e),
-        }
+        })
     }
 
     /// Set custom simulation bounds.
@@ -232,7 +241,11 @@ impl SimulatedSdf {
 }
 
 /// Convenience function: create a simulated SDF from an SDF node.
-pub fn simulate_sdf(node: &crate::types::SdfNode) -> SimulatedSdf {
+///
+/// # Errors
+///
+/// The refusal of [`SimulatedSdf::new`].
+pub fn simulate_sdf(node: &crate::types::SdfNode) -> Result<SimulatedSdf, WalledFieldRefusal> {
     let compiled = CompiledSdf::compile(node);
     SimulatedSdf::new(compiled)
 }
@@ -240,6 +253,18 @@ pub fn simulate_sdf(node: &crate::types::SdfNode) -> SimulatedSdf {
 // ============================================================================
 // GPU Mesh + Physics Pipeline
 // ============================================================================
+
+/// Why [`gpu_mesh_with_physics`] returned no bundle.
+#[cfg(feature = "gpu")]
+#[derive(Debug, thiserror::Error)]
+pub enum GpuPhysicsError {
+    /// The GPU marching cubes failed
+    #[error(transparent)]
+    Gpu(#[from] crate::compiled::GpuError),
+    /// The physics field refused the compiled SDF ([`SimulatedSdf::new`])
+    #[error("{0}")]
+    Walled(WalledFieldRefusal),
+}
 
 /// GPU メッシュ生成と物理パイプラインの統合結果。
 #[cfg(feature = "gpu")]
@@ -264,14 +289,15 @@ pub struct GpuPhysicsBundle {
 /// * `mc_config` - GPU MC 設定
 ///
 /// # Errors
-/// GPU MC が失敗した場合にエラーを返す。
+/// GPU MC が失敗した場合 ([`GpuPhysicsError::Gpu`]) と、物理側が SDF を拒んだ場合
+/// ([`GpuPhysicsError::Walled`]) にエラーを返す。
 #[cfg(feature = "gpu")]
 pub fn gpu_mesh_with_physics(
     node: &crate::types::SdfNode,
     bounds_min: glam::Vec3,
     bounds_max: glam::Vec3,
     mc_config: &crate::mesh::gpu_marching_cubes::GpuMarchingCubesConfig,
-) -> Result<GpuPhysicsBundle, crate::compiled::GpuError> {
+) -> Result<GpuPhysicsBundle, GpuPhysicsError> {
     use crate::mesh::gpu_marching_cubes::gpu_marching_cubes;
 
     // GPU MC でメッシュ生成
@@ -279,10 +305,12 @@ pub fn gpu_mesh_with_physics(
 
     // 物理用 CompiledSdf + SimulatedSdf を構築
     let compiled = CompiledSdf::compile(node);
-    let sim = SimulatedSdf::new(compiled).with_bounds(
-        (bounds_min.x, bounds_min.y, bounds_min.z),
-        (bounds_max.x, bounds_max.y, bounds_max.z),
-    );
+    let sim = SimulatedSdf::new(compiled)
+        .map_err(GpuPhysicsError::Walled)?
+        .with_bounds(
+            (bounds_min.x, bounds_min.y, bounds_min.z),
+            (bounds_max.x, bounds_max.y, bounds_max.z),
+        );
 
     Ok(GpuPhysicsBundle { mesh, sim })
 }
@@ -291,13 +319,17 @@ pub fn gpu_mesh_with_physics(
 ///
 /// GPU MC 等で生成済みのメッシュに対して、
 /// 元の SDF ノードから `SimulatedSdf` を後付けで構築する。
+///
+/// # Errors
+///
+/// The refusal of [`SimulatedSdf::new`].
 pub fn attach_physics(
     node: &crate::types::SdfNode,
     bounds_min: (f32, f32, f32),
     bounds_max: (f32, f32, f32),
-) -> SimulatedSdf {
+) -> Result<SimulatedSdf, WalledFieldRefusal> {
     let compiled = CompiledSdf::compile(node);
-    SimulatedSdf::new(compiled).with_bounds(bounds_min, bounds_max)
+    Ok(SimulatedSdf::new(compiled)?.with_bounds(bounds_min, bounds_max))
 }
 
 #[cfg(test)]
@@ -310,7 +342,7 @@ mod tests {
     #[test]
     fn test_simulated_sdf_no_modifiers() {
         let node = SdfNode::sphere(1.0);
-        let sim = simulate_sdf(&node);
+        let sim = simulate_sdf(&node).expect("a compiled SDF field declares no walls");
 
         let d = sim.distance(2.0, 0.0, 0.0);
         assert!((d - 1.0).abs() < 0.01, "No modifiers: d={}", d);
@@ -319,7 +351,7 @@ mod tests {
     #[test]
     fn test_simulated_sdf_with_thermal() {
         let node = SdfNode::sphere(1.0);
-        let mut sim = simulate_sdf(&node);
+        let mut sim = simulate_sdf(&node).expect("a compiled SDF field declares no walls");
 
         let _idx = sim.add_thermal(ThermalConfig::default(), 8);
         assert_eq!(sim.modifier_count(), 1);
@@ -332,7 +364,7 @@ mod tests {
     #[test]
     fn test_simulated_sdf_with_pressure() {
         let node = SdfNode::sphere(1.0);
-        let mut sim = simulate_sdf(&node);
+        let mut sim = simulate_sdf(&node).expect("a compiled SDF field declares no walls");
 
         sim.add_pressure(PressureConfig::default(), 8);
         assert_eq!(sim.modifier_count(), 1);
@@ -347,7 +379,7 @@ mod tests {
     #[test]
     fn test_simulated_sdf_multiple_modifiers() {
         let node = SdfNode::sphere(1.0);
-        let mut sim = simulate_sdf(&node);
+        let mut sim = simulate_sdf(&node).expect("a compiled SDF field declares no walls");
 
         sim.add_thermal(ThermalConfig::default(), 8);
         sim.add_pressure(PressureConfig::default(), 8);
@@ -366,7 +398,8 @@ mod tests {
     #[test]
     fn test_attach_physics() {
         let node = SdfNode::sphere(1.0);
-        let sim = attach_physics(&node, (-3.0, -3.0, -3.0), (3.0, 3.0, 3.0));
+        let sim = attach_physics(&node, (-3.0, -3.0, -3.0), (3.0, 3.0, 3.0))
+            .expect("a compiled SDF field declares no walls");
 
         let (bmin, bmax) = sim.bounds();
         assert_eq!(bmin, (-3.0, -3.0, -3.0));
@@ -380,7 +413,8 @@ mod tests {
     #[test]
     fn test_attach_physics_with_modifiers() {
         let node = SdfNode::sphere(1.0);
-        let mut sim = attach_physics(&node, (-2.0, -2.0, -2.0), (2.0, 2.0, 2.0));
+        let mut sim = attach_physics(&node, (-2.0, -2.0, -2.0), (2.0, 2.0, 2.0))
+            .expect("a compiled SDF field declares no walls");
 
         sim.add_thermal(ThermalConfig::default(), 8);
         assert_eq!(sim.modifier_count(), 1);
@@ -394,6 +428,7 @@ mod tests {
     fn test_simulated_sdf_custom_bounds() {
         let node = SdfNode::sphere(1.0);
         let sim = SimulatedSdf::new(CompiledSdf::compile(&node))
+            .expect("a compiled SDF field declares no walls")
             .with_bounds((-2.0, -2.0, -2.0), (2.0, 2.0, 2.0));
 
         let (bmin, bmax) = sim.bounds();

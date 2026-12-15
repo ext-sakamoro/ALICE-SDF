@@ -108,10 +108,13 @@ fn without_modifiers_the_simulated_field_is_the_compiled_field() {
     let node = scene();
     let compiled = CompiledSdf::compile(&node);
     let sims = [
-        simulate_sdf(&node),
-        SimulatedSdf::new(CompiledSdf::compile(&node)),
-        SimulatedSdf::from_arc(Arc::new(CompiledSdf::compile(&node))),
-        attach_physics(&node, (-2.0, -2.0, -2.0), (2.0, 2.0, 2.0)),
+        simulate_sdf(&node).expect("a compiled SDF field declares no walls"),
+        SimulatedSdf::new(CompiledSdf::compile(&node))
+            .expect("a compiled SDF field declares no walls"),
+        SimulatedSdf::from_arc(Arc::new(CompiledSdf::compile(&node)))
+            .expect("a compiled SDF field declares no walls"),
+        attach_physics(&node, (-2.0, -2.0, -2.0), (2.0, 2.0, 2.0))
+            .expect("a compiled SDF field declares no walls"),
     ];
     let mut compared = 0;
     for sim in &sims {
@@ -143,17 +146,30 @@ fn without_modifiers_the_simulated_field_is_the_compiled_field() {
 fn bounds_are_the_default_or_the_given_ones() {
     let node = SdfNode::sphere(1.0);
     assert_eq!(
-        simulate_sdf(&node).bounds(),
+        simulate_sdf(&node)
+            .expect("a compiled SDF field declares no walls")
+            .bounds(),
         ((-5.0, -5.0, -5.0), (5.0, 5.0, 5.0))
     );
     let b = ((-1.0, -2.0, -3.0), (4.0, 5.0, 6.0));
-    assert_eq!(attach_physics(&node, b.0, b.1).bounds(), b);
-    assert_eq!(simulate_sdf(&node).with_bounds(b.0, b.1).bounds(), b);
+    assert_eq!(
+        attach_physics(&node, b.0, b.1)
+            .expect("a compiled SDF field declares no walls")
+            .bounds(),
+        b
+    );
+    assert_eq!(
+        simulate_sdf(&node)
+            .expect("a compiled SDF field declares no walls")
+            .with_bounds(b.0, b.1)
+            .bounds(),
+        b
+    );
 }
 
 #[test]
 fn each_adder_installs_its_modifier_at_the_returned_index() {
-    let mut sim = simulate_sdf(&scene());
+    let mut sim = simulate_sdf(&scene()).expect("a compiled SDF field declares no walls");
     let added = [
         sim.add_thermal(ThermalConfig::default(), 4),
         sim.add_pressure(PressureConfig::default(), 4),
@@ -194,7 +210,8 @@ fn modifiers_apply_their_closed_form_offsets_in_order() {
         ((thermal.freeze_temperature - thermal.ambient_temperature) * thermal.freeze_rate).min(1.0);
     let expand = pressure.internal_pressure * pressure.expansion_rate;
 
-    let mut sim = attach_physics(&node, (-2.0, -2.0, -2.0), (2.0, 2.0, 2.0));
+    let mut sim = attach_physics(&node, (-2.0, -2.0, -2.0), (2.0, 2.0, 2.0))
+        .expect("a compiled SDF field declares no walls");
     sim.add_thermal(thermal, 6);
     sim.add_erosion(ErosionConfig::default(), 6);
     sim.add_fracture(FractureConfig::default(), 6);
@@ -216,7 +233,7 @@ fn modifiers_apply_their_closed_form_offsets_in_order() {
     assert_eq!(compared, 64);
 
     // Erosion and fracture keep a fresh field unchanged through updates.
-    let mut quiet = simulate_sdf(&node);
+    let mut quiet = simulate_sdf(&node).expect("a compiled SDF field declares no walls");
     quiet.add_erosion(ErosionConfig::default(), 6);
     quiet.add_fracture(FractureConfig::default(), 6);
     for _ in 0..3 {
@@ -250,7 +267,8 @@ impl PhysicsModifier for Grow {
 #[test]
 fn generic_modifiers_are_updated_and_applied() {
     let r = 1.0f32;
-    let mut sim = simulate_sdf(&SdfNode::sphere(r));
+    let mut sim =
+        simulate_sdf(&SdfNode::sphere(r)).expect("a compiled SDF field declares no walls");
     sim.add_modifier(Box::new(Grow { t: 0.0 }));
     assert_eq!(sim.modifier_count(), 1);
     assert_eq!(sim.modifier_mut(0).unwrap().name(), "grow");
@@ -280,14 +298,15 @@ fn generic_modifiers_are_updated_and_applied() {
 #[test]
 fn gpu_mesh_with_physics_is_gpu_mc_plus_attach_physics() {
     use alice_sdf::mesh::gpu_marching_cubes::{gpu_marching_cubes, GpuMarchingCubesConfig};
-    use alice_sdf::sim_bridge::gpu_mesh_with_physics;
+    use alice_sdf::sim_bridge::{gpu_mesh_with_physics, GpuPhysicsError};
 
     let node = scene();
     let (lo, hi) = (Vec3::splat(-2.0), Vec3::splat(2.0));
     let config = GpuMarchingCubesConfig::default();
     let bundle = match gpu_mesh_with_physics(&node, lo, hi, &config) {
         Ok(b) => b,
-        Err(e) => {
+        Err(GpuPhysicsError::Walled(w)) => panic!("a compiled SDF field declares no walls: {w}"),
+        Err(GpuPhysicsError::Gpu(e)) => {
             assert!(
                 std::env::var_os("ALICE_SDF_REQUIRE_GPU").is_none(),
                 "ALICE_SDF_REQUIRE_GPU is set but GPU MC failed: {e}"

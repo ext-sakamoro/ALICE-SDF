@@ -462,7 +462,7 @@ pub mod prelude {
     #[cfg(feature = "physics")]
     pub use crate::sim_bridge::{attach_physics, simulate_sdf, SimulatedSdf};
     #[cfg(all(feature = "physics", feature = "gpu"))]
-    pub use crate::sim_bridge::{gpu_mesh_with_physics, GpuPhysicsBundle};
+    pub use crate::sim_bridge::{gpu_mesh_with_physics, GpuPhysicsBundle, GpuPhysicsError};
     pub use crate::soa::{SoADistances, SoAPoints};
     #[cfg(feature = "svo")]
     pub use crate::svo::{
