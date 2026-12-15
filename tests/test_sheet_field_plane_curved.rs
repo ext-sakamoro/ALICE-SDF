@@ -172,8 +172,25 @@ fn build_boxes(boxes: &[(DVec3, f64)], faces: &[Face], segs: &[RimSeg]) -> (Tall
     (t, t0.elapsed().as_secs_f64())
 }
 
-/// One scene measured under both covers: (surface cells, the S1 tally, the ASKC tally); the build times are printed.
-fn measure(kind: &str, r: f64, mesh: &Mesh) -> (usize, Tally, Tally) {
+/// The boxes of a cover as exact keys (lower corner and size bits): both covers come from one level index, so a cell
+/// both flag has the same key in each.
+type BoxKeys = std::collections::BTreeSet<([u64; 3], u64)>;
+
+fn box_keys(boxes: &[(DVec3, f64)]) -> BoxKeys {
+    boxes
+        .iter()
+        .map(|(lo, h)| {
+            (
+                [lo.x.to_bits(), lo.y.to_bits(), lo.z.to_bits()],
+                h.to_bits(),
+            )
+        })
+        .collect()
+}
+
+/// One scene measured under both covers: (surface cells, the S1 tally and boxes, the ASKC tally and boxes); the build
+/// times are printed.
+fn measure(kind: &str, r: f64, mesh: &Mesh) -> (usize, (Tally, BoxKeys), (Tally, BoxKeys)) {
     let pb = position_bound(f64::from(H));
     let (v, f, rim) = mesh;
     let geom = SheetGeom {
@@ -202,8 +219,12 @@ fn measure(kind: &str, r: f64, mesh: &Mesh) -> (usize, Tally, Tally) {
     let (faces, rsegs) = sheet_faces(&geom).expect("faces");
     // every surface cell (no tolerance is negative), the records' cover and the ASKC cover
     let surface = s_cell_boxes(&geom, &sh, -1.0).len();
-    let (t1, dt1) = build_boxes(&record_s_cell_boxes(&geom, &sh), &faces, &rsegs);
-    let (t0, dt0) = build_boxes(&s_cell_boxes(&geom, &sh, EPS_ASKC), &faces, &rsegs);
+    let (b1, b0) = (
+        record_s_cell_boxes(&geom, &sh),
+        s_cell_boxes(&geom, &sh, EPS_ASKC),
+    );
+    let (t1, dt1) = build_boxes(&b1, &faces, &rsegs);
+    let (t0, dt0) = build_boxes(&b0, &faces, &rsegs);
     let kh = f64::from(H) * f64::from(H) / r / 8.0;
     println!(
         "curved {kind} R {r} (kh^2/8 {kh:.2e}, pb {pb:.2e}): surface cells {surface}; \
@@ -215,23 +236,40 @@ fn measure(kind: &str, r: f64, mesh: &Mesh) -> (usize, Tally, Tally) {
     for e in t1.reasons.iter().chain(&t0.reasons) {
         println!("  error leaf ({kind} R {r}): {e}");
     }
-    (surface, t1, t0)
+    (surface, (t1, box_keys(&b1)), (t0, box_keys(&b0)))
 }
 
-/// The sweep: per scene, S1 builds no error leaf and covers every cell the ASKC cover does, and cells are built.
+/// The sweep: per scene, S1 builds no error leaf and covers every cell the ASKC cover does (the sets, not only the
+/// counts), S1 flags cells the ASKC cover leaves out where only S1 can (R >= 20, below), and cells are built.
 fn sweep(scenes: &[(&str, f64, Mesh)]) {
     let mut errors = 0usize;
     let mut compared = [0usize; 2];
     let mut rows = Vec::new();
     for (kind, r, mesh) in scenes {
-        let (surface, t1, t0) = measure(kind, *r, mesh);
-        // the records' bound is below eps, so every ASKC s cell is an S1 s cell
-        assert!(
-            t1.cells >= t0.cells,
-            "{kind} R {r}: S1 covers fewer cells ({}) than eps {EPS_ASKC} ({})",
-            t1.cells,
-            t0.cells
+        let (surface, (t1, k1), (t0, k0)) = measure(kind, *r, mesh);
+        // the records' bound pb(h) is below eps, so every ASKC s cell is an S1 s cell: the ASKC set is a subset
+        let missing = k0.difference(&k1).count();
+        assert_eq!(
+            missing,
+            0,
+            "{kind} R {r}: {missing} of the {} eps {EPS_ASKC} s cells are not S1 s cells",
+            k0.len()
         );
+        assert_eq!(
+            (k1.len(), k0.len()),
+            (t1.cells, t0.cells),
+            "{kind} R {r}: boxes vs cells built"
+        );
+        // at R 20 a cell's deviation from its plane, kh^2/8 = h^2/(8R) = 5.6e-4, is above pb(h) = 4.09e-4 and below
+        // eps: S1 flags cells the ASKC cover does not (a cover built at eps in place of pb(h) gives equal sets: red)
+        if *r >= 20.0 {
+            assert!(
+                k1.len() > k0.len(),
+                "{kind} R {r}: S1 flags {} cells, eps {EPS_ASKC} {} (S1 must flag more)",
+                k1.len(),
+                k0.len()
+            );
+        }
         errors += t1.errors + t0.errors;
         compared[0] += t1.cells;
         compared[1] += t0.cells;
