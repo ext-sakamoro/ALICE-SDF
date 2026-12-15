@@ -143,6 +143,101 @@ fn crosses_in(t1: [DVec3; 3], t2: [DVec3; 3], lo: DVec3, hi: DVec3) -> bool {
     seg_meets_box(q, r, lo, hi)
 }
 
+/// Faces by their box on a grid of the smallest record cell edge `cell_e` (the key box), for the crossing count.
+///
+/// The faces are held on a coarse grid of 2^shift keys a side, sized to the faces' typical key extent, so a face sits
+/// in a few coarse cells however small the record cells are (one bucket per key filled the memory on the finest
+/// sheets). A query keeps the faces whose key box meets its own, the set a bucket per key gives.
+struct FaceIndex {
+    cell_e: f64,
+    shift: i32,
+    boxes: Vec<(glam::IVec3, glam::IVec3)>,
+    buckets: std::collections::HashMap<glam::IVec3, Vec<usize>>,
+}
+
+impl FaceIndex {
+    fn new(tris: impl Iterator<Item = [DVec3; 3]>, cell_e: f64) -> Self {
+        let key = |x: DVec3| (x / cell_e).floor().as_ivec3();
+        let boxes: Vec<(glam::IVec3, glam::IVec3)> = tris
+            .map(|v| (key(v[0].min(v[1]).min(v[2])), key(v[0].max(v[1]).max(v[2]))))
+            .collect();
+        let mut ext: Vec<i32> = boxes.iter().map(|(a, b)| (*b - *a).max_element()).collect();
+        ext.sort_unstable();
+        let typical = ext.get(ext.len() / 2).copied().unwrap_or(0).max(1);
+        // 2^shift > typical, so a typical face spans at most 2 coarse cells a side
+        let shift = (32 - typical.unsigned_abs().leading_zeros()).min(30) as i32;
+        let mut buckets: std::collections::HashMap<glam::IVec3, Vec<usize>> =
+            std::collections::HashMap::new();
+        for (fi, (a, b)) in boxes.iter().enumerate() {
+            let (ca, cb) = (*a >> shift, *b >> shift);
+            for x in ca.x..=cb.x {
+                for y in ca.y..=cb.y {
+                    for z in ca.z..=cb.z {
+                        buckets
+                            .entry(glam::IVec3::new(x, y, z))
+                            .or_default()
+                            .push(fi);
+                    }
+                }
+            }
+        }
+        Self {
+            cell_e,
+            shift,
+            boxes,
+            buckets,
+        }
+    }
+
+    /// The faces whose key box meets the key box of [lo, hi), sorted and without repeats. The query box is half-open:
+    /// a face lying in the plane x = hi has its key box start at the next key, so it belongs to the cell above.
+    fn faces_in(&self, lo: DVec3, hi: DVec3) -> Vec<usize> {
+        let key = |x: DVec3| (x / self.cell_e).floor().as_ivec3();
+        let (a, b) = (key(lo), key(hi - DVec3::splat(self.cell_e * 1e-9)));
+        let (ca, cb) = (a >> self.shift, b >> self.shift);
+        let mut fs: Vec<usize> = Vec::new();
+        for x in ca.x..=cb.x {
+            for y in ca.y..=cb.y {
+                for z in ca.z..=cb.z {
+                    if let Some(v) = self.buckets.get(&glam::IVec3::new(x, y, z)) {
+                        fs.extend(v);
+                    }
+                }
+            }
+        }
+        fs.sort_unstable();
+        fs.dedup();
+        fs.retain(|&fi| {
+            let (fa, fb) = self.boxes[fi];
+            fa.cmple(b).all() && fb.cmpge(a).all()
+        });
+        fs
+    }
+}
+
+/// Whether two faces of the index that share no vertex cross inside the box lo..hi.
+fn cell_has_crossing(
+    idx: &FaceIndex,
+    faces: &[[u32; 3]],
+    verts: &[DVec3],
+    lo: DVec3,
+    hi: DVec3,
+) -> bool {
+    let fs = idx.faces_in(lo, hi);
+    let tri = |i: usize| faces[i].map(|k| verts[k as usize]);
+    for (i, &fa) in fs.iter().enumerate() {
+        for &fb in &fs[i + 1..] {
+            if faces[fa].iter().any(|k| faces[fb].contains(k)) {
+                continue;
+            }
+            if crosses_in(tri(fa), tri(fb), lo, hi) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Whether the closed segment a..b meets the closed box lo..hi (slab test).
 fn seg_meets_box(a: DVec3, b: DVec3, lo: DVec3, hi: DVec3) -> bool {
     let d = b - a;
@@ -421,79 +516,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             askc_cells += n;
             askc_refs += r;
         }
-        // faces by their box on a grid of the smallest record cell edge (the key box), for the crossing count; the
-        // faces are held on a coarse grid of 2^shift keys a side, sized to the faces' typical key extent, so a face
-        // sits in a few coarse cells however small the record cells are (one bucket per key filled the memory on the
-        // finest sheets); a query keeps the faces whose key box meets its own, the set a bucket per key gives
         let cell_e = cells
             .iter()
             .map(|c| c.hi.x - c.lo.x)
             .fold(f64::INFINITY, f64::min);
-        let key = |x: DVec3| (x / cell_e).floor().as_ivec3();
-        let boxes: Vec<(glam::IVec3, glam::IVec3)> = faces
-            .iter()
-            .map(|f| {
-                let v = f.map(|i| verts[i as usize]);
-                (key(v[0].min(v[1]).min(v[2])), key(v[0].max(v[1]).max(v[2])))
-            })
-            .collect();
-        let mut ext: Vec<i32> = boxes.iter().map(|(a, b)| (*b - *a).max_element()).collect();
-        ext.sort_unstable();
-        let typical = ext.get(ext.len() / 2).copied().unwrap_or(0).max(1);
-        // 2^shift > typical, so a typical face spans at most 2 coarse cells a side
-        let shift = (32 - typical.unsigned_abs().leading_zeros()).min(30) as i32;
-        let mut buckets: std::collections::HashMap<glam::IVec3, Vec<usize>> =
-            std::collections::HashMap::new();
-        for (fi, (a, b)) in boxes.iter().enumerate() {
-            let (ca, cb) = (*a >> shift, *b >> shift);
-            for x in ca.x..=cb.x {
-                for y in ca.y..=cb.y {
-                    for z in ca.z..=cb.z {
-                        buckets
-                            .entry(glam::IVec3::new(x, y, z))
-                            .or_default()
-                            .push(fi);
-                    }
-                }
-            }
-        }
-        // the faces whose key box meets the key box of [lo, hi), sorted and without repeats
-        let faces_in = |lo: DVec3, hi: DVec3| -> Vec<usize> {
-            let (a, b) = (key(lo), key(hi - DVec3::splat(cell_e * 1e-9)));
-            let (ca, cb) = (a >> shift, b >> shift);
-            let mut fs: Vec<usize> = Vec::new();
-            for x in ca.x..=cb.x {
-                for y in ca.y..=cb.y {
-                    for z in ca.z..=cb.z {
-                        if let Some(v) = buckets.get(&glam::IVec3::new(x, y, z)) {
-                            fs.extend(v);
-                        }
-                    }
-                }
-            }
-            fs.sort_unstable();
-            fs.dedup();
-            fs.retain(|&fi| {
-                let (fa, fb) = boxes[fi];
-                fa.cmple(b).all() && fb.cmpge(a).all()
-            });
-            fs
-        };
-        let cross_in = |lo: DVec3, hi: DVec3| -> bool {
-            let fs = faces_in(lo, hi);
-            let tri = |i: usize| faces[i].map(|k| verts[k as usize]);
-            for (i, &fa) in fs.iter().enumerate() {
-                for &fb in &fs[i + 1..] {
-                    if faces[fa].iter().any(|k| faces[fb].contains(k)) {
-                        continue;
-                    }
-                    if crosses_in(tri(fa), tri(fb), lo, hi) {
-                        return true;
-                    }
-                }
-            }
-            false
-        };
+        let idx = FaceIndex::new(faces.iter().map(|f| f.map(|i| verts[i as usize])), cell_e);
+        let faces_in = |lo: DVec3, hi: DVec3| idx.faces_in(lo, hi);
+        let cross_in = |lo: DVec3, hi: DVec3| cell_has_crossing(&idx, &faces, &verts, lo, hi);
         let part: Tally = cells
             .par_iter()
             .map(|c| {
@@ -726,5 +755,64 @@ mod group_count_tests {
         // a box off the mesh
         let (lo, hi) = b(DVec3::new(5.0, 5.0, 5.0), 0.01);
         assert_eq!(plane_groups(&tris, lo, hi), 0);
+    }
+}
+
+#[cfg(test)]
+mod face_index_tests {
+    use super::*;
+
+    fn v(x: f64, y: f64, z: f64) -> DVec3 {
+        DVec3::new(x, y, z)
+    }
+
+    fn index(tris: &[[DVec3; 3]]) -> (FaceIndex, Vec<[u32; 3]>, Vec<DVec3>) {
+        let verts: Vec<DVec3> = tris.iter().flatten().copied().collect();
+        let faces: Vec<[u32; 3]> = (0..tris.len() as u32)
+            .map(|i| [3 * i, 3 * i + 1, 3 * i + 2])
+            .collect();
+        (FaceIndex::new(tris.iter().copied(), 1.0), faces, verts)
+    }
+
+    // cells [0, 1]^3 and [1, 2] x [0, 1]^2 share the plane x = 1 and, with shift 1, one coarse cell. Face 0 lies in
+    // that plane; face 1 lies in z = 0.4 across it, and its interior crosses face 0 on the segment x = 1, z = 0.4,
+    // y in [0.4, 0.56]. The crossing is on the shared plane: the half-open query gives it to the upper cell only. A
+    // query that keeps every face of its coarse cell (no key-box filter) would count it in the lower cell as well
+    #[test]
+    fn a_crossing_on_the_shared_plane_belongs_to_the_upper_cell_only() {
+        let tris = [
+            [v(1.0, 0.1, 0.1), v(1.0, 0.9, 0.1), v(1.0, 0.5, 0.9)],
+            [v(0.6, 0.4, 0.4), v(1.4, 0.4, 0.4), v(0.9, 0.6, 0.4)],
+        ];
+        let (idx, faces, verts) = index(&tris);
+        assert_eq!(idx.shift, 1);
+        let (lo, mid, hi) = (DVec3::ZERO, v(1.0, 1.0, 1.0), v(2.0, 1.0, 1.0));
+        let (up_lo, up_hi) = (v(1.0, 0.0, 0.0), hi);
+        assert_eq!(idx.faces_in(lo, mid), vec![1]);
+        assert_eq!(idx.faces_in(up_lo, up_hi), vec![0, 1]);
+        // the pair crosses inside either closed box, so only the face set decides the owner
+        assert!(
+            crosses_in(tris[0], tris[1], lo, mid) && crosses_in(tris[0], tris[1], up_lo, up_hi)
+        );
+        assert!(!cell_has_crossing(&idx, &faces, &verts, lo, mid));
+        assert!(cell_has_crossing(&idx, &faces, &verts, up_lo, up_hi));
+    }
+
+    // probe: two faces that both straddle x = 1 and cross on a segment lying in x = 1 (face 1 in z = 0.4, face 2 in
+    // z = x - 0.6); both cells hold both faces, and the closed box test meets the segment from both sides
+    #[test]
+    fn probe_a_crossing_in_the_plane_from_two_straddling_faces() {
+        let tris = [
+            [v(0.6, 0.4, 0.4), v(1.4, 0.4, 0.4), v(0.9, 0.6, 0.4)],
+            [v(0.7, 0.3, 0.1), v(1.3, 0.45, 0.7), v(0.7, 0.6, 0.1)],
+        ];
+        let (idx, faces, verts) = index(&tris);
+        let lower = cell_has_crossing(&idx, &faces, &verts, DVec3::ZERO, v(1.0, 1.0, 1.0));
+        let upper = cell_has_crossing(&idx, &faces, &verts, v(1.0, 0.0, 0.0), v(2.0, 1.0, 1.0));
+        eprintln!(
+            "PROBE_PLANE lower={lower} upper={upper} faces_lower={:?} faces_upper={:?}",
+            idx.faces_in(DVec3::ZERO, v(1.0, 1.0, 1.0)),
+            idx.faces_in(v(1.0, 0.0, 0.0), v(2.0, 1.0, 1.0))
+        );
     }
 }
