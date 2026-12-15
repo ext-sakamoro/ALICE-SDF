@@ -6,12 +6,12 @@ _Generated from `tests/*.rs` (no timestamp: the file changes only when its conte
 
 | Category | Count |
 |----------|-------|
-| 🟢 Not ignored | 1658 |
+| 🟢 Not ignored | 1659 |
 | 🔴 Red by design | 9 |
 | ⏱ Gated (runtime / diagnostic / manual) | 11 |
 | ⚪ Pending (bare `#[ignore]`) | 0 |
 | 🟠 Known defect in one arm (the test runs) | 2 |
-| **Total** | **1678** |
+| **Total** | **1679** |
 
 `Not ignored` means only that the test carries no `#[ignore]`: this report does not run it.
 CI's `cargo test` is what says whether it passes.
@@ -58,7 +58,7 @@ Run them with `python3 scripts/run_ignored.py` or `cargo test --release -- --ign
 - `this_crate_writes_what_the_alembic_library_writes_for_the_same_mesh` (test_alembic_oracle.rs) — needs the Alembic library programs of tests/oracle (the alembic-oracle CI job)
 - `write_bincode1_fixtures` (test_bincode1_fixtures.rs) — writes tests/fixtures/bincode1; run only to capture
 
-## 🟢 Not ignored (1658)
+## 🟢 Not ignored (1659)
 
 Per-file counts (the test names are in `tests/`):
 
@@ -73,10 +73,10 @@ Per-file counts (the test names are in `tests/`):
 | `test_live_sdf_oracle.rs` | 21 |
 | `test_lod_nanite_meshlet_oracle.rs` | 21 |
 | `test_loft_curve_oracle.rs` | 21 |
+| `test_sheet_field_plane_march.rs` | 21 |
 | `test_smooth_ops_oracle.rs` | 21 |
 | `test_tight_aabb_fold_oracle.rs` | 21 |
 | `test_loft_oracle.rs` | 20 |
-| `test_sheet_field_plane_march.rs` | 20 |
 | `test_grid_warp_oracle.rs` | 18 |
 | `test_shape_analysis_oracle.rs` | 18 |
 | `test_validity_gap.rs` | 18 |
