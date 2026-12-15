@@ -18,7 +18,7 @@ use std::fmt::Write as _;
 use alice_sdf::sheet_field::build::{level_from_fn, sheet};
 use alice_sdf::sheet_field::kink::KinkSheet;
 use alice_sdf::sheet_field::kink_build::SheetGeom;
-use alice_sdf::sheet_field::plane_cell::{build_cell, Built, Combine, RimSide};
+use alice_sdf::sheet_field::plane_cell::{build_cell_counted, Built, Combine, RimSide, D_MAX};
 use alice_sdf::sheet_field::plane_file::{
     sheet_cells, sheet_faces, write_aspl, AsplFile, AsplSheet, SheetCell,
 };
@@ -257,7 +257,7 @@ fn with_doubled_plane(cells: &mut [SheetCell]) -> (usize, usize, usize) {
 /// `cells` with up to 4 more: boxes no face crosses whose build is a record with a surface plane on rim side Outside
 /// (the rim plane lies past the box's offset range). The sheet's own cover reaches only cells within that range, so
 /// side Outside is in no scene's file otherwise; the law evaluates a record whatever cell holds it, and each added
-/// record is the builder's own output for its box (`build_cell` with the sheet's rim segments, as `sheet_cells` builds
+/// record is the builder's own output for its box (`build_cell_counted` with the sheet's rim segments, as `sheet_cells` builds
 /// a rim-cover cell).
 fn with_outside_cover(geom: &SheetGeom, sh: &Sheet, cells: Vec<SheetCell>) -> Vec<SheetCell> {
     let (faces, segs) = sheet_faces(geom).expect("faces");
@@ -289,7 +289,7 @@ fn with_outside_cover(geom: &SheetGeom, sh: &Sheet, cells: Vec<SheetCell>) -> Ve
             if crossed {
                 continue;
             }
-            let built = build_cell(&[], &segs, lo, hi, 0);
+            let built = build_cell_counted(&[], &segs, lo, hi, 0, D_MAX).0;
             if matches!(&built, Built::Record(r) if r.rim_combine.contains(&RimSide::Outside)) {
                 out.push(SheetCell {
                     level: 0,

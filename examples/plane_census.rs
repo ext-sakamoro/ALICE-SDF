@@ -14,7 +14,9 @@ use alice_sdf::sheet_field::kink::{CELL_DB, CELL_S};
 use alice_sdf::sheet_field::kink_build::{
     kink_sheet, record_s_cell_boxes, s_cell_boxes, SheetGeom,
 };
-use alice_sdf::sheet_field::plane_cell::{build_cell_to, child_box, Built, Face, RimSeg, D_MAX};
+use alice_sdf::sheet_field::plane_cell::{
+    build_cell_counted, child_box, Built, Face, RimSeg, D_MAX,
+};
 use alice_sdf::sheet_field::plane_file::{sheet_cells_to, sheet_faces};
 use alice_sdf::sheet_field::stream::AshfIndex;
 use glam::DVec3;
@@ -128,7 +130,7 @@ fn build_boxes(
                 .filter(|r| r.a.min(r.b).cmple(hi).all() && r.a.max(r.b).cmpge(lo).all())
                 .copied()
                 .collect();
-            let built = build_cell_to(&near, &rs, lo, hi, 0, d_max);
+            let built = build_cell_counted(&near, &rs, lo, hi, 0, d_max).0;
             let mut t = Tally {
                 cells: 1,
                 ..Tally::default()

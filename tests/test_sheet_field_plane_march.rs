@@ -19,7 +19,7 @@ use alice_sdf::sheet_field::build::{level_from_fn, sheet};
 use alice_sdf::sheet_field::kink::{KinkFile, KinkSheet};
 use alice_sdf::sheet_field::kink_build::{kink_sheet, write_askc, SheetGeom};
 use alice_sdf::sheet_field::plane_cell::{
-    build_cell, child_box, Built, Face, PlaneRecord, D_B_OUTSIDE, EPS_SEAM,
+    build_cell_counted, child_box, Built, Face, PlaneRecord, D_B_OUTSIDE, D_MAX, EPS_SEAM,
 };
 use alice_sdf::sheet_field::plane_file::{sheet_cells, write_aspl, AsplFile, AsplSheet};
 use alice_sdf::sheet_field::plane_march::{
@@ -317,7 +317,7 @@ fn tree_value_on_a_split_tree_is_the_brute_force_leaf() {
     .map(|v| v + t);
     let faces: Vec<Face> = (0..4).map(|i| Face::new(t, c[i], c[(i + 1) % 4])).collect();
     let (lo, hi) = (DVec3::splat(-0.05), DVec3::splat(0.05));
-    let tree = build_cell(&faces, &[], lo, hi, 0);
+    let tree = build_cell_counted(&faces, &[], lo, hi, 0, D_MAX).0;
     let st = tree.stats();
     assert!(st.errors == 0 && st.depth >= 1, "{st:?}");
     let mut all = Vec::new();
