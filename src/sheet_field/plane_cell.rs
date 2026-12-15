@@ -29,7 +29,7 @@
 //!    certificate also cross-checks the choice: the combines of the same planes that certify must all be one function,
 //!    else split. Two combines are one function when they pick the same plane on every ordering of the planes' values
 //!    that holds on a part of the cell with nonempty interior (`certifying_functions`), with no comparison of values;
-//!    an ordering within m of empty refuses the cell.
+//!    an ordering within m of empty whose two picks can differ by more than m splits the cell.
 //!
 //! Before 3-5, a pair of groups whose edge line has 3 or 4 half-sheets (a junction, a crossing) sharing a stretch longer
 //! than how far the line's place is uncertain is refused at once: no record represents it and no split separates it.
@@ -66,15 +66,15 @@ fn box_margin(lo: DVec3, hi: DVec3) -> f64 {
     margin(max_el(hi - lo))
 }
 
-/// Near orderings of a build: seen by [`orderings_in_box`], resolved (B + [`R_PICK`] <= m) and refused by
-/// [`same_function`]. A value the build fills and returns: two builds never share it.
+/// Near orderings of a build: seen by [`orderings_in_box`], resolved (B + [`R_PICK`] <= m) and refused (the cell
+/// splits) by [`same_function`]. A value the build fills and returns: two builds never share it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct NearCounts {
     /// Near orderings seen.
     pub seen: usize,
     /// Near orderings where the two picks agree within the margin.
     pub resolved: usize,
-    /// Near orderings that refused the cell.
+    /// Near orderings where the two picks can differ by more than the margin: the cell is not certified and splits.
     pub refused: usize,
 }
 
@@ -104,7 +104,8 @@ pub struct JunctionCounts {
     pub certify_splits: usize,
     /// The largest ratio, over the build's records and their planes, of the f64 evaluation error bound
     /// [`eval_error_bound`] at the cell's farthest corner to a quarter of the cell's margin m(h) (0 when no record).
-    /// Below 1 the evaluation of `n . x - d` in f64 stays within m(h) / 4, as the position bound does.
+    /// Counted, not a gate: below 1 the evaluation of `n . x - d` in f64 stays within m(h) / 4, as the position bound
+    /// does; nothing refuses a build above 1.
     pub eval_floor_ratio: f64,
 }
 
@@ -1465,8 +1466,9 @@ fn within_margin(d: f64, m: f64, r: f64) -> bool {
 /// Whether two combines are one function on the box ([`orderings_in_box`]): they pick the same plane on every held
 /// ordering, and on every near ordering where they pick different planes i and j, B = [`pick_distance`] satisfies
 /// B + [`R_PICK`] <= m (the two agree within the certificate's margin there, so the alternative adds no error to the
-/// emitted combine). A near ordering with B + R_PICK > m is an Err: the cell is refused, as it cannot tell the two
-/// functions apart within its margin.
+/// emitted combine). A near ordering with B + R_PICK > m is an Err and the cell splits: it cannot tell the two
+/// functions apart within its margin, but the near ordering holds only on a sliver of the cell, a child away from the
+/// sliver sees it held or not at all, and m(h) shrinks with h.
 fn same_function(
     a: Combine,
     b: Combine,
@@ -1495,7 +1497,7 @@ fn same_function(
         if !within_margin(d, m, r_pick(lo, hi)) {
             nc.refused += 1;
             return Err(format!(
-                "{REFUSED}on the ordering {r:?}, within {m:e} of empty in the cell, planes {i} and {j} are up to {d:e} apart"
+                "on the ordering {r:?}, within {m:e} of empty in the cell, planes {i} and {j} are up to {d:e} apart"
             ));
         }
         nc.resolved += 1;
@@ -3727,7 +3729,9 @@ pub(crate) mod tests {
     // oracle (closed form): a flat face z = c through a depth-6 cell of h = 0.25 at x, y, z = 800 (part coordinates in
     // mm). h6 = 0.25 / 64, m = 5.5e-3 h6 = 2.1484375e-5, m / 4 = 5.37109375e-6. The farthest corner is 800 + h6 on each
     // axis, |x| = sqrt(3) (800 + h6) = 1385.647...; |n| = 1 and |d| = c = 800 + h6 / 2. gamma_6 = 6.661e-16, so the bound
-    // is 6.661e-16 x (1385.647 + 800.002) = 1.4559e-12 and the ratio 2.7106e-7: far below 1, the margin holds in f64
+    // is 6.661e-16 x (1385.647 + 800.002) = 1.4559e-12 and the ratio 2.7106e-7: far below 1, the margin holds in f64.
+    // The equality below re-derives the code's own formula at the stored plane, so it pins the wiring (the ratio is
+    // taken at the farthest corner, over m / 4), not the bound; only the claim ratio < 1 is independent of the code
     #[test]
     fn the_f64_evaluation_error_stays_under_a_quarter_margin_at_part_coordinates() {
         let h6 = 0.25 / 64.0;
