@@ -362,6 +362,79 @@ class OutputEncodingTest(unittest.TestCase):
         self.assertIn('ci-test-coverage:', r.stdout.decode('utf-8'))
 
 
+ITEM_OFF = '#[test]\nfn a() {\n    #[cfg(not(feature = "cli"))]\n    let _ = 1;\n}\n'
+LANE_OFF = 't=(--test x)\ncargo test --no-fail-fast --no-default-features "${t[@]}" -- --nocapture 2>&1 | tee "$out/off.log"\n'
+
+
+class ScriptLaneTest(unittest.TestCase):
+    """run: steps that call a repo script: the script's cargo test lines count as the step's (scripts/x.sh)."""
+
+    def run_case(self, wf, scripts):
+        r = Repo({'x': ITEM_OFF}, wf)
+        self.addCleanup(r.close)
+        (r.root / 'scripts').mkdir()
+        for name, body in scripts.items():
+            (r.root / 'scripts' / name).write_text(body, encoding='utf-8')
+        return r.check()
+
+    def kinds(self, violations):
+        return sorted(v.split(':', 1)[0] for v in violations)
+
+    def test_a_called_script_runs_the_off_arm(self):
+        v, stats = self.run_case(workflow('- run: cargo test --tests\n- run: scripts/lane.sh\n'), {'lane.sh': LANE_OFF})
+        self.assertEqual(v, [])
+        self.assertEqual(stats['script_runs'], 1)
+
+    def test_an_uncalled_script_does_not_count(self):
+        v, stats = self.run_case(workflow('- run: cargo test --tests\n'), {'lane.sh': LANE_OFF})
+        self.assertEqual(self.kinds(v), ['unrun_item'])
+        self.assertEqual(stats['script_runs'], 0)
+
+    def test_a_called_script_with_the_wrong_features_does_not_count(self):
+        v, _ = self.run_case(workflow('- run: cargo test --tests\n- run: scripts/lane.sh\n'),
+                             {'lane.sh': 't=(--test x)\ncargo test "${t[@]}"\n'})
+        self.assertEqual(self.kinds(v), ['unrun_item'])
+
+    def test_a_called_script_with_no_cargo_test_compares_nothing(self):
+        v, stats = self.run_case(workflow('- run: scripts/lane.sh\n'), {'lane.sh': 'echo nothing\n'})
+        self.assertEqual(self.kinds(v), ['empty_scan'])
+        self.assertEqual(stats['invocations'], 0)
+
+    def test_an_unreadable_expansion_is_refused_by_name(self):
+        v, _ = self.run_case(workflow('- run: cargo test --tests\n- run: scripts/lane.sh\n'),
+                             {'lane.sh': 'cargo test $FLAGS --test x\n'})
+        self.assertIn('script_unreadable', self.kinds(v))
+        self.assertIn('$FLAGS', [x for x in v if x.startswith('script_unreadable')][0])
+
+    def test_a_bash_call_and_a_nested_script_are_followed(self):
+        v, stats = self.run_case(workflow('- run: cargo test --tests\n- run: bash scripts/outer.sh\n'),
+                                 {'outer.sh': 'set -e\nscripts/lane.sh\n', 'lane.sh': LANE_OFF})
+        self.assertEqual(v, [])
+        self.assertEqual(stats['script_runs'], 1)
+
+    def test_dollar_at_expands_to_the_calling_lines_arguments(self):
+        lane = 'cargo test "$@" -- --nocapture\n'
+        v, stats = self.run_case(workflow('- run: cargo test --tests\n- run: bash scripts/lane.sh --no-default-features --test x\n'),
+                                 {'lane.sh': lane})
+        self.assertEqual(v, [])
+        self.assertEqual(stats['script_runs'], 1)
+        v, _ = self.run_case(workflow('- run: cargo test --tests\n- run: bash scripts/lane.sh --test x\n'), {'lane.sh': lane})
+        self.assertEqual(self.kinds(v), ['unrun_item'])
+
+    def test_a_wrapper_scripts_own_cargo_test_argument_still_counts(self):
+        # scripts/run_tests.sh N -- cargo test ...: the wrapper runs "$@" (no cargo test of its own), the step's
+        # cargo test is the one that runs
+        v, stats = self.run_case(workflow('- run: scripts/run.sh x=1 -- cargo test --no-default-features --test x\n'),
+                                 {'run.sh': 'shift\nshift\n"$@" 2>&1 | tee log\n'})
+        self.assertEqual(v, [])
+        self.assertEqual(stats['invocations'], 1)
+
+    def test_a_no_run_line_runs_nothing_and_is_not_refused(self):
+        v, _ = self.run_case(workflow('- run: cargo test --tests\n- run: scripts/lane.sh\n'),
+                             {'lane.sh': 'list=$(cargo test ${f[@]+"${f[@]}"} --no-default-features --no-run | x)\n'})
+        self.assertEqual(self.kinds(v), ['unrun_item'])
+
+
 class RealRepoTest(unittest.TestCase):
     """実 repo を走査して、0 件で空振りしていないことだけを確かめる (違反の有無は本体の実行が判定する)."""
 

@@ -13,6 +13,11 @@
      その file を走らせる `cargo test` が 1 つ以上ある
 
 CI 側は push / pull_request で起動する .github/workflows/*.yml の `run:` から `cargo test` を読む.
+`run:` が repo の shell script (`scripts/x.sh` / `bash scripts/x.sh` / `sh scripts/x.sh`) を呼ぶ時は、その
+script の `cargo test` も同じ step の呼び出しとして読む (script が呼ぶ script も辿る). script の中の 1 行の
+配列 `name=(a b ...)` は `"${name[@]}"` / `${name[@]}` で、`"$@"` は script を呼んだ行の引数で展開する. それ以外の `$` を `--` より前に含む
+`cargo test` は読めないので、黙って飛ばさず script_unreadable として fail する (`--no-run` を字面で持つ行は
+test を 1 本も走らせないので、残りの引数が読めなくても数え方は変わらない: no_run として数える).
 `working-directory` が repo 直下でない step と、`-p` / `--manifest-path` で別 package を指す
 step は repo 直下の tests/ を走らせないので数えない.
 
@@ -389,7 +394,7 @@ def scan_workflow(path: Path, package: Package) -> list[Invocation]:
                     wd = _working_dir_of(step) or job_wd
                     env = {**job_env, **_env_of(step, item_indent + 2)}
                     _collect_runs(step, item_indent + 2, wd, f'{path.name}:{step_line}', package, invs,
-                                  any(env.get(v) == '1' for v in REQUIRE_VARS))
+                                  any(env.get(v) == '1' for v in REQUIRE_VARS), path.parents[2])
                     s = s2
                 else:
                     s += 1
@@ -397,8 +402,103 @@ def scan_workflow(path: Path, package: Package) -> list[Invocation]:
     return invs
 
 
+# repo scripts called by a run: step: their cargo test lines count as that step's, and a line the parser cannot read
+# is a finding (script_unreadable), never skipped. Filled by _collect_runs, reset by check()
+SCRIPT_FINDINGS: list[str] = []
+SCRIPT_CALL = re.compile(r'^(?:\./)?(scripts/[\w.-]+\.sh)$')
+ARRAY = re.compile(r'^\s*(?:local\s+)?([A-Za-z_]\w*)=\((.*)\)\s*$')
+ARRAY_USE = re.compile(r'"?\$(?:\{([A-Za-z_]\w*)\[@\]\}|\{(@)\}|(@))"?')
+
+
+def called_script(toks: list[str], root: Path | None) -> tuple[str, list[str]] | None:
+    """the repo-relative path of the shell script a command runs (`scripts/x.sh`, `bash scripts/x.sh`) and the
+    arguments it passes, if any"""
+    if root is None or not toks:
+        return None
+    i = 1 if toks[0] in ('bash', 'sh') and len(toks) > 1 else 0
+    m = SCRIPT_CALL.match(toks[i])
+    return (m.group(1), toks[i + 1:]) if m and (root / m.group(1)).is_file() else None
+
+
+def script_invocations(root: Path, rel: str, where: str, package: Package, require_gpu: bool,
+                       seen: frozenset = frozenset(), argv: list[str] | None = None) -> list[Invocation]:
+    """the cargo test invocations of a repo script (and of the repo scripts it calls), one level of arrays expanded"""
+    if rel in seen:
+        return []
+    raw = (root / rel).read_text(encoding='utf-8').split('\n')
+    logical: list[tuple[int, str]] = []      # (first line, the line with its backslash continuations joined)
+    k = 0
+    while k < len(raw):
+        start, buf = k + 1, raw[k]
+        while buf.endswith('\\') and k + 1 < len(raw):
+            k += 1
+            buf = buf[:-1] + ' ' + raw[k].lstrip()
+        logical.append((start, buf))
+        k += 1
+    # "$@" is the arguments of the call that runs this script (a 1-line array of its own, in effect)
+    arrays: dict[str, list[str]] = {'@': list(argv or [])}
+    out: list[Invocation] = []
+    here = f'{where} -> {rel}'
+    for n, line in logical:
+        code = line.split('#', 1)[0] if not line.lstrip().startswith('#') else ''
+        if not code.strip():
+            continue
+        m = ARRAY.match(code)
+        if m:
+            try:
+                arrays[m.group(1)] = shlex.split(m.group(2))
+            except ValueError:
+                arrays[m.group(1)] = None
+            continue
+        for cmd in _commands(code):
+            try:
+                toks = shlex.split(cmd)
+            except ValueError:
+                toks = cmd.split()
+            sub = called_script(toks, root)
+            if sub:
+                if any('$' in a for a in sub[1]):
+                    SCRIPT_FINDINGS.append(f'script_unreadable: {rel}:{n}: {sub[0]} に渡す引数の $ を読めない')
+                    continue
+                out += script_invocations(root, sub[0], here, package, require_gpu, seen | {rel}, sub[1])
+                # a wrapper (`scripts/run_tests.sh N -- cargo test ...`) gets the cargo test as its arguments:
+                # the command's own cargo test is still read below
+            cm = re.search(r'\bcargo\s+test\b(.*)$', cmd)
+            if not cm:
+                continue
+            rest = re.split(r'\s(?:\||2?>)', cm.group(1), maxsplit=1)[0]
+            head = rest.split(' -- ', 1)[0]
+            if re.search(r'(^|\s)--no-run(\s|$)', head):
+                out.append(Invocation(f'{here}:{n}', [], no_run=True))
+                continue
+            bad = None
+
+            def expand(mm):
+                nonlocal bad
+                v = arrays.get(mm.group(1) or mm.group(2) or mm.group(3))
+                if v is None:
+                    bad = mm.group(0)
+                    return ''
+                return ' '.join(shlex.quote(x) for x in v)
+            head = ARRAY_USE.sub(expand, head)
+            if bad is None and '$' in head:
+                bad = re.search(r'\$\S*', head).group(0)
+            if bad is not None:
+                SCRIPT_FINDINGS.append(
+                    f'script_unreadable: {rel}:{n}: `cargo test` の引数の {bad} を読めない (1 行の配列 name=(...) '
+                    f'の "${{name[@]}}" 以外の展開): この呼び出しが走らせる file と feature を数えられない')
+                continue
+            try:
+                args = shlex.split(head)
+            except ValueError:
+                SCRIPT_FINDINGS.append(f'script_unreadable: {rel}:{n}: `cargo test` の引数を shell の語に分けられない')
+                continue
+            out.append(parse_invocation(f'{here}:{n}', args, package, require_gpu))
+    return out
+
+
 def _collect_runs(step: list[str], key_indent: int, wd, where: str, package: Package, invs: list,
-                  require_gpu: bool = False) -> None:
+                  require_gpu: bool = False, root: Path | None = None) -> None:
     i = 0
     while i < len(step):
         ln = step[i]
@@ -414,6 +514,14 @@ def _collect_runs(step: list[str], key_indent: int, wd, where: str, package: Pac
                 toks = shlex.split(cmd)
             except ValueError:
                 toks = cmd.split()
+            sub = called_script(toks, root)
+            if sub:
+                if any('$' in a for a in sub[1]):
+                    SCRIPT_FINDINGS.append(f'script_unreadable: {where}: {sub[0]} に渡す引数の $ を読めない')
+                    continue
+                invs += script_invocations(root, sub[0], where, package, require_gpu, argv=sub[1])
+                # a wrapper (`scripts/run_tests.sh N -- cargo test ...`) gets the cargo test as its arguments:
+                # the command's own cargo test is still read below
             for t in range(len(toks) - 1):
                 if toks[t] == 'cargo' and toks[t + 1] == 'test':
                     # a VAR=value prefix on the command sets the env for this command only
@@ -467,13 +575,15 @@ def check(root: Path) -> tuple[list[str], dict]:
     package = load_package(root / 'Cargo.toml')
     files = [scan_test_file(p) for p in sorted((root / 'tests').glob('*.rs'))]
     invs: list[Invocation] = []
+    SCRIPT_FINDINGS.clear()
     wf_dir = root / '.github' / 'workflows'
     for wf in sorted(list(wf_dir.glob('*.yml')) + list(wf_dir.glob('*.yaml'))):
         invs += scan_workflow(wf, package)
 
     stats = {'files': len(files), 'invocations': len(invs),
              'cfgs': sum(len(f.file_cfgs) + len(f.item_cfgs) for f in files)}
-    violations: list[str] = []
+    violations: list[str] = list(SCRIPT_FINDINGS)
+    stats['script_runs'] = sum(1 for i in invs if ' -> ' in i.where)
     if not files:
         violations.append('empty_scan: tests/*.rs が 0 件 (tests/ が無いか、検査器が何も見ていない)')
     if not invs:
