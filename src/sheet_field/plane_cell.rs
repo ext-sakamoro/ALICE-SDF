@@ -2066,7 +2066,13 @@ const RIM_VERTEX_SIDES: u32 = 8;
 ///
 /// The height of a walked piece over the true faces is bounded by the grouping check only (facet vertices within
 /// `m + pb = t` of the plane, [`certify`]), not by `pb`: what lies outside every region is refused (fail closed).
-fn rim_regions(sheet: &[Face], m: f64, t: f64) -> Vec<Vec<Plane>> {
+///
+/// A face without a normal (collinear corners) gives no region: its side planes would have a zero normal and bound
+/// nothing. Every radius is taken `1e-12` short of its bound, so a corner rounded a few ulps outward stays within `t`.
+///
+/// # Errors
+/// When the vertex polygon's circumradius `a` is not below `t` (`m` too close to `t`): the prism would reach past `t`.
+fn rim_regions(sheet: &[Face], m: f64, t: f64) -> Result<Vec<Vec<Plane>>, String> {
     let key = |v: DVec3| (v.x.to_bits(), v.y.to_bits(), v.z.to_bits());
     let mut uses: std::collections::BTreeMap<_, (u32, usize, usize)> =
         std::collections::BTreeMap::new();
@@ -2078,14 +2084,24 @@ fn rim_regions(sheet: &[Face], m: f64, t: f64) -> Vec<Vec<Plane>> {
             u.0 += 1;
         }
     }
+    const SHORT: f64 = 1.0 - 1.0e-12;
     let a_v = m / (std::f64::consts::PI / f64::from(RIM_VERTEX_SIDES)).cos();
-    let b_v = (t * t - a_v * a_v).max(0.0).sqrt();
+    if a_v.partial_cmp(&t) != Some(std::cmp::Ordering::Less) {
+        return Err(format!(
+            "rim regions: the vertex polygon's circumradius {a_v:e} is not below t = {t:e}"
+        ));
+    }
+    let b_v = (t * t - a_v * a_v).sqrt() * SHORT;
+    let m_v = m * SHORT;
     let mut out = Vec::new();
     for &(count, fi, k) in uses.values() {
         if count != 1 {
             continue;
         }
         let f = &sheet[fi];
+        if f.n == DVec3::ZERO {
+            continue;
+        }
         let (a, b, c) = (f.v[k], f.v[(k + 1) % 3], f.v[(k + 2) % 3]);
         let len = (b - a).length();
         if len == 0.0 {
@@ -2102,7 +2118,7 @@ fn rim_regions(sheet: &[Face], m: f64, t: f64) -> Vec<Vec<Plane>> {
             },
         ];
         // the inscribed k-gon has inradius t cos(pi / k): its sides are the tangents at that radius
-        let r_in = t * (std::f64::consts::PI / f64::from(RIM_EDGE_SIDES)).cos();
+        let r_in = t * (std::f64::consts::PI / f64::from(RIM_EDGE_SIDES)).cos() * SHORT;
         for j in 0..RIM_EDGE_SIDES {
             let th = 2.0 * std::f64::consts::PI * (f64::from(j) + 0.5) / f64::from(RIM_EDGE_SIDES);
             let dir = o * th.cos() + f.n * th.sin();
@@ -2128,13 +2144,13 @@ fn rim_regions(sheet: &[Face], m: f64, t: f64) -> Vec<Vec<Plane>> {
                 let dir = o * th.cos() + u * th.sin();
                 cap.push(Plane {
                     n: dir,
-                    d: dir.dot(v) + m,
+                    d: dir.dot(v) + m_v,
                 });
             }
             out.push(cap);
         }
     }
-    out
+    Ok(out)
 }
 
 /// The parts of the convex piece `q` (in a plane of normal `n`) that no face of `sheet` on the same side is within `t` of.
@@ -2261,7 +2277,7 @@ fn certify_by_plane(
             }
         }
     }
-    let rim = rim_regions(sheet, m, t);
+    let rim = rim_regions(sheet, m, t)?;
     for (i, polys) in facets.iter().enumerate() {
         let n = rec.planes[i].n;
         let z = plane_in_box(&rec.planes[i], lo, hi);
@@ -2908,14 +2924,14 @@ pub(crate) mod tests {
     fn rim_regions_stay_within_t() {
         let (m, t) = (1.0e-3, 1.25e-3);
         let f = Face::new(DVec3::ZERO, DVec3::X, DVec3::Y);
-        let r = rim_regions(&[f], m, t);
+        let r = rim_regions(&[f], m, t).expect("m well below t");
         assert_eq!(r.len(), 9, "3 edge prisms and 2 vertex prisms per edge");
         let at = |x: DVec3| r.iter().any(|q| inside_region(q, x));
         // the inscribed 16-gon has a vertex at angle pi / 16 * 2 * 0 + pi / 16 off each side's normal: vertices sit at
         // angles j * 2 pi / 16 from o, so o itself (j = 0) is a vertex
         let mid = DVec3::new(0.5, 0.0, 0.0);
         assert!(
-            at(mid + DVec3::new(0.0, -t * (1.0 - 1e-12), 0.0)),
+            at(mid + DVec3::new(0.0, -t * (1.0 - 1e-11), 0.0)),
             "the 16-gon vertex at t"
         );
         assert!(!at(mid + DVec3::new(0.0, -1.001 * t, 0.0)), "past t");
@@ -2928,9 +2944,9 @@ pub(crate) mod tests {
         // a corner of the vertex 8-gon at a: between two side normals, at angle pi / 8 off o = -y, toward -x
         let th = std::f64::consts::PI / 8.0;
         let dir = DVec3::new(-th.sin(), -th.cos(), 0.0);
-        let corner = dir * a_v + DVec3::new(0.0, 0.0, b_v * (1.0 - 1e-12));
+        let corner = (dir * a_v + DVec3::new(0.0, 0.0, b_v)) * (1.0 - 1e-11);
         assert!(
-            (corner.length() - t).abs() <= 1e-12 * t,
+            (corner.length() - t).abs() <= 2e-11 * t,
             "corner at {}",
             corner.length()
         );
@@ -2939,6 +2955,43 @@ pub(crate) mod tests {
             !at(dir * a_v + DVec3::new(0.0, 0.0, 1.001 * b_v)),
             "past the vertex prism height"
         );
+    }
+
+    /// A face with collinear corners has no normal: a region built on it would have side planes of zero normal, so
+    /// nothing would bound it across the edge. Beside a proper face, the sliver's edge must give no region: a point
+    /// `10 t` off the sliver's edge, between its end planes and far from the proper face, stays outside every region.
+    #[test]
+    fn a_face_without_a_normal_gives_no_region() {
+        let (m, t) = (1.0e-3, 1.25e-3);
+        let good = Face::new(DVec3::ZERO, DVec3::X, DVec3::Y);
+        let sliver = Face::new(
+            DVec3::new(5.0, 0.0, 0.0),
+            DVec3::new(6.0, 0.0, 0.0),
+            DVec3::new(7.0, 0.0, 0.0),
+        );
+        assert_eq!(sliver.n, DVec3::ZERO, "the corners are collinear");
+        let r = rim_regions(&[good, sliver], m, t).expect("m well below t");
+        assert_eq!(r.len(), 9, "the proper face's regions only");
+        for p in [
+            DVec3::new(5.5, 10.0 * t, 0.0),
+            DVec3::new(5.5, 0.0, 10.0 * t),
+            DVec3::new(6.5, -10.0 * t, 3.0 * t),
+        ] {
+            assert!(
+                !r.iter().any(|q| inside_region(q, p)),
+                "{p} is accepted by a region of the sliver"
+            );
+        }
+    }
+
+    /// The vertex polygon's circumradius is `m / cos(pi / 8) = 1.0824 m`: with `t` below that its corners would lie
+    /// past `t` at any height, so the regions are refused by name instead of clamping the height to 0.
+    #[test]
+    fn a_vertex_polygon_past_t_is_refused() {
+        let f = Face::new(DVec3::ZERO, DVec3::X, DVec3::Y);
+        let e = rim_regions(&[f], 1.0, 1.05).expect_err("a = 1.0824 > t = 1.05");
+        assert!(e.contains("circumradius"), "{e}");
+        assert!(rim_regions(&[f], 1.0, 1.09).is_ok(), "a = 1.0824 < t = 1.09");
     }
 
     /// A fold along the x axis: face A in z = 0 for y in [0, 1] (normal +z), face B from the fold edge at dihedral
