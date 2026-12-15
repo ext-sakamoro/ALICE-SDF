@@ -1414,7 +1414,8 @@ fn layers_within(a: &[Vec<DVec3>], na: DVec3, b: &[Vec<DVec3>], nb: DVec3, t: f6
                 })
             })
             .collect();
-        x.iter().all(|q| not_near_sheet(q, &sheet, n, t, &[]).is_empty())
+        x.iter()
+            .all(|q| not_near_sheet(q, &sheet, n, t, &[]).is_empty())
     };
     covered(a, na, b) && covered(b, nb, a)
 }
@@ -2067,7 +2068,8 @@ const RIM_VERTEX_SIDES: u32 = 8;
 /// `m + pb = t` of the plane, [`certify`]), not by `pb`: what lies outside every region is refused (fail closed).
 fn rim_regions(sheet: &[Face], m: f64, t: f64) -> Vec<Vec<Plane>> {
     let key = |v: DVec3| (v.x.to_bits(), v.y.to_bits(), v.z.to_bits());
-    let mut uses: std::collections::BTreeMap<_, (u32, usize, usize)> = std::collections::BTreeMap::new();
+    let mut uses: std::collections::BTreeMap<_, (u32, usize, usize)> =
+        std::collections::BTreeMap::new();
     for (fi, f) in sheet.iter().enumerate() {
         for k in 0..3 {
             let (a, b) = (key(f.v[k]), key(f.v[(k + 1) % 3]));
@@ -2094,25 +2096,40 @@ fn rim_regions(sheet: &[Face], m: f64, t: f64) -> Vec<Vec<Plane>> {
         let o = if o0.dot(c - a) > 0.0 { -o0 } else { o0 };
         let mut edge = vec![
             Plane { n: u, d: u.dot(b) },
-            Plane { n: -u, d: -u.dot(a) },
+            Plane {
+                n: -u,
+                d: -u.dot(a),
+            },
         ];
         // the inscribed k-gon has inradius t cos(pi / k): its sides are the tangents at that radius
         let r_in = t * (std::f64::consts::PI / f64::from(RIM_EDGE_SIDES)).cos();
         for j in 0..RIM_EDGE_SIDES {
             let th = 2.0 * std::f64::consts::PI * (f64::from(j) + 0.5) / f64::from(RIM_EDGE_SIDES);
             let dir = o * th.cos() + f.n * th.sin();
-            edge.push(Plane { n: dir, d: dir.dot(a) + r_in });
+            edge.push(Plane {
+                n: dir,
+                d: dir.dot(a) + r_in,
+            });
         }
         out.push(edge);
         for v in [a, b] {
             let mut cap = vec![
-                Plane { n: f.n, d: f.n.dot(v) + b_v },
-                Plane { n: -f.n, d: b_v - f.n.dot(v) },
+                Plane {
+                    n: f.n,
+                    d: f.n.dot(v) + b_v,
+                },
+                Plane {
+                    n: -f.n,
+                    d: b_v - f.n.dot(v),
+                },
             ];
             for j in 0..RIM_VERTEX_SIDES {
                 let th = 2.0 * std::f64::consts::PI * f64::from(j) / f64::from(RIM_VERTEX_SIDES);
                 let dir = o * th.cos() + u * th.sin();
-                cap.push(Plane { n: dir, d: dir.dot(v) + m });
+                cap.push(Plane {
+                    n: dir,
+                    d: dir.dot(v) + m,
+                });
             }
             out.push(cap);
         }
@@ -2897,18 +2914,31 @@ pub(crate) mod tests {
         // the inscribed 16-gon has a vertex at angle pi / 16 * 2 * 0 + pi / 16 off each side's normal: vertices sit at
         // angles j * 2 pi / 16 from o, so o itself (j = 0) is a vertex
         let mid = DVec3::new(0.5, 0.0, 0.0);
-        assert!(at(mid + DVec3::new(0.0, -t * (1.0 - 1e-12), 0.0)), "the 16-gon vertex at t");
+        assert!(
+            at(mid + DVec3::new(0.0, -t * (1.0 - 1e-12), 0.0)),
+            "the 16-gon vertex at t"
+        );
         assert!(!at(mid + DVec3::new(0.0, -1.001 * t, 0.0)), "past t");
-        assert!(at(mid + DVec3::new(0.0, -m, 0.5 * t)), "out to m at half height");
+        assert!(
+            at(mid + DVec3::new(0.0, -m, 0.5 * t)),
+            "out to m at half height"
+        );
         let a_v = m / (std::f64::consts::PI / 8.0).cos();
         let b_v = (t * t - a_v * a_v).sqrt();
         // a corner of the vertex 8-gon at a: between two side normals, at angle pi / 8 off o = -y, toward -x
         let th = std::f64::consts::PI / 8.0;
         let dir = DVec3::new(-th.sin(), -th.cos(), 0.0);
         let corner = dir * a_v + DVec3::new(0.0, 0.0, b_v * (1.0 - 1e-12));
-        assert!((corner.length() - t).abs() <= 1e-12 * t, "corner at {}", corner.length());
+        assert!(
+            (corner.length() - t).abs() <= 1e-12 * t,
+            "corner at {}",
+            corner.length()
+        );
         assert!(at(corner), "the vertex prism corner at distance t");
-        assert!(!at(dir * a_v + DVec3::new(0.0, 0.0, 1.001 * b_v)), "past the vertex prism height");
+        assert!(
+            !at(dir * a_v + DVec3::new(0.0, 0.0, 1.001 * b_v)),
+            "past the vertex prism height"
+        );
     }
 
     /// A fold along the x axis: face A in z = 0 for y in [0, 1] (normal +z), face B from the fold edge at dihedral
