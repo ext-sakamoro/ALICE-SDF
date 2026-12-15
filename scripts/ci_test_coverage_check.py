@@ -341,6 +341,29 @@ def _commands(script: str) -> list[str]:
     return out
 
 
+GROUP_WORDS = ('{', '(', '!')
+
+
+def _run_commands(script: str) -> list[list[str]]:
+    """the commands of a run: script as words, split by the same lexer as a script line: a brace or subshell group
+    `{ ...; } 3>&1` is opened and closed by its own words (its redirects copy descriptors or write a log), so the
+    commands inside are read like any others"""
+    script = re.sub(r'\\\n\s*', ' ', script)       # bash の行継続
+    script = re.sub(r'`\n\s*', ' ', script)         # pwsh の行継続
+    out = []
+    for line in script.split('\n'):
+        try:
+            segs = _segments(line)
+        except ValueError:
+            segs = [(';', line.split())]
+        for _, toks in segs:
+            while toks and toks[0] in GROUP_WORDS:
+                toks = toks[1:]
+            if toks and toks[0] not in ('}', ')'):
+                out.append(toks)
+    return out
+
+
 def scan_workflow(path: Path, package: Package) -> list[Invocation]:
     lines = path.read_text(encoding='utf-8').split('\n')
     if not _triggered_on_push_or_pr(lines):
@@ -592,19 +615,81 @@ def _inert_value(v: str) -> bool:
     return '$(' not in v and '`' not in v and '<(' not in v
 
 
-# a prefix that changes where or how the build is made (the target directory, a profile setting such as LTO or codegen
-# units), not which cfg arms compile: allowed in front of a command, in scripts and on run: lines alike
-BUILD_PREFIX_ALLOWED = re.compile(r'^(?:CARGO_TARGET_DIR|CARGO_PROFILE_\w+)$')
+def cargo_key(name: str) -> str:
+    """the cargo config key an environment variable sets, in the dotted form `--config` takes (one parser for both):
+    CARGO_PROFILE_RELEASE_LTO is profile.release.lto, CARGO_TARGET_DIR is build.target-dir, RUSTFLAGS is
+    build.rustflags; any other name maps to a key outside the allowed side"""
+    if name == 'CARGO_TARGET_DIR':
+        return 'build.target-dir'
+    if name.startswith('CARGO_PROFILE_'):
+        return 'profile.' + name[len('CARGO_PROFILE_'):].lower().replace('_', '.')
+    return {'RUSTFLAGS': 'build.rustflags', 'RUSTDOCFLAGS': 'build.rustdocflags'}.get(name, 'env.' + name.lower())
 
 
-def front_reason(front: list[str], wrappers: bool = True) -> str | None:
+def cargo_key_allowed(key: str) -> bool:
+    """a setting that changes where or how the build is made (the target directory, a profile setting such as LTO or
+    codegen units), not which cfg arms compile"""
+    return key == 'build.target-dir' or key.startswith('profile.')
+
+
+class _Allowed:
+    @staticmethod
+    def match(name: str) -> bool:
+        return cargo_key_allowed(cargo_key(name))
+
+
+BUILD_PREFIX_ALLOWED = _Allowed()
+
+
+def cargo_args_reason(args: list[str]) -> str | None:
+    """why cargo's own arguments keep the checker from knowing what it builds: `--config` / `--config=` set any cargo
+    setting, so only an inline `key=value` whose key is on the allowed side passes (a config file path refuses), and
+    `-Z` with a config option refuses"""
+    k = 0
+    while k < len(args):
+        a = args[k]
+        value = None
+        if a == '--config':
+            value = args[k + 1] if k + 1 < len(args) else ''
+            k += 1
+        elif a.startswith('--config='):
+            value = a[len('--config='):]
+        elif a == '-Z' or a.startswith('-Z'):
+            z = a[2:] or (args[k + 1] if k + 1 < len(args) else '')
+            if 'config' in z:
+                return f'passes -Z {z}, which changes cargo settings the checker cannot read'
+        if value is not None:
+            key = value.split('=', 1)[0].strip().strip('"\'') if '=' in value else None
+            if key is None or not cargo_key_allowed(key):
+                return f'passes --config {value}, which changes what cargo builds'
+        k += 1
+    return None
+
+
+# repository scripts that run the command after their `--` and change nothing about it (they measure or count the
+# run): followed as wrappers, by path only, and only when the file is in the repository being checked
+REPO_WRAPPERS = {'scripts/peak_rss.py': ('python3', 'python'), 'scripts/run_tests.sh': ('bash', 'sh')}
+
+
+def _repo_wrapper(front: list[str], k: int, root: Path | None) -> tuple[str, int] | None:
+    """(path, index after the path) when front[k:] starts a listed repository wrapper (`python3 scripts/peak_rss.py`,
+    `scripts/run_tests.sh`, `bash scripts/run_tests.sh`)"""
+    for path, interpreters in REPO_WRAPPERS.items():
+        if k < len(front) and front[k] in (path, './' + path):
+            return path, k + 1
+        if k + 1 < len(front) and front[k] in interpreters and front[k + 1] in (path, './' + path):
+            return path, k + 2
+    return None
+
+
+def front_reason(front: list[str], root: Path | None = None) -> str | None:
     """why the words in front of `cargo test` keep the checker from knowing what it builds (None: they cannot change
     it). Assignments go through the build-env list; a wrapper is resolved, not skipped: `env` with its VAR= words
     (any option, such as -i / -u / -S, refuses: it clears, unsets or re-splits the environment), `time` (-p only) and
     `nice` (-n N only) which only time or reprioritise the run, `command` without options (it only skips a shell
-    function of that name). Every other wrapper (exec, timeout, xargs, sudo, stdbuf ...) refuses by name. With
-    wrappers=False (a workflow run: line) only the environment is resolved (assignments and `env`) and other words in
-    front are passed over, as the run: lines were read before"""
+    function of that name), and a listed repository wrapper (REPO_WRAPPERS) whose command after `--` is resolved by
+    the same rule. Every other wrapper (exec, timeout, xargs, sudo, stdbuf, an unlisted script ...) refuses by name.
+    The same rule reads a script line and a workflow run: line"""
     k = 0
     while k < len(front):
         t = front[k]
@@ -637,9 +722,14 @@ def front_reason(front: list[str], wrappers: bool = True) -> str | None:
             if k < len(front) and front[k].startswith('-'):
                 return f'runs behind command {front[k]}, which may pick another cargo'
             continue
-        if not wrappers:
-            k += 1
-            continue
+        wrapper = _repo_wrapper(front, k, root)
+        if wrapper:
+            path, after = wrapper
+            if root is None or not (root / path).is_file():
+                return f'runs behind {path}, a listed wrapper this repository does not have'
+            if '--' not in front[after:]:
+                return f'runs behind {path} without `--` before the command'
+            return front_reason(front[front.index('--', after) + 1:], root)
         return f'runs behind {t}, a command the checker does not read'
     return None
 
@@ -876,7 +966,7 @@ class _ScriptReader:
                 why = why or f'runs with {name} set in front, which changes what cargo builds'
             toks = toks[1:]
         at0 = next((i for i in range(len(toks) - 1) if toks[i] == 'cargo' and toks[i + 1] == 'test'), None)
-        is_cargo_test = at0 is not None and front_reason(toks[:at0]) is None
+        is_cargo_test = at0 is not None and front_reason(toks[:at0], self.root) is None
         if not is_cargo_test and not _inert(whole, self.set_e, self.assigned):
             # recorded before it runs: a cargo test after it (here or in a later line) is refused
             mark = (n, ' '.join(whole[:3]))
@@ -913,7 +1003,7 @@ class _ScriptReader:
         at = next((i for i in range(len(toks) - 1) if toks[i] == 'cargo' and toks[i + 1] == 'test'), None)
         if at is None:
             return
-        front = None if sub else front_reason(toks[:at])
+        front = front_reason(toks[:at], self.root)
         if front:
             # the command in front decides whether and how the cargo test runs: resolved, refused when unknown
             self.refuse(n, front)
@@ -921,6 +1011,7 @@ class _ScriptReader:
         rest = toks[at + 2:]
         head_args = rest[:rest.index('--')] if '--' in rest else rest
         head_args, _ = _split_redirects(head_args)
+        why = why or cargo_args_reason(head_args)
         if '--no-run' in head_args:
             if why is None:
                 self.out.append(Invocation(f'{self.here}:{n}', [], no_run=True))
@@ -991,11 +1082,7 @@ def _collect_runs(step: list[str], key_indent: int, wd, where: str, package: Pac
         script, i = _scalar(step, i, key_indent, m.group(2))
         if not _is_root(wd):
             continue
-        for cmd in _commands(script):
-            try:
-                toks = shlex.split(cmd)
-            except ValueError:
-                toks = cmd.split()
+        for toks in _run_commands(script):
             sub = called_script(toks, root)
             if sub:
                 if any('$' in a for a in sub[1]):
@@ -1006,7 +1093,8 @@ def _collect_runs(step: list[str], key_indent: int, wd, where: str, package: Pac
                 # the command's own cargo test is still read below
             for t in range(len(toks) - 1):
                 if toks[t] == 'cargo' and toks[t + 1] == 'test':
-                    bad = None if sub else front_reason(toks[:t], wrappers=False)
+                    rest = toks[t + 2:]
+                    bad = front_reason(toks[:t], root) or cargo_args_reason(rest[:rest.index('--')] if '--' in rest else rest)
                     if bad:
                         # the same rule as in front of a command in a script
                         SCRIPT_FINDINGS.append(f'script_unreadable: {where}: `cargo test` {bad}: the checker cannot '
@@ -1015,7 +1103,7 @@ def _collect_runs(step: list[str], key_indent: int, wd, where: str, package: Pac
                     # a VAR=value prefix on the command sets the env for this command only
                     prefix = {a.split('=', 1)[0]: a.split('=', 1)[1] for a in toks[:t] if re.match(r'^[A-Za-z_]\w*=', a)}
                     req = require_gpu or any(prefix.get(v) == '1' for v in REQUIRE_VARS)
-                    invs.append(parse_invocation(where, toks[t + 2:], package, req))
+                    invs.append(parse_invocation(where, _split_redirects(toks[t + 2:])[0], package, req))
                     break
 
 
