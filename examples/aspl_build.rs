@@ -56,7 +56,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut out = Vec::with_capacity(ns);
     // per sheet, the built cells that hold surface (the ones the file stores), in file order
     let mut kept: Vec<Vec<(DVec3, DVec3, Built)>> = Vec::with_capacity(ns);
-    let (mut cells, mut near) = (0usize, [0usize; 3]);
+    let (mut cells, mut near) = (0usize, [0usize; 4]);
     for sh in &sheets {
         let slab = f64_at(&g, &mut o);
         let nv = u32_at(&g, &mut o) as usize;
@@ -138,8 +138,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("no record cell compared".into());
     }
     println!(
-        "[aspl_build] {ns} sheets: record cells {cells}, stored {leaves_cells}, near orderings seen {} resolved {} refused {}, {} bytes, eps {eps}",
-        near[0], near[1], near[2], n
+        "[aspl_build] {ns} sheets: record cells {cells}, stored {leaves_cells}, near orderings seen {} empty {} resolved {} refused {}, {} bytes, eps {eps}",
+        near[0], near[1], near[2], near[3], n
     );
     println!("[aspl_build] read back: {leaves_cells} cells and {points} points bit-equal");
     Ok(())
