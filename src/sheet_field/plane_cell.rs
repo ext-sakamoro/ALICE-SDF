@@ -1414,7 +1414,7 @@ fn layers_within(a: &[Vec<DVec3>], na: DVec3, b: &[Vec<DVec3>], nb: DVec3, t: f6
                 })
             })
             .collect();
-        x.iter().all(|q| not_near_sheet(q, &sheet, n, t).is_empty())
+        x.iter().all(|q| not_near_sheet(q, &sheet, n, t, &[]).is_empty())
     };
     covered(a, na, b) && covered(b, nb, a)
 }
@@ -2043,6 +2043,83 @@ pub fn faces_near_cell(faces: &[Face], lo: DVec3, hi: DVec3) -> Vec<Face> {
         .collect()
 }
 
+/// Sides of the cross-section of a rim edge's region ([`rim_regions`]).
+const RIM_EDGE_SIDES: u32 = 16;
+/// Sides of a rim vertex's region ([`rim_regions`]).
+const RIM_VERTEX_SIDES: u32 = 8;
+
+/// Convex regions past the sheet's outline, each within `t` of the sheet (design note item 55, C2b).
+///
+/// A piece of the band a record accepts past its rim (`0 < d_b <= band`) lies beyond the rim edge, outside every face's
+/// shadow, and along a straight rim it runs past several faces: no single face holds all its vertices, so the shadow
+/// and one-face tests of [`not_near_sheet`] refuse it although every point is within `band + pb = m` of the outline.
+/// These regions cover it:
+/// - per rim edge `a b` (an edge of one face of `sheet` only) of face normal `fn`: the prism over the segment whose
+///   cross-section, in the plane of the outward in-face direction `o` and `fn`, is the regular
+///   [`RIM_EDGE_SIDES`]-gon inscribed in the circle of radius `t` about the edge. Every point is within `t` of the
+///   segment; it reaches `cos(pi / 16) t = 0.98 t` in every direction of the cross-section, so out to `m` in the face
+///   at any height up to `sqrt((0.98 t)^2 - m^2)`.
+/// - per rim vertex `v` and face holding it: the prism of the in-face [`RIM_VERTEX_SIDES`]-gon circumscribing the
+///   circle of radius `m` about `v` (circumradius `a = m / cos(pi / 8)`), height `b = sqrt(t^2 - a^2)` either side.
+///   Every point is within `t` of `v`; it covers the wedge a turn of the rim leaves between two edge prisms.
+///
+/// The height of a walked piece over the true faces is bounded by the grouping check only (facet vertices within
+/// `m + pb = t` of the plane, [`certify`]), not by `pb`: what lies outside every region is refused (fail closed).
+fn rim_regions(sheet: &[Face], m: f64, t: f64) -> Vec<Vec<Plane>> {
+    let key = |v: DVec3| (v.x.to_bits(), v.y.to_bits(), v.z.to_bits());
+    let mut uses: std::collections::BTreeMap<_, (u32, usize, usize)> = std::collections::BTreeMap::new();
+    for (fi, f) in sheet.iter().enumerate() {
+        for k in 0..3 {
+            let (a, b) = (key(f.v[k]), key(f.v[(k + 1) % 3]));
+            let e = if a <= b { (a, b) } else { (b, a) };
+            let u = uses.entry(e).or_insert((0, fi, k));
+            u.0 += 1;
+        }
+    }
+    let a_v = m / (std::f64::consts::PI / f64::from(RIM_VERTEX_SIDES)).cos();
+    let b_v = (t * t - a_v * a_v).max(0.0).sqrt();
+    let mut out = Vec::new();
+    for &(count, fi, k) in uses.values() {
+        if count != 1 {
+            continue;
+        }
+        let f = &sheet[fi];
+        let (a, b, c) = (f.v[k], f.v[(k + 1) % 3], f.v[(k + 2) % 3]);
+        let len = (b - a).length();
+        if len == 0.0 {
+            continue;
+        }
+        let u = (b - a) / len;
+        let o0 = u.cross(f.n).normalize_or_zero();
+        let o = if o0.dot(c - a) > 0.0 { -o0 } else { o0 };
+        let mut edge = vec![
+            Plane { n: u, d: u.dot(b) },
+            Plane { n: -u, d: -u.dot(a) },
+        ];
+        // the inscribed k-gon has inradius t cos(pi / k): its sides are the tangents at that radius
+        let r_in = t * (std::f64::consts::PI / f64::from(RIM_EDGE_SIDES)).cos();
+        for j in 0..RIM_EDGE_SIDES {
+            let th = 2.0 * std::f64::consts::PI * (f64::from(j) + 0.5) / f64::from(RIM_EDGE_SIDES);
+            let dir = o * th.cos() + f.n * th.sin();
+            edge.push(Plane { n: dir, d: dir.dot(a) + r_in });
+        }
+        out.push(edge);
+        for v in [a, b] {
+            let mut cap = vec![
+                Plane { n: f.n, d: f.n.dot(v) + b_v },
+                Plane { n: -f.n, d: b_v - f.n.dot(v) },
+            ];
+            for j in 0..RIM_VERTEX_SIDES {
+                let th = 2.0 * std::f64::consts::PI * f64::from(j) / f64::from(RIM_VERTEX_SIDES);
+                let dir = o * th.cos() + u * th.sin();
+                cap.push(Plane { n: dir, d: dir.dot(v) + m });
+            }
+            out.push(cap);
+        }
+    }
+    out
+}
+
 /// The parts of the convex piece `q` (in a plane of normal `n`) that no face of `sheet` on the same side is within `t` of.
 ///
 /// 1. `q` less, per face, its part in the face's shadow along `n` where the face's height over it is at most `t`. The
@@ -2052,8 +2129,18 @@ pub fn faces_near_cell(faces: &[Face], lo: DVec3, hi: DVec3) -> Vec<Face> {
 ///    value at the vertices would say nothing about the inside.
 ///
 /// Only faces whose normal is on the side of `n` count: the other side of a plate is another surface.
-fn not_near_sheet(q: &[DVec3], sheet: &[Face], n: DVec3, t: f64) -> Vec<Vec<DVec3>> {
+fn not_near_sheet(
+    q: &[DVec3],
+    sheet: &[Face],
+    n: DVec3,
+    t: f64,
+    rim: &[Vec<Plane>],
+) -> Vec<Vec<DVec3>> {
     let mut rest = vec![q.to_vec()];
+    // past the outline: each region lies within t of a rim edge or rim vertex of the sheet ([`rim_regions`])
+    for r in rim {
+        rest = rest.iter().flat_map(|q| minus_convex(q, r)).collect();
+    }
     for f in sheet.iter().filter(|f| f.n.dot(n) > 0.0) {
         let mut bounds = edge_planes(&f.v, n);
         if bounds.len() < 3 {
@@ -2157,6 +2244,7 @@ fn certify_by_plane(
             }
         }
     }
+    let rim = rim_regions(sheet, m, t);
     for (i, polys) in facets.iter().enumerate() {
         let n = rec.planes[i].n;
         let z = plane_in_box(&rec.planes[i], lo, hi);
@@ -2189,7 +2277,7 @@ fn certify_by_plane(
                 if !proj.is_empty() {
                     pieces = pieces
                         .iter()
-                        .flat_map(|q| not_near_sheet(q, sheet, n, t))
+                        .flat_map(|q| not_near_sheet(q, sheet, n, t, &rim))
                         .collect();
                 }
                 if let Some(q) = pieces.first() {
@@ -2788,6 +2876,39 @@ pub(crate) mod tests {
 
     pub fn quad(a: DVec3, b: DVec3, c: DVec3, d: DVec3) -> [Face; 2] {
         [Face::new(a, b, c), Face::new(a, c, d)]
+    }
+
+    fn inside_region(r: &[Plane], x: DVec3) -> bool {
+        r.iter().all(|p| p.n.dot(x) <= p.d + 1e-15)
+    }
+
+    // oracle (closed form): one triangle in z = 0 with its edge a = (0,0,0), b = (1,0,0) a rim edge (the other two
+    // edges also rim, the face alone); the edge prism is the 16-gon inscribed in the circle of radius t about the edge:
+    // its vertex at angle 0 (out of the face, o = -y) is at distance t and in the region, the same direction at 1.001 t
+    // is not. The vertex prism at a: its corner at circumradius a_v = m / cos(pi / 8), height b_v = sqrt(t^2 - a_v^2) is
+    // at distance exactly t from the vertex and in the region; at 1.001 the height it is not
+    #[test]
+    fn rim_regions_stay_within_t() {
+        let (m, t) = (1.0e-3, 1.25e-3);
+        let f = Face::new(DVec3::ZERO, DVec3::X, DVec3::Y);
+        let r = rim_regions(&[f], m, t);
+        assert_eq!(r.len(), 9, "3 edge prisms and 2 vertex prisms per edge");
+        let at = |x: DVec3| r.iter().any(|q| inside_region(q, x));
+        // the inscribed 16-gon has a vertex at angle pi / 16 * 2 * 0 + pi / 16 off each side's normal: vertices sit at
+        // angles j * 2 pi / 16 from o, so o itself (j = 0) is a vertex
+        let mid = DVec3::new(0.5, 0.0, 0.0);
+        assert!(at(mid + DVec3::new(0.0, -t * (1.0 - 1e-12), 0.0)), "the 16-gon vertex at t");
+        assert!(!at(mid + DVec3::new(0.0, -1.001 * t, 0.0)), "past t");
+        assert!(at(mid + DVec3::new(0.0, -m, 0.5 * t)), "out to m at half height");
+        let a_v = m / (std::f64::consts::PI / 8.0).cos();
+        let b_v = (t * t - a_v * a_v).sqrt();
+        // a corner of the vertex 8-gon at a: between two side normals, at angle pi / 8 off o = -y, toward -x
+        let th = std::f64::consts::PI / 8.0;
+        let dir = DVec3::new(-th.sin(), -th.cos(), 0.0);
+        let corner = dir * a_v + DVec3::new(0.0, 0.0, b_v * (1.0 - 1e-12));
+        assert!((corner.length() - t).abs() <= 1e-12 * t, "corner at {}", corner.length());
+        assert!(at(corner), "the vertex prism corner at distance t");
+        assert!(!at(dir * a_v + DVec3::new(0.0, 0.0, 1.001 * b_v)), "past the vertex prism height");
     }
 
     /// A fold along the x axis: face A in z = 0 for y in [0, 1] (normal +z), face B from the fold edge at dihedral
