@@ -3,6 +3,8 @@
 # the plane-record tests run with the default features and again with `triangle-cells` off, and
 # scripts/triangle_cells_off_check.py compares the two runs (0 passed tests, a failed test, a missing R5 line,
 # an off run that built the feature, or a different digest of the hits fail). Called by ci.yml and preflight.sh.
+# Scope: the plane-record tests only (plane_march, plane_golden); the other sheet_field tests attach kink cells,
+# which a build without triangle-cells refuses at validation (plane_march checks that refusal in both builds).
 set -euo pipefail
 out="${CARGO_TARGET_DIR:-target}/triangle-cells-off"
 mkdir -p "$out"
