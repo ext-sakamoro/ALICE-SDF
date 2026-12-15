@@ -27,11 +27,12 @@ fn main() {
     let mut world = PhysicsWorld::new(PhysicsConfig::default());
     let radius = Fix128::from_f32(0.25);
     world.set_sdf_collision_radius(radius);
-    world.add_sdf_collider(SdfCollider::new_static(
-        Box::new(slab.clone()),
-        Vec3Fix::ZERO,
-        QuatFix::IDENTITY,
-    ));
+    world
+        .add_sdf_collider(
+            SdfCollider::new_static(Box::new(slab.clone()), Vec3Fix::ZERO, QuatFix::IDENTITY)
+                .expect("a live SDF of a field without walls declares none"),
+        )
+        .expect("the collider covers every body");
     world
         .add_participant(Box::new(slab.clone()))
         .expect("register the slab");
@@ -61,7 +62,9 @@ fn main() {
     let mut carved = 0;
     let mut remeshed = 0;
     for step in 0..360u32 {
-        world.step(dt);
+        world
+            .step(dt)
+            .expect("a step of this scene is never refused");
         let speed = world
             .last_step_sdf_contacts()
             .iter()
@@ -145,7 +148,9 @@ fn main() {
     .expect("modifier 0 is the fracture modifier");
     let generation = slab.generation();
     for _ in 0..4 {
-        world.step(dt);
+        world
+            .step(dt)
+            .expect("a step of this scene is never refused");
     }
     let changes = slab.changes_since(generation);
     let report = mesh.sync();
