@@ -23,6 +23,12 @@
 //!   the code with bits 5-7 zero. A rim-combine byte: bits 0-1 the side (0 inside, 1 outside, 2 planes), bits 2-6 the
 //!   code of the combine over that plane's rim planes when the side is planes, else zero, bit 7 zero.
 //!
+//! Evaluation precision (version 1): a record is evaluated in f64 (`Plane::eval`, `PlaneRecord::s`), and the build's
+//! margin holds the f64 evaluation error of every record within m(h) / 4 (`JunctionCounts::eval_floor_ratio`). A
+//! reader that evaluates records in f32 is outside this version's contract: its error at part coordinates exceeds m(h)
+//! at depth, so it needs a margin floor of its own before it reads these records. The format carries no precision
+//! flag; a reader of another version refuses it by the version above.
+//!
 //! The reader refuses the file, never a cell, on any of: depth over [`D_MAX`]; a plane count outside the header
 //! limits; a pairing byte at or past the surface count or out of order; a cell stream not ending at the next cell's
 //! offset; an empty split; a reserved bit set; an invalid combine or rim-combine byte; a non-canonical normal code;
