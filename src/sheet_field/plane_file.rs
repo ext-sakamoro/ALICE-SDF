@@ -840,28 +840,20 @@ pub fn sheet_cells_to(
     })
 }
 
-type BuildFn = dyn Fn(&[Face], &[RimSeg], DVec3, DVec3) -> (Built, NearCounts) + Sync;
+type BuildFn<'a> = dyn Fn(&[Face], &[RimSeg], DVec3, DVec3) -> (Built, NearCounts) + Sync + 'a;
 
 fn gather_cells(
     geom: &SheetGeom,
     sheet: &Sheet,
     eps: f64,
-    build: &BuildFn,
+    build: &BuildFn<'_>,
 ) -> Result<(Vec<SheetCell>, [usize; 4]), AsplError> {
     let (faces, segs) = sheet_faces(geom)?;
     let out: Vec<(SheetCell, [usize; 4])> = record_cells(geom, sheet, eps)
         .into_par_iter()
         .map(|(level, brick, g)| {
             let (lo, hi) = cell_box(&sheet.levels[level], g);
-            let near: Vec<Face> = faces
-                .iter()
-                .filter(|f| {
-                    let mn = f.v[0].law_min(f.v[1]).law_min(f.v[2]);
-                    let mx = f.v[0].law_max(f.v[1]).law_max(f.v[2]);
-                    mn.cmple(hi).all() && mx.cmpge(lo).all()
-                })
-                .copied()
-                .collect();
+            let near = super::plane_cell::faces_near_cell(&faces, lo, hi);
             let rs: Vec<RimSeg> = segs
                 .iter()
                 .filter(|r| r.a.law_min(r.b).cmple(hi).all() && r.a.law_max(r.b).cmpge(lo).all())
@@ -1046,6 +1038,65 @@ mod tests {
     };
     use super::super::plane_cell::{build_cell, Face, RimSeg};
     use super::*;
+
+    // a face past a cell's wall by less than m + pb reaches the build, whole; one farther does not. The cells are 0.25
+    // wide, so m + pb = 1.716e-3: the walls at x = 0 and the faces at 0.99 and 1.01 of it
+    #[test]
+    fn the_build_gets_the_faces_just_past_the_wall() {
+        use super::super::build::{level_from_fn, sheet};
+        use super::super::kink::KinkSheet;
+        let t =
+            super::super::plane_cell::margin(0.25) + super::super::plane_cell::position_bound(0.25);
+        let mut faces = fold(60.0, true);
+        let n0 = faces.len();
+        for end in [-0.99 * t, -1.01 * t] {
+            faces.push(Face::new(
+                DVec3::new(end - 0.2, -0.05, 0.02),
+                DVec3::new(end, 0.0, 0.02),
+                DVec3::new(end - 0.2, 0.05, 0.02),
+            ));
+        }
+        let verts: Vec<DVec3> = faces.iter().flat_map(|f| f.v).collect();
+        let idx: Vec<[u32; 3]> = (0..faces.len() as u32)
+            .map(|k| [3 * k, 3 * k + 1, 3 * k + 2])
+            .collect();
+        let geom = SheetGeom {
+            verts: &verts,
+            faces: &idx,
+            rim: &[],
+            slab: 0.5,
+            uv: None,
+            nrm: None,
+        };
+        let ks = KinkSheet::from_geom(&geom);
+        let tris: Vec<u32> = (0..idx.len() as u32).collect();
+        let lv = level_from_fn(
+            glam::Vec3::splat(-1.0),
+            0.25,
+            [1, 1, 1],
+            |_c, _e| true,
+            |p| {
+                let (s, db, _) = ks.eval_all(p.as_dvec3(), &tris, &[]).expect("faces");
+                vec![s as f32, db as f32]
+            },
+        )
+        .expect("level");
+        let sh = sheet(vec![lv]).expect("sheet");
+        let seen = std::sync::Mutex::new((0usize, 0usize));
+        let (cells, _) = gather_cells(&geom, &sh, 0.01, &|f, r, lo, hi| {
+            if lo.x == 0.0 && lo.y <= 0.0 && hi.y >= 0.0 && lo.z <= 0.02 && hi.z >= 0.02 {
+                let has = |k: usize| f.iter().any(|g| g.v == faces[n0 + k].v);
+                let mut s = seen.lock().expect("lock");
+                s.0 += 1;
+                s.1 += usize::from(has(0) && !has(1));
+            }
+            super::super::plane_cell::build_cell_counted(f, r, lo, hi, 0, D_MAX)
+        })
+        .expect("cells");
+        let (at, good) = *seen.lock().expect("lock");
+        assert!(!cells.is_empty() && at > 0, "{at} cells at the wall");
+        assert_eq!(at, good, "cells with the near face and without the far one");
+    }
 
     /// Every plane of two built trees bit-equal, and the same shape.
     fn same_bits(a: &Built, b: &Built) -> Result<(), String> {
