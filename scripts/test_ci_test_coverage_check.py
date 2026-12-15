@@ -424,10 +424,14 @@ class ScriptLaneTest(unittest.TestCase):
     def test_a_wrapper_scripts_own_cargo_test_argument_still_counts(self):
         # scripts/run_tests.sh N -- cargo test ...: the wrapper runs "$@" (no cargo test of its own), the step's
         # cargo test is the one that runs
-        v, stats = self.run_case(workflow('- run: scripts/run.sh x=1 -- cargo test --no-default-features --test x\n'),
-                                 {'run.sh': 'shift\nshift\n"$@" 2>&1 | tee log\n'})
+        v, stats = self.run_case(workflow('- run: scripts/run_tests.sh x=1 -- cargo test --no-default-features --test x\n'),
+                                 {'run_tests.sh': 'shift\nshift\n"$@" 2>&1 | tee log\n'})
         self.assertEqual(v, [])
         self.assertEqual(stats['invocations'], 1)
+        # an unlisted script in front of the cargo test is a wrapper the checker does not read
+        v, _ = self.run_case(workflow('- run: cargo test --tests\n- run: scripts/run.sh x=1 -- cargo test --no-default-features --test x\n'),
+                             {'run.sh': 'shift\nshift\n"$@"\n'})
+        self.assertTrue(any('runs behind scripts/run.sh' in x for x in v), v)
 
     # ---- reach: a cargo test counts only where every run of the script reaches it
 
@@ -578,6 +582,38 @@ class ScriptLaneTest(unittest.TestCase):
     def test_an_unknown_wrapper_in_front_of_cargo_is_refused(self):
         for w in ('exec', 'timeout 600', 'xargs', 'sudo', 'stdbuf -oL', 'command -p'):
             self.assert_refused(f'{w} cargo test --no-default-features --test x\n', f'runs behind {w.split()[0]}')
+
+    def test_a_brace_group_on_a_run_line_is_read_inside(self):
+        wf = workflow('- run: cargo test --tests\n- run: |\n    set -o pipefail\n    { cargo test --no-default-features --test x \\\n      --nocapture 2>&1 1>&3 | tee log; } 3>&1\n')
+        v, stats = self.run_case(wf, {})
+        self.assertEqual(v, [])
+        self.assertEqual(stats['invocations'], 2)
+        v, _ = self.run_case(workflow('- run: cargo test --tests\n- run: { RUSTFLAGS=-Dwarnings cargo test --no-default-features --test x; }\n'), {})
+        self.assertTrue(any('RUSTFLAGS set in front' in x for x in v), v)
+
+    def test_a_listed_repo_wrapper_is_followed_through_its_dashes(self):
+        wf = workflow('- run: cargo test --tests\n- run: X=1 python3 scripts/peak_rss.py --max-mib 3 --what x -- cargo test --no-default-features --test x\n')
+        v, stats = self.run_case(wf, {'peak_rss.py': '# measures the run\n'})
+        self.assertEqual(v, [])
+        self.assertEqual(stats['invocations'], 2)
+        v, _ = self.run_case(workflow('- run: cargo test --tests\n- run: python3 scripts/peak_rss.py -- RUSTFLAGS=-Dwarnings cargo test --no-default-features --test x\n'),
+                             {'peak_rss.py': '\n'})
+        self.assertTrue(any('RUSTFLAGS set in front' in x for x in v), v)
+        v, _ = self.run_case(wf, {})                     # listed, but not in this repository
+        self.assertTrue(any('a listed wrapper this repository does not have' in x for x in v), v)
+        v, _ = self.run_case(workflow('- run: cargo test --tests\n- run: timeout 600 cargo test --no-default-features --test x\n'), {})
+        self.assertTrue(any('runs behind timeout' in x for x in v), v)
+
+    def test_cargo_config_is_admitted_only_on_the_allowed_side(self):
+        for arg in ("--config 'build.rustflags=[\"-Dwarnings\"]'", '--config=build.rustflags=x', '--config extra.toml',
+                    '-Zunstable-options -Z config-include'):
+            self.assert_refused(f'cargo test {arg} --no-default-features --test x\n', 'passes')
+        v, stats = self.reach("cargo test --config 'profile.release.lto=false' --config=profile.dev.opt-level=1 "
+                              "--no-default-features --test x\n")
+        self.assertEqual(v, [])
+        self.assertEqual(stats['script_runs'], 1)
+        v, _ = self.run_case(workflow("- run: cargo test --tests\n- run: cargo test --config build.rustflags=x --no-default-features --test x\n"), {})
+        self.assertTrue(any('passes --config build.rustflags=x' in x for x in v), v)
 
     def test_printf_dash_v_is_refused(self):
         self.assert_refused('printf -v IFS "%s" x\ncargo test --no-default-features --test x\n', 'follows `printf -v IFS`')
