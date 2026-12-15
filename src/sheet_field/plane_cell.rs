@@ -24,8 +24,13 @@
 //! 5. Certificate (design §2), with margin m = `margin(h)` ([`margin`]) and the quantisation bound pb ([`position_bound`]):
 //!    (grouping) every vertex of a group's facets is within m + pb of its plane; (coverage) each facet lies where the
 //!    combine selects its group, within m; (outline) each facet lies on the inner side of its group's rim planes,
-//!    within m; (no extra zero set) every point of a plane's zero set that the record accepts in the box is within m
-//!    of that plane's facets. Side tests are exact (TwoProduct and an expansion sum). Uncertified -> split. The
+//!    within m; (no extra zero set) a part of a plane's zero set that the record accepts in the box lies over the
+//!    plane's own facets or within m of them in the plane, or within m + pb of one face of the sheet on the same side (its
+//!    height over the face, or its distance in space): as near the sheet as grouping lets the plane pass its own facets. An in-plane distance alone grows without bound as a fold gets
+//!    shallow: a plane off by e moves the crease by e / sin(angle), while the surface stays e apart. Side tests are
+//!    exact (TwoProduct and an expansion sum). Uncertified -> split.
+//!    What it guarantees: every zero-set piece is within m + pb of its facet's plane; its distance to the sheet is at
+//!    most m + pb when a face beside the own facets accepts it, and at most hypot(m, m + pb) when an own facet does. The
 //!    certificate also cross-checks the choice: the combines of the same planes that certify must all be one function,
 //!    else split. Two combines are one function when they pick the same plane on every ordering of the planes' values
 //!    that holds on a part of the cell with nonempty interior (`certifying_functions`), with no comparison of values;
@@ -42,6 +47,7 @@
 
 use glam::DVec3;
 
+use super::kink_build::closest_dist;
 use crate::compiled::real::{law_max_f64, law_min_f64, LawMinMax};
 
 /// The one geometric seam tolerance (mm): the width below which two surfaces are the same surface for the gate.
@@ -1528,6 +1534,7 @@ fn same_function(
 fn certifying_functions(
     rec: &PlaneRecord,
     facets: &[Vec<Vec<DVec3>>],
+    sheet: &[Face],
     lo: DVec3,
     hi: DVec3,
     nc: &mut NearCounts,
@@ -1539,7 +1546,7 @@ fn certifying_functions(
             combine: cb,
             ..rec.clone()
         };
-        if certify(&alt, facets, lo, hi).is_err() {
+        if certify(&alt, facets, sheet, lo, hi).is_err() {
             continue;
         }
         let mut seen = false;
@@ -1720,25 +1727,98 @@ fn dist_to_convex(x: DVec3, poly: &[DVec3], n: DVec3) -> f64 {
         .fold(f64::INFINITY, law_min_f64)
 }
 
+/// How near a face of the sheet a part of a record's zero set beside the plane's own facets must be, in a cell of size
+/// `h`: m + pb.
+///
+/// A plane may pass that far from its own facets (m to fit them, pb to store it: the grouping check), so beside them it
+/// is held to the same distance from the faces there. A part accepted by an own facet instead is within m of it in the
+/// plane and within m + pb across it, so within `hypot(m, m + pb)` of the sheet: that is the bound of the whole zero set.
+/// [`certify`] and [`faces_near_cell`] read the band from here.
+fn sheet_band(h: f64) -> f64 {
+    margin(h) + position_bound(h)
+}
+
+/// The sheet's faces that reach within m + pb of the box `lo`..`hi` (the band the certificate reads), whole.
+///
+/// This is what the build of the cell reads. The faces that only come near the box carry the surface the certificate
+/// compares a piece at the wall with.
+#[must_use]
+pub fn faces_near_cell(faces: &[Face], lo: DVec3, hi: DVec3) -> Vec<Face> {
+    let t = sheet_band(max_el(hi - lo));
+    faces
+        .iter()
+        .filter(|f| {
+            let mn = f.v[0].law_min(f.v[1]).law_min(f.v[2]);
+            let mx = f.v[0].law_max(f.v[1]).law_max(f.v[2]);
+            mn.cmple(hi + t).all() && mx.cmpge(lo - t).all()
+        })
+        .copied()
+        .collect()
+}
+
+/// The parts of the convex piece `q` (in a plane of normal `n`) that no face of `sheet` on the same side is within `t` of.
+///
+/// 1. `q` less, per face, its part in the face's shadow along `n` where the face's height over it is at most `t`. The
+///    height is linear, so that part is convex: the 3 edge half-spaces and the 2 of the height.
+/// 2. Of the rest, a part is near when all its vertices are within `t` of one face in space: the distance to a convex
+///    set is a convex function, so the whole part is. The distance to several faces together is not convex, and its
+///    value at the vertices would say nothing about the inside.
+///
+/// Only faces whose normal is on the side of `n` count: the other side of a plate is another surface.
+fn not_near_sheet(q: &[DVec3], sheet: &[Face], n: DVec3, t: f64) -> Vec<Vec<DVec3>> {
+    let mut rest = vec![q.to_vec()];
+    for f in sheet.iter().filter(|f| f.n.dot(n) > 0.0) {
+        let mut bounds = edge_planes(&f.v, n);
+        if bounds.len() < 3 {
+            // seen edge on: no shadow
+            continue;
+        }
+        // the height along n of the face's plane over x is -(f.n . x - d) / (f.n . n)
+        let (d, reach) = (f.n.dot(f.v[0]), t * f.n.dot(n));
+        bounds.push(Plane {
+            n: f.n,
+            d: d + reach,
+        });
+        bounds.push(Plane {
+            n: -f.n,
+            d: reach - d,
+        });
+        rest = rest.iter().flat_map(|q| minus_convex(q, &bounds)).collect();
+    }
+    rest.retain(|q| {
+        !sheet.iter().filter(|f| f.n.dot(n) > 0.0).any(|f| {
+            q.iter()
+                .all(|v| closest_dist(*v, f.v[0], f.v[1], f.v[2]) <= t)
+        })
+    });
+    rest
+}
+
 /// Certificate of a record (design §2 as written, on the quantised planes; margin `m` = [`box_margin`]):
 /// - grouping: every facet vertex of group `i` is within `m` plus the position bound of plane `i`;
 /// - coverage: per facet polygon of group `i`, one term of the combine's selection of plane `i` holds at all its
 ///   vertices with margin `m` (linear inequalities on a convex polygon: then they hold on the whole polygon), and the
 ///   sheet outline lies where its paired rim planes accept it: `d_b <= m` at every vertex;
 /// - no extra zero set: every accepted piece of plane `i`'s zero set in the box (selection and `d_b <= 0`), less the
-///   group's facets (projected onto the plane), lies within `m` of one facet (all its vertices within `m` of that
-///   convex facet, so the whole convex piece is). A piece near more than one facet is refused (the cell then splits).
+///   group's facets (projected onto the plane), lies within `m` of one facet in the plane (all its vertices within `m`
+///   of that convex facet, so the whole convex piece is), or splits into parts each within m + pb ([`sheet_band`]) of
+///   one face of `sheet` on the same side ([`not_near_sheet`]). What is left is refused (the cell then splits).
+///
+/// `sheet`: the sheet's whole faces reaching within m + pb of the box ([`faces_near_cell`]). A face clipped to the box would
+/// hide the surface just past the wall. With none, only the group's own facets count.
 ///
 /// Side tests are exact ([`side_exact`]); the clipped vertices themselves are rounded, by orders of magnitude less than
 /// `m`.
 fn certify(
     rec: &PlaneRecord,
     facets: &[Vec<Vec<DVec3>>],
+    sheet: &[Face],
     lo: DVec3,
     hi: DVec3,
 ) -> Result<(), String> {
     let m = box_margin(lo, hi);
     let pb = position_bound(max_el(hi - lo));
+    let t = sheet_band(max_el(hi - lo));
     for (i, polys) in facets.iter().enumerate() {
         let sel = selected_terms(&rec.planes, rec.combine, i);
         let inside = inside_terms(rec, i);
@@ -1784,23 +1864,32 @@ fn certify(
                 for e in &edges {
                     pieces = pieces.iter().flat_map(|q| minus_convex(q, e)).collect();
                 }
-                for q in &pieces {
-                    let near = proj
+                // the own facets first: grouping already bounds their height (within m + pb), so only the in-plane
+                // distance is read here
+                pieces.retain(|q| {
+                    !proj
                         .iter()
-                        .any(|f| q.iter().all(|v| dist_to_convex(*v, f, n) <= m));
-                    if !near {
-                        let far = q
-                            .iter()
-                            .map(|v| {
-                                proj.iter()
-                                    .map(|f| dist_to_convex(*v, f, n))
-                                    .fold(f64::INFINITY, law_min_f64)
-                            })
-                            .fold(0.0, law_max_f64);
-                        return Err(format!(
-                            "extra zero set: plane {i} accepts a piece up to {far:.3e} from its facets"
-                        ));
-                    }
+                        .any(|f| q.iter().all(|v| dist_to_convex(*v, f, n) <= m))
+                });
+                // a plane with no facet of its own holds no surface: no other face stands in for it
+                if !proj.is_empty() {
+                    pieces = pieces
+                        .iter()
+                        .flat_map(|q| not_near_sheet(q, sheet, n, t))
+                        .collect();
+                }
+                if let Some(q) = pieces.first() {
+                    let far = q
+                        .iter()
+                        .map(|v| {
+                            proj.iter()
+                                .map(|f| dist_to_convex(*v, f, n))
+                                .fold(f64::INFINITY, law_min_f64)
+                        })
+                        .fold(0.0, law_max_f64);
+                    return Err(format!(
+                        "extra zero set: plane {i} accepts a piece up to {far:.3e} from its facets"
+                    ));
                 }
             }
         }
@@ -2108,7 +2197,7 @@ fn build_into(
                     rims,
                     rim_combine: vec![side],
                 };
-                certify(&rec, &[Vec::new()], lo, hi).map(|()| rec)
+                certify(&rec, &[Vec::new()], &[], lo, hi).map(|()| rec)
             }
             _ => Err("the extension or its rim plane outside the cell's offset range".to_string()),
         }
@@ -2141,18 +2230,19 @@ fn build_into(
                 .filter(|r| (r.b - r.a).length() > 0.0)
                 .collect();
             let facets: Vec<Vec<Vec<DVec3>>> = gs.iter().map(|g| g.polys.clone()).collect();
+            let sheet = faces_near_cell(faces, lo, hi);
             make_record(&planes, &facets, &clipped, lo, hi)
                 .and_then(|rec| {
-                    certify(&rec, &facets, lo, hi)
+                    certify(&rec, &facets, &sheet, lo, hi)
                         .map(|()| rec)
                         .inspect_err(|_| certify_failed = true)
                 })
-                .and_then(
-                    |rec| match certifying_functions(&rec, &facets, lo, hi, &mut t.near)? {
+                .and_then(|rec| {
+                    match certifying_functions(&rec, &facets, &sheet, lo, hi, &mut t.near)? {
                         1 => Ok(rec),
                         k => Err(format!("{k} distinct functions certify")),
-                    },
-                )
+                    }
+                })
         }
     };
     let why = match attempt {
@@ -2252,12 +2342,12 @@ pub(crate) mod tests {
                 DVec3::new(0.0, 0.25, z),
             ]]]
         };
-        let off = certify(&rec, &sq(0.002), lo, hi);
+        let off = certify(&rec, &sq(0.002), &[], lo, hi);
         assert!(
             off.as_ref().is_err_and(|e| e.contains("grouping")),
             "{off:?}"
         );
-        assert_eq!(certify(&rec, &sq(0.001), lo, hi), Ok(()));
+        assert_eq!(certify(&rec, &sq(0.001), &[], lo, hi), Ok(()));
     }
 
     // oracle: a flat sheet is one plane, s = z exactly
@@ -2418,6 +2508,276 @@ pub(crate) mod tests {
         }
     }
 
+    /// A ridge of angle `t` at x = `C` in a 0.25 box: A is z = 0 for x < C, B falls from C. The record's plane B is `e`
+    /// too high, so the crease of max(A, B) slides to C + e / sin t and the record keeps plane A that far past A's
+    /// facets. Returns (record, facets, the slide).
+    fn slid_ridge(t: f64, e: f64) -> (PlaneRecord, Vec<Vec<Vec<DVec3>>>, f64) {
+        let (s, c) = alice_det_math::sin_cos64(t);
+        let rec = PlaneRecord {
+            planes: vec![
+                Plane {
+                    n: DVec3::Z,
+                    d: 0.0,
+                },
+                Plane {
+                    n: DVec3::new(s, 0.0, c),
+                    d: s * SLID_C + e,
+                },
+            ],
+            combine: Combine::Max2,
+            rims: Vec::new(),
+            rim_combine: vec![RimSide::Inside, RimSide::Inside],
+        };
+        let z = |x: f64| -(x - SLID_C) * s / c;
+        let strip = |x0: f64, x1: f64, f: &dyn Fn(f64) -> f64| {
+            vec![
+                DVec3::new(x0, 0.0, f(x0)),
+                DVec3::new(x1, 0.0, f(x1)),
+                DVec3::new(x1, 0.25, f(x1)),
+                DVec3::new(x0, 0.25, f(x0)),
+            ]
+        };
+        let facets = vec![
+            vec![strip(0.0, SLID_C, &|_| 0.0)],
+            vec![strip(SLID_C, 0.25, &z)],
+        ];
+        (rec, facets, e / s)
+    }
+    const SLID_C: f64 = 0.12;
+
+    /// The faces of a strip x0..x1 falling from x = `SLID_C` at `t`, y past the box on both sides, normal up or down.
+    fn falling(x0: f64, x1: f64, t: f64, up: bool) -> [Face; 2] {
+        let (s, c) = alice_det_math::sin_cos64(t);
+        let v = |x: f64, y: f64| DVec3::new(x, y, -(x - SLID_C) * s / c);
+        let want = if up { DVec3::Z } else { -DVec3::Z };
+        quad_to(v(x0, -0.5), v(x1, -0.5), v(x1, 0.5), v(x0, 0.5), want)
+    }
+
+    // oracle (closed form): the box's margin is m = 5.5e-3 * 0.25 = 1.375e-3 and pb = 3.410e-4. At 5 degrees a plane pb
+    // too high slides the crease by pb / sin(5 deg) = 3.913e-3 = 2.85 m, while plane A stays at most
+    // slide * tan(5 deg) = 3.42e-4 above B: the record is right to a quarter of m. The facets alone refuse it.
+    #[test]
+    fn a_slid_shallow_crease_is_measured_to_the_sheet() {
+        let (lo, hi) = (DVec3::new(0.0, 0.0, -0.125), DVec3::new(0.25, 0.25, 0.125));
+        let (m, pb) = (margin(0.25), position_bound(0.25));
+        let t = 5f64.to_radians();
+        let (rec, facets, slide) = slid_ridge(t, pb);
+        assert!((slide / m - 2.846).abs() < 0.01, "slide {slide} m {m}");
+        let check = |sheet: &[Face]| certify(&rec, &facets, sheet, lo, hi);
+        let refused = |sheet: &[Face], what: &str| {
+            let r = check(sheet);
+            assert!(
+                r.as_ref().is_err_and(|e| e.starts_with("extra zero set")),
+                "{what}: {r:?}"
+            );
+        };
+        let a = quad_to(
+            DVec3::new(-0.5, -0.5, 0.0),
+            DVec3::new(SLID_C, -0.5, 0.0),
+            DVec3::new(SLID_C, 0.5, 0.0),
+            DVec3::new(-0.5, 0.5, 0.0),
+            DVec3::Z,
+        );
+        let with = |b: &[Face]| [&a[..], b].concat();
+        refused(&[], "the own facets alone");
+        refused(&with(&[]), "no face under the slid part");
+        assert_eq!(check(&with(&falling(SLID_C, 0.5, t, true))), Ok(()));
+        refused(&with(&falling(SLID_C, 0.5, t, false)), "the other side");
+        // the check for a second function reads the same sheet: the record's own combine certifies there, alone
+        let own = with(&falling(SLID_C, 0.5, t, true));
+        let functions = |sheet: &[Face]| {
+            certifying_functions(&rec, &facets, sheet, lo, hi, &mut NearCounts::default())
+        };
+        assert_eq!(functions(&own), Ok(1));
+        assert_eq!(functions(&[]), Ok(0));
+        // 45 degrees: 2.85 m past C the face is 2.85 m below (2.01 m away in space)
+        refused(
+            &with(&falling(SLID_C, 0.5, 45f64.to_radians(), true)),
+            "a face farther than m + pb below",
+        );
+        // a hole of 0.5 m in B, inside the slid part: every point of it is within m of the strip before it
+        let holed = |h0: f64, h1: f64| {
+            let mut b = falling(SLID_C, SLID_C + h0 * m, t, true).to_vec();
+            b.extend(falling(SLID_C + h1 * m, 0.5, t, true));
+            with(&b)
+        };
+        assert_eq!(check(&holed(1.2, 1.7)), Ok(()));
+        // a hole of 2.7 m: its middle is 1.35 m from both strips, past m + pb = 1.248 m, and its edges lie on them
+        refused(&holed(0.1, 2.8), "a hole wider than 2 (m + pb)");
+    }
+
+    // oracle (closed form): the plane z = 0 with its own facet up to x = C, and past it one other face. Both ways a part
+    // can be near that face: (height) a face parallel to the plane at height z over the whole rest; (space) a face in
+    // the plane that stops a strip short of the cell's wall. Accepted to m + pb, 1.71605e-3 at h = 0.25, refused past it
+    #[test]
+    fn a_part_beside_the_facets_is_held_to_m_plus_pb() {
+        let (lo, hi) = (DVec3::new(0.0, 0.0, -0.125), DVec3::new(0.25, 0.25, 0.125));
+        let t = 5.5e-3 * 0.25 + position_bound(0.25);
+        assert!((t - 1.716e-3).abs() < 1e-6, "{t}");
+        let rec = PlaneRecord {
+            planes: vec![Plane {
+                n: DVec3::Z,
+                d: 0.0,
+            }],
+            combine: Combine::One,
+            rims: Vec::new(),
+            rim_combine: vec![RimSide::Inside],
+        };
+        let flat = |x0: f64, x1: f64, z: f64| {
+            let v = |x: f64, y: f64| DVec3::new(x, y, z);
+            quad_to(v(x0, -0.5), v(x1, -0.5), v(x1, 0.5), v(x0, 0.5), DVec3::Z)
+        };
+        let own = vec![
+            DVec3::ZERO,
+            DVec3::new(SLID_C, 0.0, 0.0),
+            DVec3::new(SLID_C, 0.25, 0.0),
+            DVec3::new(0.0, 0.25, 0.0),
+        ];
+        let check = |other: [Face; 2]| {
+            let sheet = [flat(-0.5, SLID_C, 0.0), other].concat();
+            certify(&rec, &[vec![own.clone()]], &sheet, lo, hi)
+        };
+        for k in [0.5, 0.99, 1.01, 2.0] {
+            for (what, r) in [
+                ("above", check(flat(SLID_C, 0.5, k * t))),
+                ("below", check(flat(SLID_C, 0.5, -k * t))),
+                ("short", check(flat(SLID_C, 0.25 - k * t, 0.0))),
+            ] {
+                assert_eq!(r.is_ok(), k < 1.0, "{what} by {k} (m + pb): {r:?}");
+            }
+        }
+    }
+
+    // the plane with no facet in the cell: the faces of another group don't stand in for its own
+    #[test]
+    fn a_plane_without_a_facet_is_refused_beside_the_sheet() {
+        let (lo, hi) = (DVec3::new(0.0, 0.0, -0.125), DVec3::new(0.25, 0.25, 0.125));
+        let t = 5f64.to_radians();
+        let (rec, mut facets, _) = slid_ridge(t, 0.0);
+        let sheet: Vec<Face> = falling(-0.5, SLID_C, 0.0, true)
+            .into_iter()
+            .chain(falling(SLID_C, 0.5, t, true))
+            .collect();
+        assert_eq!(certify(&rec, &facets, &sheet, lo, hi), Ok(()));
+        facets[1].clear();
+        let r = certify(&rec, &facets, &sheet, lo, hi);
+        assert!(
+            r.as_ref().is_err_and(|e| e.starts_with("extra zero set")),
+            "{r:?}"
+        );
+    }
+
+    // oracle (closed form): grouping allows a facet m + pb = 1.716e-3 off its plane. One at z = 1.6e-3 ending 0.5 m short
+    // of the box's wall leaves a strip of the plane 0.5 m wide: within m in the plane, hypot(1.6e-3, 0.5 m) = 1.74e-3 > m
+    // in space. The own facets accept it.
+    #[test]
+    fn a_strip_beside_a_facet_off_its_plane_is_accepted_by_the_own_facet() {
+        let (lo, hi) = (DVec3::new(0.0, 0.0, -0.125), DVec3::new(0.25, 0.25, 0.125));
+        let m = margin(0.25);
+        let rec = PlaneRecord {
+            planes: vec![Plane {
+                n: DVec3::Z,
+                d: 0.0,
+            }],
+            combine: Combine::One,
+            rims: Vec::new(),
+            rim_combine: vec![RimSide::Inside],
+        };
+        let z = 1.6e-3;
+        assert!(z > m && z < m + position_bound(0.25));
+        for (gap, ok) in [(0.5, true), (1.5, false)] {
+            let x1 = 0.25 - gap * m;
+            let f = quad(
+                DVec3::new(0.0, 0.0, z),
+                DVec3::new(x1, 0.0, z),
+                DVec3::new(x1, 0.25, z),
+                DVec3::new(0.0, 0.25, z),
+            );
+            let facets = vec![f.iter().map(|g| g.v.to_vec()).collect::<Vec<_>>()];
+            let r = certify(&rec, &facets, &f, lo, hi);
+            assert_eq!(r.is_ok(), ok, "gap {gap} m: {r:?}");
+        }
+    }
+
+    // every point of a record's zero set (over a grid of its cell) lies within hypot(m, m + pb) of the surface `dist`
+    // measures: m in the plane or in space, m + pb the plane's own height over its facets. Returns (records, points)
+    fn zero_set_is_near(
+        b: &Built,
+        lo: DVec3,
+        hi: DVec3,
+        dist: &dyn Fn(DVec3) -> f64,
+    ) -> (usize, usize) {
+        let (mut leaves, mut points) = (0usize, 0usize);
+        let mut stack = vec![(b, lo, hi)];
+        while let Some((b, lo, hi)) = stack.pop() {
+            match b {
+                Built::Split(kids) => {
+                    for (k, kid) in kids.iter().enumerate() {
+                        let (clo, chi) = child_box(lo, hi, k);
+                        stack.push((kid, clo, chi));
+                    }
+                }
+                Built::Record(r) => {
+                    leaves += 1;
+                    let h = max_el(hi - lo);
+                    let (m, pb) = (margin(h), position_bound(h));
+                    let t = m + pb;
+                    let bound = (m * m + t * t).sqrt();
+                    for g in grid(lo, hi) {
+                        for pl in &r.planes {
+                            // the point of the plane above or below the grid point
+                            let z = (pl.d - pl.n.x * g.x - pl.n.y * g.y) / pl.n.z;
+                            let x = DVec3::new(g.x, g.y, z);
+                            if z < lo.z || z > hi.z || r.s(x).abs() > 1e-12 {
+                                continue;
+                            }
+                            points += 1;
+                            assert!(dist(x) <= bound, "{x}: {} over {bound}", dist(x));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        (leaves, points)
+    }
+
+    // oracle (closed form): the distance from (y, z) to a fold along x is the less of two distances to half lines from
+    // the origin. Every cell gets a record whose zero set stays on the fold.
+    #[test]
+    fn shallow_folds_build_and_their_zero_set_stays_on_the_fold() {
+        let (mut leaves, mut points) = (0usize, 0usize);
+        for deg in [1.0, 2.0, 3.0, 5.0, 8.0, 12.0, 20.0, 30.0] {
+            for convex in [false, true] {
+                let faces = fold(deg, convex);
+                let (s, c) = alice_det_math::sin_cos64(f64::to_radians(deg));
+                let dir = (-c, if convex { -s } else { s });
+                let dist = |x: DVec3| {
+                    let to = |(dy, dz): (f64, f64)| {
+                        let r = (x.y * dy + x.z * dz).law_max(0.0);
+                        let (y, z) = (x.y - r * dy, x.z - r * dz);
+                        (y * y + z * z).sqrt()
+                    };
+                    to((1.0, 0.0)).law_min(to(dir))
+                };
+                for off in [DVec3::ZERO, DVec3::new(0.031, 0.017, 0.011)] {
+                    let (lo, hi) = (DVec3::splat(-0.125) + off, DVec3::splat(0.125) + off);
+                    let b = build_cell(&faces, &[], lo, hi, 0);
+                    let st = b.stats();
+                    assert_eq!(st.errors, 0, "{deg} deg convex {convex} off {off}: {st:?}");
+                    let (r, p) = zero_set_is_near(&b, lo, hi, &dist);
+                    leaves += r;
+                    points += p;
+                }
+            }
+        }
+        eprintln!("shallow folds: {leaves} records, {points} points of their zero sets");
+        assert!(
+            leaves >= 32 && points > 1000,
+            "{leaves} records, {points} points"
+        );
+    }
+
     // oracle: a box standing on a floor (closed form above) has one vertex where the three planes meet. Whether the
     // vertex is at the cell's centre or off it, the cell holding it builds with at most one split and no error: the
     // edge rule reads each pair at its shared edge, and of the 8 combines of 3 planes exactly the hand-derived one
@@ -2438,10 +2798,15 @@ pub(crate) mod tests {
                     let facets: Vec<Vec<Vec<DVec3>>> =
                         group(polys, lo, hi).into_iter().map(|g| g.polys).collect();
                     let certifying = match &b {
-                        Built::Record(r) => {
-                            certifying_functions(r, &facets, lo, hi, &mut NearCounts::default())
-                                .expect("orderings in the cell")
-                        }
+                        Built::Record(r) => certifying_functions(
+                            r,
+                            &facets,
+                            &faces,
+                            lo,
+                            hi,
+                            &mut NearCounts::default(),
+                        )
+                        .expect("orderings in the cell"),
                         _ => 0,
                     };
                     eprintln!("box corner flip {flip} off {off}: {st:?}, distinct functions certifying at the root {certifying}");
@@ -2956,6 +3321,7 @@ pub(crate) mod tests {
             let k = certifying_functions(
                 r,
                 &facets_in(&faces, lo, hi),
+                &faces,
                 lo,
                 hi,
                 &mut NearCounts::default(),
@@ -3624,7 +3990,7 @@ pub(crate) mod tests {
                         facets.len(),
                         r.planes.len()
                     ));
-                } else if let Err(e) = certify(r, &facets, lo, hi) {
+                } else if let Err(e) = certify(r, &facets, faces, lo, hi) {
                     out.1.push(format!("{lo:?}: {e}"));
                 }
             }
@@ -3937,13 +4303,40 @@ pub(crate) mod tests {
     // split-on-fail is counted per build: a sweep of 59 scenes (folds 10..170 degrees both ways, box_on_floor both
     // ways, pyramids of slope 0.1 / 0.3 / 1 / 3 at three tips, same-facing layer pairs 1e-5..3e-3 apart, the apex
     // leaf) found it only at the pyramid tip (0.013, 0.007, 0.004): 1 at slope 0.1, 7 at 0.3, 2 at 3, every other
-    // scene 0 (notebook run 12-15). The pin: those three counts, and 0 on a fold and a box beside them
+    // scene 0, the containment measured against the plane's own facets. Measured to the sheet, the tip of slope 0.1
+    // certifies whole (its one split was an "extra zero set" beside its facets but on the neighbour face): the zero sets
+    // are checked against the pyramid by hand. The pin: 0, 7, 2, and 0 on a fold and a box beside them
     #[test]
     fn split_on_fail_is_counted_where_the_record_fails_its_certificate() {
         let (lo, hi) = (DVec3::splat(-0.05), DVec3::splat(0.05));
         let tip = DVec3::new(0.013, 0.007, 0.004);
-        for (k, want) in [(0.1, 1), (0.3, 7), (3.0, 2)] {
-            let jc = build_cell_census(&pyramid(tip, k), &[], lo, hi, 0, D_MAX).2;
+        for (k, want) in [(0.1, 0), (0.3, 7), (3.0, 2)] {
+            let (b, _, jc) = build_cell_census(&pyramid(tip, k), &[], lo, hi, 0, D_MAX);
+            // closed form: the distance to a face (the sector of two edges from the tip) is the height over it when the
+            // foot has both coordinates >= 0, else the distance to the nearer edge
+            let e = [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)]
+                .map(|(x, y)| DVec3::new(x, y, -k));
+            let dist = |x: DVec3| {
+                let q = x - tip;
+                let ray = |e: DVec3| (q - e * (q.dot(e) / e.dot(e)).law_max(0.0)).length();
+                (0..4).fold(f64::INFINITY, |d, i| {
+                    let (a, b) = (e[i], e[(i + 1) % 4]);
+                    let n = a.cross(b);
+                    let inside = q.cross(b).dot(n) >= 0.0 && a.cross(q).dot(n) >= 0.0;
+                    let here = if inside {
+                        q.dot(n).abs() / n.length()
+                    } else {
+                        ray(a).law_min(ray(b))
+                    };
+                    d.law_min(here)
+                })
+            };
+            let (leaves, points) = zero_set_is_near(&b, lo, hi, &dist);
+            eprintln!("pyramid slope {k}: {leaves} records, {points} points");
+            assert!(
+                leaves > 0 && points >= leaves,
+                "{leaves} records, {points} points"
+            );
             eprintln!("pyramid slope {k}: {jc:?}");
             assert_eq!(jc.certify_splits, want, "slope {k}");
         }
@@ -4044,7 +4437,7 @@ pub(crate) mod tests {
                 .collect()
         };
         let rec = make_record(&planes, &facets, &[], lo, hi).expect("a record from the edge rule");
-        certify(&rec, &facets, lo, hi).expect("the edge rule's record certifies");
+        certify(&rec, &facets, &faces, lo, hi).expect("the edge rule's record certifies");
         // A record's planes are its groups' planes quantised, each moved at most pb = position_bound(h) inside the cell,
         // and max / min are 1-Lipschitz in each term, so |s - f| <= pb for the function f the record stands for. A
         // record is told apart from f1 and f2 only where |f1 - f2| > 2 pb; elsewhere the two are indistinguishable.
@@ -4144,7 +4537,7 @@ pub(crate) mod tests {
                 combine: cb,
                 ..rec.clone()
             };
-            if certify(&alt, &facets, lo, hi).is_ok() {
+            if certify(&alt, &facets, &faces, lo, hi).is_ok() {
                 if near(&alt, &f1) {
                     is1 += 1;
                 } else if near(&alt, &f2) {
@@ -4159,7 +4552,7 @@ pub(crate) mod tests {
             is1 == 1 && is2 == 1 && other.is_empty(),
             "f1 {is1} f2 {is2} other {other:?}"
         );
-        let k = certifying_functions(&rec, &facets, lo, hi, &mut NearCounts::default())
+        let k = certifying_functions(&rec, &facets, &faces, lo, hi, &mut NearCounts::default())
             .expect("orderings in the cell");
         assert_eq!(k, 2, "{k} distinct functions certify");
         let b = build_cell(&faces, &[], lo, hi, 0);

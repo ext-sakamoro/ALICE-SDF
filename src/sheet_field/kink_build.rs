@@ -111,7 +111,8 @@ const fn key(a: u32, b: u32) -> (u32, u32) {
     }
 }
 
-fn closest_dist(p: DVec3, a: DVec3, b: DVec3, c: DVec3) -> f64 {
+/// Distance from `p` to the triangle `a b c` (Ericson, Real-Time Collision Detection 5.1.5).
+pub(super) fn closest_dist(p: DVec3, a: DVec3, b: DVec3, c: DVec3) -> f64 {
     let ab = b - a;
     let ac = c - a;
     let ap = p - a;
