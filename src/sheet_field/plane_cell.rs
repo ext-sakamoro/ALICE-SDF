@@ -60,6 +60,13 @@ pub const EPS_SEAM: f64 = 0.01;
 /// `position_bound(h) <= margin(h) / 4` needs at least 4 x 1.3642e-3 = 5.457e-3. A dropped piece of surface wider than `MARGIN_K * h` fails the certificate.
 pub const MARGIN_K: f64 = 5.5e-3;
 
+/// How far past its rim (in `d_b`) a record of a cell of edge `h` accepts a crossing ([`PlaneRecord::accepts`]): the
+/// one definition of the band, read by the build, the decoder's checks and every measure of the records.
+#[must_use]
+pub fn band(_h: f64) -> f64 {
+    EPS_SEAM
+}
+
 /// The certificate's margin m for a cell of edge `h`: `min(EPS_SEAM / 4, MARGIN_K * h)`.
 ///
 /// Grouping, the edge rule, the orderings and the certificate all read this one number, from the box they are
@@ -512,10 +519,11 @@ impl PlaneRecord {
         }
     }
 
-    /// The acceptance of a crossing at `x` (design §3): `|s| <= tau_s` and `d_b <= EPS_SEAM`.
+    /// The acceptance of a crossing at `x` in this record's cell of edge `h` (design §3): `|s| <= tau_s` and
+    /// `d_b <= band(h)` ([`band`]).
     #[must_use]
-    pub fn accepts(&self, x: DVec3, tau_s: f64) -> bool {
-        self.s(x).abs() <= tau_s && self.d_b(x) <= EPS_SEAM
+    pub fn accepts(&self, x: DVec3, tau_s: f64, h: f64) -> bool {
+        self.s(x).abs() <= tau_s && self.d_b(x) <= band(h)
     }
 
     /// `s(x)`: the combine of the planes' signed distances.

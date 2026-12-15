@@ -1019,7 +1019,7 @@ pub fn same_records(built: &Built, read: &Built, lo: DVec3, hi: DVec3) -> Result
                 let (s0, s1, d0, d1) = (x.s(p), y.s(p), x.d_b(p), y.d_b(p));
                 if s0.to_bits() != s1.to_bits()
                     || d0.to_bits() != d1.to_bits()
-                    || x.accepts(p, tau) != y.accepts(p, tau)
+                    || x.accepts(p, tau, h) != y.accepts(p, tau, h)
                 {
                     return err(format!("at {p:?}: s {s0} / {s1}, d_b {d0} / {d1}"));
                 }
