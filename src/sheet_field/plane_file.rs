@@ -810,7 +810,7 @@ pub struct SheetCell {
 }
 
 /// The record cells of a sheet ([`record_cells`]) built to [`D_MAX`], the depth the file holds, in index order; and the
-/// near-ordering counts of the build (seen, resolved, refused).
+/// near-ordering counts of the build (seen, empty, resolved, refused).
 ///
 /// # Errors
 /// As [`sheet_faces`].
@@ -818,7 +818,7 @@ pub fn sheet_cells(
     geom: &SheetGeom,
     sheet: &Sheet,
     eps: f64,
-) -> Result<(Vec<SheetCell>, [usize; 3]), AsplError> {
+) -> Result<(Vec<SheetCell>, [usize; 4]), AsplError> {
     gather_cells(geom, sheet, eps, &|f, r, lo, hi| {
         super::plane_cell::build_cell_counted(f, r, lo, hi, 0, D_MAX)
     })
@@ -834,7 +834,7 @@ pub fn sheet_cells_to(
     sheet: &Sheet,
     eps: f64,
     d_max: u32,
-) -> Result<(Vec<SheetCell>, [usize; 3]), AsplError> {
+) -> Result<(Vec<SheetCell>, [usize; 4]), AsplError> {
     gather_cells(geom, sheet, eps, &move |f, r, lo, hi| {
         super::plane_cell::build_cell_counted(f, r, lo, hi, 0, d_max)
     })
@@ -847,9 +847,9 @@ fn gather_cells(
     sheet: &Sheet,
     eps: f64,
     build: &BuildFn,
-) -> Result<(Vec<SheetCell>, [usize; 3]), AsplError> {
+) -> Result<(Vec<SheetCell>, [usize; 4]), AsplError> {
     let (faces, segs) = sheet_faces(geom)?;
-    let out: Vec<(SheetCell, [usize; 3])> = record_cells(geom, sheet, eps)
+    let out: Vec<(SheetCell, [usize; 4])> = record_cells(geom, sheet, eps)
         .into_par_iter()
         .map(|(level, brick, g)| {
             let (lo, hi) = cell_box(&sheet.levels[level], g);
@@ -883,7 +883,7 @@ fn gather_cells(
             (cell, near_counts)
         })
         .collect();
-    let mut near = [0usize; 3];
+    let mut near = [0usize; 4];
     for (_, n) in &out {
         for (t, v) in near.iter_mut().zip(n) {
             *t += v;
