@@ -124,7 +124,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // the ASKC bytes the records stand for: the s cells' entries (12 bytes) and their references (4 bytes each)
     let (mut askc_cells, mut askc_refs) = (0usize, 0usize);
     // near orderings of the build: seen, resolved, refused
-    let mut tot_near = [0usize; 3];
+    let mut tot_near = [0usize; 4];
     let mut s_cells = 0usize;
     for sh in &sheets {
         let slab = f64_at(&g, &mut o);
@@ -203,8 +203,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         12 * askc_cells + 4 * askc_refs
     );
     println!(
-        "[plane_census] near orderings: seen {}, resolved {}, refused {}",
-        tot_near[0], tot_near[1], tot_near[2]
+        "[plane_census] near orderings: seen {}, empty {}, resolved {}, refused {}",
+        tot_near[0], tot_near[1], tot_near[2], tot_near[3]
     );
     println!(
         "[plane_census] s cells {s_cells}, s cell h: {}",
