@@ -24,7 +24,8 @@
 //!   code of the combine over that plane's rim planes when the side is planes, else zero, bit 7 zero.
 //!
 //! Evaluation precision (version 1): a record is evaluated in f64 (`Plane::eval`, `PlaneRecord::s`), and the build's
-//! margin holds the f64 evaluation error of every record within m(h) / 4 (`JunctionCounts::eval_floor_ratio`). A
+//! build counts the ratio of each record's f64 evaluation error bound to m(h) / 4 (`JunctionCounts::eval_floor_ratio`,
+//! a count, not a gate); below 1 the margin holds that error. A
 //! reader that evaluates records in f32 is outside this version's contract: its error at part coordinates exceeds m(h)
 //! at depth, so it needs a margin floor of its own before it reads these records. The format carries no precision
 //! flag; a reader of another version refuses it by the version above.
