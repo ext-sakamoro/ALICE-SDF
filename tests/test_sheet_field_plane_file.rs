@@ -2,11 +2,12 @@
 //! level index by one production function (`kink_build::cell_box`, `lo = L + g * H`, `hi = lo + H`), the file is
 //! written by `write_aspl` under the crate's identifier, read back, placed on the same level index
 //! (`AsplSheet::cell_boxes`) and compared with what was built (`plane_file::same_records`). The scene's level has a lower
-//! corner and a cell size that are not powers of 2, so the centre `0.5 * (lo + hi)` the records are quantised against
-//! differs in its bits from `L + (g + 0.5) * H`: a reader that placed the cells by the second expression decodes other
-//! planes, which this test asserts is possible on this scene before it relies on it.
+//! corner and a cell size that are not powers of 2. Both are f32, so on a level that passes `level_grid_exact` every
+//! step of `cell_box` and the centre `0.5 * (lo + hi)` is exact in f64 (checked here against integer mantissas): the
+//! centre then equals `L + (g + 0.5) * H` bit for bit, and a level past the bound, where the two round differently,
+//! is refused by name (the far-level test).
 
-use alice_sdf::sheet_field::build::{level_from_fn, sheet};
+use alice_sdf::sheet_field::build::{level_from_fn, level_grid_exact, sheet};
 use alice_sdf::sheet_field::kink::KinkSheet;
 use alice_sdf::sheet_field::kink_build::{brick_cell, cell_box, SheetGeom};
 use alice_sdf::sheet_field::plane_cell::{cell_centre_size, Built};
@@ -43,6 +44,65 @@ fn fold(phi: f64) -> (Vec<DVec3>, Vec<[u32; 3]>, Vec<[u32; 2]>) {
     (v, f, rim)
 }
 
+/// `x = m 2^e` with an integer `m` (an f32; zero is (0, 0)).
+fn f32_parts(x: f32) -> (i128, i32) {
+    let b = x.to_bits();
+    let e = ((b >> 23) & 0xff) as i32;
+    let m = i128::from(b & 0x7f_ffff) + if e == 0 { 0 } else { 1 << 23 };
+    let s = if b >> 31 == 1 { -1 } else { 1 };
+    (s * m, e.max(1) - 127 - 23)
+}
+
+/// Whether the f64 `x` equals `n 2^e` exactly.
+fn equals_at(x: f64, n: i128, e: i32) -> bool {
+    let b = x.to_bits();
+    let ex = ((b >> 52) & 0x7ff) as i32;
+    let m = i128::from(b & 0xf_ffff_ffff_ffff) + if ex == 0 { 0 } else { 1 << 52 };
+    let m = if b >> 63 == 1 { -m } else { m };
+    let ex = ex.max(1) - 1023 - 52;
+    if ex >= e {
+        m << (ex - e) == n
+    } else {
+        n << (e - ex) == m
+    }
+}
+
+// A level past the bound (L = 1e5, H = 1e-4, 64 cells along x): its centres 0.5 (lo + hi) and L + (g + 0.5) H round
+// differently in 32 of the 64 cells (counted by hand in f64 from the f32 inputs), so a builder and a reader using
+// the two would disagree. `level_grid_exact` says no and a sheet refuses the level by name; a level inside the bound
+// next to it (L = -1.013, H = 0.3) passes and has no such cell.
+#[test]
+fn a_level_whose_cell_centres_round_two_ways_is_refused_by_name() {
+    let count = |lo: f32, h: f32| {
+        let lv = level_from_fn(
+            Vec3::splat(lo),
+            h,
+            [8, 1, 1],
+            |_c, _e| true,
+            |_p| vec![0.0, 0.0],
+        )
+        .expect("level");
+        let differ = (0..64i64)
+            .filter(|&g| {
+                let (blo, bhi) = cell_box(&lv, [g, 0, 0]);
+                let (c, _) = cell_centre_size(blo, bhi);
+                let other = f64::from(lo) + (g as f64 + 0.5) * f64::from(h);
+                c.x.to_bits() != other.to_bits()
+            })
+            .count();
+        (lv, differ)
+    };
+    let (far, differ) = count(1e5, 1e-4);
+    assert_eq!(differ, 32, "the far level's two centres");
+    assert!(!level_grid_exact(&far));
+    let err = sheet(vec![far]).expect_err("a level past the bound is refused");
+    assert!(err.to_string().contains("level_grid_exact"), "{err}");
+    let (near, differ) = count(-1.013, H);
+    assert_eq!(differ, 0, "the near level's two centres");
+    assert!(level_grid_exact(&near));
+    sheet(vec![near]).expect("a level inside the bound is a sheet");
+}
+
 #[test]
 fn records_written_and_read_back_on_the_level_index_are_the_built_ones() {
     let (v, f, rim) = fold(20f64.to_radians());
@@ -73,10 +133,11 @@ fn records_written_and_read_back_on_the_level_index_are_the_built_ones() {
     let (cells, _) = sheet_cells(&geom, &sh, 0.01).expect("cells");
     assert!(!cells.is_empty(), "the fold has record cells");
 
-    // every box is the level index's: hi = lo + H bit for bit, and the centres differ from L + (g + 0.5) H somewhere
+    // every box is the level index's: hi = lo + H bit for bit, and lo, hi and the centre are the exact values of
+    // L + g H, L + (g + 1) H and L + (g + 0.5) H (integer mantissas, no rounding anywhere)
     let lv = &sh.levels[0];
-    let h = f64::from(lv.h);
-    let mut centres_differ = 0usize;
+    assert!(level_grid_exact(lv));
+    let mut exact_checked = 0usize;
     for c in &cells {
         let g = brick_cell(lv, c.brick, c.cell).expect("an active brick");
         let (lo, hi) = cell_box(lv, g);
@@ -89,20 +150,31 @@ fn records_written_and_read_back_on_the_level_index_are_the_built_ones() {
             c.hi.to_array().map(f64::to_bits)
         );
         assert_eq!(
-            (lo + DVec3::splat(h)).to_array().map(f64::to_bits),
+            (lo + DVec3::splat(f64::from(lv.h)))
+                .to_array()
+                .map(f64::to_bits),
             hi.to_array().map(f64::to_bits)
         );
         let (centre, _) = cell_centre_size(lo, hi);
-        let other =
-            lv.lo.as_dvec3() + (DVec3::new(g[0] as f64, g[1] as f64, g[2] as f64) + 0.5) * h;
-        if centre.to_array().map(f64::to_bits) != other.to_array().map(f64::to_bits) {
-            centres_differ += 1;
+        for a in 0..3 {
+            let (ml, el) = f32_parts(lv.lo[a]);
+            let (mh, eh) = f32_parts(lv.h);
+            // exact values at the exponent e - 1 (one bit below both last bits, for the centre's half)
+            let e = el.min(eh) - 1;
+            let l = ml << (el - e);
+            let hh = mh << (eh - e);
+            let g = i128::from(g[a]);
+            let want_lo = l + g * hh;
+            assert!(equals_at(lo[a], want_lo, e), "lo, axis {a}, cell {g}");
+            assert!(equals_at(hi[a], want_lo + hh, e), "hi, axis {a}, cell {g}");
+            assert!(
+                equals_at(centre[a], want_lo + hh / 2, e),
+                "centre, axis {a}, cell {g}"
+            );
+            exact_checked += 1;
         }
     }
-    assert!(
-        centres_differ > 0,
-        "no cell's centre differs between 0.5 (lo + hi) and L + (g + 0.5) H: the scene cannot tell them apart"
-    );
+    assert!(exact_checked > 0, "no cell box compared");
 
     let stored = AsplSheet::from_cells(&sh, &cells).unwrap_or_else(|e| panic!("{}", e.message()));
     let mut bytes = Vec::new();
@@ -132,7 +204,7 @@ fn records_written_and_read_back_on_the_level_index_are_the_built_ones() {
     }
     assert!(points > 0, "0 points compared");
     println!(
-        "plane_file: {} record cells, {} stored, {centres_differ} centres differ, {points} points bit-equal",
+        "plane_file: {} record cells, {} stored, {exact_checked} box values exact, {points} points bit-equal",
         cells.len(),
         read.len()
     );
