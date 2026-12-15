@@ -421,20 +421,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             askc_cells += n;
             askc_refs += r;
         }
-        // faces bucketed by their box on a grid of the smallest record cell edge, for the crossing count
+        // faces by their box on a grid of the smallest record cell edge (the key box), for the crossing count; the
+        // faces are held on a coarse grid of 2^shift keys a side, sized to the faces' typical key extent, so a face
+        // sits in a few coarse cells however small the record cells are (one bucket per key filled the memory on the
+        // finest sheets); a query keeps the faces whose key box meets its own, the set a bucket per key gives
         let cell_e = cells
             .iter()
             .map(|c| c.hi.x - c.lo.x)
             .fold(f64::INFINITY, f64::min);
         let key = |x: DVec3| (x / cell_e).floor().as_ivec3();
+        let boxes: Vec<(glam::IVec3, glam::IVec3)> = faces
+            .iter()
+            .map(|f| {
+                let v = f.map(|i| verts[i as usize]);
+                (key(v[0].min(v[1]).min(v[2])), key(v[0].max(v[1]).max(v[2])))
+            })
+            .collect();
+        let mut ext: Vec<i32> = boxes.iter().map(|(a, b)| (*b - *a).max_element()).collect();
+        ext.sort_unstable();
+        let typical = ext.get(ext.len() / 2).copied().unwrap_or(0).max(1);
+        // 2^shift > typical, so a typical face spans at most 2 coarse cells a side
+        let shift = (32 - typical.unsigned_abs().leading_zeros()).min(30) as i32;
         let mut buckets: std::collections::HashMap<glam::IVec3, Vec<usize>> =
             std::collections::HashMap::new();
-        for (fi, f) in faces.iter().enumerate() {
-            let v = f.map(|i| verts[i as usize]);
-            let (a, b) = (key(v[0].min(v[1]).min(v[2])), key(v[0].max(v[1]).max(v[2])));
-            for x in a.x..=b.x {
-                for y in a.y..=b.y {
-                    for z in a.z..=b.z {
+        for (fi, (a, b)) in boxes.iter().enumerate() {
+            let (ca, cb) = (*a >> shift, *b >> shift);
+            for x in ca.x..=cb.x {
+                for y in ca.y..=cb.y {
+                    for z in ca.z..=cb.z {
                         buckets
                             .entry(glam::IVec3::new(x, y, z))
                             .or_default()
@@ -443,12 +457,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         }
+        // the faces whose key box meets the key box of [lo, hi), sorted and without repeats
         let faces_in = |lo: DVec3, hi: DVec3| -> Vec<usize> {
             let (a, b) = (key(lo), key(hi - DVec3::splat(cell_e * 1e-9)));
+            let (ca, cb) = (a >> shift, b >> shift);
             let mut fs: Vec<usize> = Vec::new();
-            for x in a.x..=b.x {
-                for y in a.y..=b.y {
-                    for z in a.z..=b.z {
+            for x in ca.x..=cb.x {
+                for y in ca.y..=cb.y {
+                    for z in ca.z..=cb.z {
                         if let Some(v) = buckets.get(&glam::IVec3::new(x, y, z)) {
                             fs.extend(v);
                         }
@@ -457,22 +473,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             fs.sort_unstable();
             fs.dedup();
+            fs.retain(|&fi| {
+                let (fa, fb) = boxes[fi];
+                fa.cmple(b).all() && fb.cmpge(a).all()
+            });
             fs
         };
         let cross_in = |lo: DVec3, hi: DVec3| -> bool {
-            let (a, b) = (key(lo), key(hi - DVec3::splat(cell_e * 1e-9)));
-            let mut fs: Vec<usize> = Vec::new();
-            for x in a.x..=b.x {
-                for y in a.y..=b.y {
-                    for z in a.z..=b.z {
-                        if let Some(v) = buckets.get(&glam::IVec3::new(x, y, z)) {
-                            fs.extend(v);
-                        }
-                    }
-                }
-            }
-            fs.sort_unstable();
-            fs.dedup();
+            let fs = faces_in(lo, hi);
             let tri = |i: usize| faces[i].map(|k| verts[k as usize]);
             for (i, &fa) in fs.iter().enumerate() {
                 for &fb in &fs[i + 1..] {
