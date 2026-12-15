@@ -554,6 +554,31 @@ class ScriptLaneTest(unittest.TestCase):
         self.assertEqual(v, [])
         self.assertEqual(stats['script_runs'], 1)
 
+    def test_a_profile_prefix_is_allowed_and_a_flags_prefix_on_a_run_line_is_refused(self):
+        v, stats = self.reach('CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test --no-default-features --test x\n')
+        self.assertEqual(v, [])
+        self.assertEqual(stats['script_runs'], 1)
+        v, _ = self.run_case(workflow('- run: cargo test --tests\n- run: CARGO_PROFILE_RELEASE_LTO=off cargo test --no-default-features --test x\n'), {})
+        self.assertEqual(v, [])
+        v, _ = self.run_case(workflow('- run: cargo test --tests\n- run: RUSTFLAGS=-Dwarnings cargo test --no-default-features --test x\n'), {})
+        self.assertIn('script_unreadable', self.kinds(v), v)
+        self.assertIn('unrun_item', self.kinds(v), v)       # not counted either
+        self.assertTrue(any('RUSTFLAGS set in front' in x for x in v), v)
+
+    def test_env_in_front_of_cargo_is_resolved(self):
+        self.assert_refused('env RUSTFLAGS=-Dwarnings cargo test --no-default-features --test x\n', 'RUSTFLAGS set in front')
+        for opt in ('-i', '-u', '-S'):
+            self.assert_refused(f'env {opt} X cargo test --no-default-features --test x\n', f'runs behind env {opt}')
+        v, stats = self.reach('env RUST_BACKTRACE=1 CARGO_TARGET_DIR=t time -p nice -n 5 command cargo test --no-default-features --test x\n')
+        self.assertEqual(v, [])
+        self.assertEqual(stats['script_runs'], 1)
+        v, _ = self.run_case(workflow('- run: cargo test --tests\n- run: env RUSTFLAGS=-Dwarnings cargo test --no-default-features --test x\n'), {})
+        self.assertTrue(any('RUSTFLAGS set in front' in x for x in v), v)
+
+    def test_an_unknown_wrapper_in_front_of_cargo_is_refused(self):
+        for w in ('exec', 'timeout 600', 'xargs', 'sudo', 'stdbuf -oL', 'command -p'):
+            self.assert_refused(f'{w} cargo test --no-default-features --test x\n', f'runs behind {w.split()[0]}')
+
     def test_printf_dash_v_is_refused(self):
         self.assert_refused('printf -v IFS "%s" x\ncargo test --no-default-features --test x\n', 'follows `printf -v IFS`')
 
