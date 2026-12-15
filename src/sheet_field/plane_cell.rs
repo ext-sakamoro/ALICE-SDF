@@ -62,9 +62,22 @@ pub const MARGIN_K: f64 = 5.5e-3;
 
 /// How far past its rim (in `d_b`) a record of a cell of edge `h` accepts a crossing ([`PlaneRecord::accepts`]): the
 /// one definition of the band, read by the build, the decoder's checks and every measure of the records.
+///
+/// `m(h) - pb(h)` ([`margin`], [`position_bound`]): a crossing accepted at `d_b <= band` is at most `m` in-plane past
+/// the true rim (the quantised rim plane is within `pb` of it), so the certificate, which walks exactly this band,
+/// reads it against its own facets with the margin `m` unchanged. Two sheets welded along a rim each quantise their
+/// rim plane, so the band has to bridge `2 pb`: `m >= 3 pb` holds for every cell below [`h_star`], and a cell at or
+/// above it is refused.
 #[must_use]
-pub fn band(_h: f64) -> f64 {
-    EPS_SEAM
+pub fn band(h: f64) -> f64 {
+    margin(h) - position_bound(h)
+}
+
+/// The cell edge at which [`band`] stops bridging two quantised rim planes (`m(h) = 3 pb(h)`): below the margin's cap
+/// `MARGIN_K >= 3 pb / h` holds, so the crossing is on the cap, `h* = (EPS_SEAM / 4) / (3 pb(1))` (0.6109).
+#[must_use]
+pub fn h_star() -> f64 {
+    (EPS_SEAM / 4.0) / (3.0 * position_bound(1.0))
 }
 
 /// The certificate's margin m for a cell of edge `h`: `min(EPS_SEAM / 4, MARGIN_K * h)`.
@@ -1929,6 +1942,27 @@ fn inside_terms(rec: &PlaneRecord, i: usize) -> Vec<Vec<Half>> {
     }
 }
 
+/// The rim half-space terms of surface plane `i` where its `d_b <= w` (the accepted band, [`band`]): each own rim
+/// plane moved out by `w`. A max or min of planes less `w` is the max or min of the planes each less `w`, so these terms
+/// hold exactly where [`PlaneRecord::d_b`] `<= w`.
+fn band_terms(rec: &PlaneRecord, i: usize, w: f64) -> Vec<Vec<Half>> {
+    match rec.rim_combine[i] {
+        RimSide::Planes(cb) => {
+            let own: Vec<Plane> = rec
+                .rims
+                .iter()
+                .filter(|r| usize::from(r.surface) == i)
+                .map(|r| Plane {
+                    n: r.plane.n,
+                    d: r.plane.d + w,
+                })
+                .collect();
+            nonpositive_terms(&own, cb)
+        }
+        _ => inside_terms(rec, i),
+    }
+}
+
 /// The edge half-spaces of a convex polygon `poly` lying in the plane of normal `n`: per edge the plane through it that
 /// contains `n`, normal pointing out of the polygon. A point is in the polygon (in that plane) when it is on the
 /// non-positive side of every one.
@@ -2136,7 +2170,8 @@ fn certify_by_plane(
             .collect();
         let edges: Vec<Vec<Plane>> = proj.iter().map(|p| edge_planes(p, n)).collect();
         for a in &selected_terms(&rec.planes, rec.combine, i) {
-            for b in &inside_terms(rec, i) {
+            // the band the record accepts, not only its inside: every zero a crossing can be accepted at is walked
+            for b in &band_terms(rec, i, band(max_el(hi - lo))) {
                 let term: Vec<Half> = a.iter().chain(b).copied().collect();
                 let mut pieces = vec![clip_term(&z, &term)];
                 pieces.retain(|q| q.len() >= 3);
@@ -2248,8 +2283,14 @@ fn make_records(
 ) -> Result<Vec<PlaneRecord>, Unmade> {
     let (c, h) = cell_centre_size(lo, hi);
     let m = margin(h);
-    if position_bound(h) > m {
-        return Err(format!("cell size {h} over the position bound").into());
+    // at or over h* the band m - pb cannot bridge two quantised rims (m < 3 pb); this includes the cells where the
+    // position bound passes the margin itself (pb > m, from h = 1.83)
+    if h >= h_star() {
+        return Err(format!(
+            "cell size {h} at or over h* {:.5}: the position bound leaves no band between two rims (m < 3 pb)",
+            h_star()
+        )
+        .into());
     }
     let combine = combine_by_edges(
         planes,
