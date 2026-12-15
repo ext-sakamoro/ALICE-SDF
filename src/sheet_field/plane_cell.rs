@@ -96,6 +96,16 @@ impl NearCounts {
     pub const fn as_array(self) -> [usize; 4] {
         [self.seen, self.empty, self.resolved, self.refused]
     }
+
+    /// The counts of both.
+    const fn plus(self, o: Self) -> Self {
+        Self {
+            seen: self.seen + o.seen,
+            empty: self.empty + o.empty,
+            resolved: self.resolved + o.resolved,
+            refused: self.refused + o.refused,
+        }
+    }
 }
 
 /// Refused junctions and splits after no single side of a build ([`build_cell_census`]).
@@ -119,6 +129,31 @@ pub struct JunctionCounts {
     /// Counted, not a gate: below 1 the evaluation of `n . x - d` in f64 stays within m(h) / 4, as the position bound
     /// does; nothing refuses a build above 1.
     pub eval_floor_ratio: f64,
+    /// Cells tried again with one group taken apart, by how each try ended.
+    pub regroup: RegroupCounts,
+}
+
+/// How the second tries of a build ended.
+///
+/// A cell whose certificate refused a plane away from the sheet is tried once more with that plane's group taken
+/// apart. `tried` is the sum of the others. Only a certified try changes the build: any other end keeps the first
+/// refusal and the cell splits as without it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RegroupCounts {
+    /// Cells tried again.
+    pub tried: usize,
+    /// Tries that gave a certified record.
+    pub certified: usize,
+    /// Tries that need more planes than a record holds.
+    pub apex: usize,
+    /// Tries refused by a pair of parallel groups within the margin.
+    pub parallel: usize,
+    /// Tries with no record for another reason (no single side, a plane outside the offset range, the outline).
+    pub no_record: usize,
+    /// Tries whose record failed the certificate.
+    pub certificate: usize,
+    /// Tries where not exactly one function certified.
+    pub functions: usize,
 }
 
 /// Rounding bound of evaluating `p(x) = n . x - d` in f64.
@@ -738,8 +773,11 @@ fn fit(pts: &[DVec3], toward: DVec3) -> Plane {
     Plane { n, d: n.dot(c) }
 }
 
+#[derive(Clone)]
 struct Group {
     polys: Vec<Vec<DVec3>>,
+    /// The mesh normal of each polygon's whole face.
+    normals: Vec<DVec3>,
     nsum: DVec3,
     plane: Plane,
 }
@@ -777,7 +815,30 @@ fn poly_order(a: &(Vec<DVec3>, DVec3), b: &(Vec<DVec3>, DVec3)) -> std::cmp::Ord
 /// The order is canonical, independent of the input order: by area (largest first), then by the polygon's vertex
 /// coordinates and normal ([`poly_order`]); equal keys are equal polygons, which group the same either way.
 fn group(polys: Vec<(Vec<DVec3>, DVec3)>, lo: DVec3, hi: DVec3) -> Vec<Group> {
-    let m = box_margin(lo, hi);
+    group_within(polys, box_margin(lo, hi), None)
+}
+
+/// Take apart the group `g` of a cell of size `h`: [`group`]'s rule with the position bound as the distance and, between any two
+/// polygons of a group, less than the least angle two planes can have in a record ([`sin_theta_min`]).
+///
+/// The angle is read between the mesh normals of the whole faces. A polygon the cell's wall cuts to a strip lower
+/// than the distance lies near any plane through it, so its points cannot tell a fold from a flat sheet.
+fn ungroup(g: &Group, h: f64) -> Vec<Group> {
+    let polys = g
+        .polys
+        .iter()
+        .cloned()
+        .zip(g.normals.iter().copied())
+        .collect();
+    group_within(
+        polys,
+        position_bound(h),
+        Some(sin_theta_min(edge_band(h), h)),
+    )
+}
+
+/// [`group`] with the distance `m`, and the sine no two polygons of one group may reach, if any.
+fn group_within(polys: Vec<(Vec<DVec3>, DVec3)>, m: f64, sin_max: Option<f64>) -> Vec<Group> {
     let mut idx: Vec<usize> = (0..polys.len()).collect();
     idx.sort_by(|&a, &b| {
         area(&polys[b].0)
@@ -792,12 +853,20 @@ fn group(polys: Vec<(Vec<DVec3>, DVec3)>, lo: DVec3, hi: DVec3) -> Vec<Group> {
             if g.nsum.dot(*n) <= 0.0 {
                 continue;
             }
+            if sin_max.is_some_and(|s| {
+                g.normals
+                    .iter()
+                    .any(|k| k.dot(*n) <= 0.0 || k.cross(*n).length() >= s)
+            }) {
+                continue;
+            }
             let mut ps = g.polys.clone();
             ps.push(poly.clone());
             let pts: Vec<DVec3> = ps.iter().flatten().copied().collect();
             let pl = fit(&pts, g.nsum + *n);
             if ps.iter().all(|q| off_plane(&pl, q, m, 0.0).is_none()) {
                 g.polys = ps;
+                g.normals.push(*n);
                 g.nsum += *n;
                 g.plane = pl;
                 placed = true;
@@ -808,6 +877,7 @@ fn group(polys: Vec<(Vec<DVec3>, DVec3)>, lo: DVec3, hi: DVec3) -> Vec<Group> {
             let pl = fit(poly, *n);
             groups.push(Group {
                 polys: vec![poly.clone()],
+                normals: vec![*n],
                 nsum: *n,
                 plane: pl,
             });
@@ -1897,6 +1967,32 @@ fn certify(
     lo: DVec3,
     hi: DVec3,
 ) -> Result<(), String> {
+    certify_by_plane(rec, facets, sheet, lo, hi).map_err(|e| e.why)
+}
+
+/// Why a certificate failed, and the plane whose zero set leaves the sheet when that is the reason.
+struct Uncertified {
+    why: String,
+    off_sheet: Option<usize>,
+}
+
+impl From<String> for Uncertified {
+    fn from(why: String) -> Self {
+        Self {
+            why,
+            off_sheet: None,
+        }
+    }
+}
+
+/// [`certify`], naming the plane whose zero set leaves the sheet.
+fn certify_by_plane(
+    rec: &PlaneRecord,
+    facets: &[Vec<Vec<DVec3>>],
+    sheet: &[Face],
+    lo: DVec3,
+    hi: DVec3,
+) -> Result<(), Uncertified> {
     let m = box_margin(lo, hi);
     let pb = position_bound(max_el(hi - lo));
     let t = sheet_band(max_el(hi - lo));
@@ -1905,7 +2001,7 @@ fn certify(
         let inside = inside_terms(rec, i);
         for poly in polys {
             if let Some(pi) = off_plane(&rec.planes[i], poly, m, pb) {
-                return Err(format!("grouping: group {i} vertex {pi:.3e} off its plane"));
+                return Err(format!("grouping: group {i} vertex {pi:.3e} off its plane").into());
             }
             if !sel
                 .iter()
@@ -1913,15 +2009,14 @@ fn certify(
             {
                 return Err(format!(
                     "coverage: a facet of group {i} is not where the combine selects it"
-                ));
+                )
+                .into());
             }
             if !inside
                 .iter()
                 .any(|t| poly.iter().all(|v| term_holds(t, *v, m)))
             {
-                return Err(format!(
-                    "outline: a facet of group {i} is past its rim planes"
-                ));
+                return Err(format!("outline: a facet of group {i} is past its rim planes").into());
             }
         }
     }
@@ -1968,9 +2063,12 @@ fn certify(
                                 .fold(f64::INFINITY, law_min_f64)
                         })
                         .fold(0.0, law_max_f64);
-                    return Err(format!(
-                        "extra zero set: plane {i} accepts a piece up to {far:.3e} from its facets"
-                    ));
+                    return Err(Uncertified {
+                        why: format!(
+                            "extra zero set: plane {i} accepts a piece up to {far:.3e} from its facets"
+                        ),
+                        off_sheet: Some(i),
+                    });
                 }
             }
         }
@@ -2157,7 +2255,11 @@ pub(crate) fn build_cell(
     build_cell_counted(faces, rim_segs, lo, hi, depth, D_MAX).0
 }
 
-/// Build the record (or split) for the box [lo, hi] from the faces that may cross it, with the near orderings.
+/// Build the record (or split) for the box [lo, hi] from the faces near it, with the near orderings.
+///
+/// `faces` must hold every face [`faces_near_cell`] returns for the box, not only the faces that touch it: the
+/// certificate measures a record's surface at the box wall against the faces just outside. With those missing a good
+/// record is refused as an extra zero set.
 ///
 /// `rim_segs` are the sheet's rim segments (only whether one crosses the box is read). No split goes deeper than
 /// `d_max` ([`D_MAX`] in production; a census measures what a deeper split resolves). The near orderings
@@ -2211,6 +2313,94 @@ fn cell_polys(faces: &[Face], lo: DVec3, hi: DVec3) -> Vec<(Vec<DVec3>, DVec3)> 
             (p.len() >= 3 && area(&p) > 0.0).then_some((p, f.n))
         })
         .collect()
+}
+
+/// Why a cell's groups gave no record, by the step that refused them.
+enum Unmade {
+    Apex(usize),
+    Record(String),
+    Certificate(Uncertified),
+    Functions(String),
+}
+
+impl Unmade {
+    fn why(self) -> String {
+        match self {
+            Self::Apex(k) => format!("apex: {k} planes"),
+            Self::Record(why) | Self::Functions(why) => why,
+            Self::Certificate(e) => e.why,
+        }
+    }
+}
+
+/// What a cell's record is made and certified against, its groups apart.
+struct CellSheet<'a> {
+    /// The outline segments, clipped to the cell.
+    rims: &'a [RimSeg],
+    /// The sheet's whole faces near the cell ([`faces_near_cell`]).
+    sheet: &'a [Face],
+    lo: DVec3,
+    hi: DVec3,
+}
+
+impl CellSheet<'_> {
+    /// The certified record of the groups `gs`, the only function that certifies, or the step that refused it.
+    fn record(&self, gs: &[Group], near: &mut NearCounts) -> Result<PlaneRecord, Unmade> {
+        let (lo, hi) = (self.lo, self.hi);
+        if gs.len() > MAX_PLANES {
+            return Err(Unmade::Apex(gs.len()));
+        }
+        let planes: Vec<Plane> = gs.iter().map(|g| g.plane).collect();
+        let facets: Vec<Vec<Vec<DVec3>>> = gs.iter().map(|g| g.polys.clone()).collect();
+        let rec = make_record(&planes, &facets, self.rims, lo, hi).map_err(Unmade::Record)?;
+        certify_by_plane(&rec, &facets, self.sheet, lo, hi).map_err(Unmade::Certificate)?;
+        match certifying_functions(&rec, &facets, self.sheet, lo, hi, near) {
+            Ok(1) => Ok(rec),
+            Ok(k) => Err(Unmade::Functions(format!("{k} distinct functions certify"))),
+            Err(why) => Err(Unmade::Functions(why)),
+        }
+    }
+
+    /// The second try after the refusal `e` of the groups `gs`: when a plane's zero set leaves the sheet and its group
+    /// comes apart ([`ungroup`]), the record of the groups with that one replaced by its parts.
+    ///
+    /// The merge is what was wrong there, not the cell's size: a fold whose crease runs close to a wall lies within
+    /// the margin of one plane, which then goes on across the cell. The new record passes the same certificate. None
+    /// when there is nothing to take apart or the try fails, and the caller keeps `e`.
+    fn regrouped(&self, gs: &[Group], e: &Unmade, t: &mut Tally) -> Option<PlaneRecord> {
+        let Unmade::Certificate(Uncertified {
+            off_sheet: Some(i), ..
+        }) = e
+        else {
+            return None;
+        };
+        let parts = ungroup(&gs[*i], max_el(self.hi - self.lo));
+        if parts.len() < 2 {
+            return None;
+        }
+        let again: Vec<Group> = gs[..*i]
+            .iter()
+            .cloned()
+            .chain(parts)
+            .chain(gs[*i + 1..].iter().cloned())
+            .collect();
+        let c = &mut t.junction.regroup;
+        c.tried += 1;
+        let mut near = NearCounts::default();
+        match self.record(&again, &mut near) {
+            Ok(rec) => {
+                c.certified += 1;
+                t.near = t.near.plus(near);
+                return Some(rec);
+            }
+            Err(Unmade::Apex(_)) => c.apex += 1,
+            Err(Unmade::Record(why)) if why.starts_with(REFUSED) => c.parallel += 1,
+            Err(Unmade::Record(_)) => c.no_record += 1,
+            Err(Unmade::Certificate(_)) => c.certificate += 1,
+            Err(Unmade::Functions(_)) => c.functions += 1,
+        }
+        None
+    }
 }
 
 fn build_into(
@@ -2298,7 +2488,6 @@ fn build_into(
         } else if gs.len() > MAX_PLANES {
             Err(format!("apex: {} planes", gs.len()))
         } else {
-            let planes: Vec<Plane> = gs.iter().map(|g| g.plane).collect();
             let clipped: Vec<RimSeg> = rim_segs
                 .iter()
                 .filter_map(|r| {
@@ -2319,20 +2508,22 @@ fn build_into(
                 })
                 .filter(|r| (r.b - r.a).length() > 0.0)
                 .collect();
-            let facets: Vec<Vec<Vec<DVec3>>> = gs.iter().map(|g| g.polys.clone()).collect();
-            let sheet = faces_near_cell(faces, lo, hi);
-            make_record(&planes, &facets, &clipped, lo, hi)
-                .and_then(|rec| {
-                    certify(&rec, &facets, &sheet, lo, hi)
-                        .map(|()| rec)
-                        .inspect_err(|_| certify_failed = true)
-                })
-                .and_then(|rec| {
-                    match certifying_functions(&rec, &facets, &sheet, lo, hi, &mut t.near)? {
-                        1 => Ok(rec),
-                        k => Err(format!("{k} distinct functions certify")),
+            let cell = CellSheet {
+                rims: &clipped,
+                sheet: &faces_near_cell(faces, lo, hi),
+                lo,
+                hi,
+            };
+            match cell.record(&gs, &mut t.near) {
+                Ok(rec) => Ok(rec),
+                Err(e) => match cell.regrouped(&gs, &e, t) {
+                    Some(rec) => Ok(rec),
+                    None => {
+                        certify_failed = matches!(e, Unmade::Certificate(_));
+                        Err(e.why())
                     }
-                })
+                },
+            }
         }
     };
     let why = match attempt {
@@ -5202,6 +5393,7 @@ pub(crate) mod tests {
             no_single_side_splits,
             certify_splits: 0,
             eval_floor_ratio: 0.0,
+            regroup: RegroupCounts::default(),
         };
         let counts = |j: JunctionCounts| JunctionCounts {
             eval_floor_ratio: 0.0,
@@ -5284,12 +5476,13 @@ pub(crate) mod tests {
     // leaf) found it only at the pyramid tip (0.013, 0.007, 0.004): 1 at slope 0.1, 7 at 0.3, 2 at 3, every other
     // scene 0, the containment measured against the plane's own facets. Measured to the sheet, the tip of slope 0.1
     // certifies whole (its one split was an "extra zero set" beside its facets but on the neighbour face): the zero sets
-    // are checked against the pyramid by hand. The pin: 0, 7, 2, and 0 on a fold and a box beside them
+    // are checked against the pyramid by hand. Taking a group apart certifies two cells of slope 0.3 that split before, and
+    // their children no longer fail (7 to 2). The pin: 0, 2, 2, and 0 on a fold and a box beside them
     #[test]
     fn split_on_fail_is_counted_where_the_record_fails_its_certificate() {
         let (lo, hi) = (DVec3::splat(-0.05), DVec3::splat(0.05));
         let tip = DVec3::new(0.013, 0.007, 0.004);
-        for (k, want) in [(0.1, 0), (0.3, 7), (3.0, 2)] {
+        for (k, want, again) in [(0.1, 0, 0), (0.3, 2, 2), (3.0, 2, 0)] {
             let (b, _, jc) = build_cell_census(&pyramid(tip, k), &[], lo, hi, 0, D_MAX);
             // closed form: the distance to a face (the sector of two edges from the tip) is the height over it when the
             // foot has both coordinates >= 0, else the distance to the nearer edge
@@ -5318,6 +5511,7 @@ pub(crate) mod tests {
             );
             eprintln!("pyramid slope {k}: {jc:?}");
             assert_eq!(jc.certify_splits, want, "slope {k}");
+            assert_eq!(jc.regroup.certified, again, "slope {k}");
         }
         let (flo, fhi) = (
             DVec3::new(0.0, -0.125, -0.125),
@@ -5734,6 +5928,175 @@ pub(crate) mod tests {
         ]
         .map(|v| v + t);
         (0..4).map(|i| Face::new(t, c[i], c[(i + 1) % 4])).collect()
+    }
+
+    /// A ridge along `u` through `c` and its two sides, falling by `down[0]` and `down[1]` degrees from the plane with
+    /// normal `n`, long enough to leave any cell of the tests. `up`: the sides rise instead (a valley), facing the same way.
+    fn ridge(c: DVec3, u: DVec3, n: DVec3, down: [f64; 2], up: bool) -> Vec<Face> {
+        let w = n.cross(u);
+        let mut f = Vec::new();
+        for (side, deg) in [(1.0, down[0]), (-1.0, down[1])] {
+            let (s, k) = alice_det_math::sin_cos64(f64::to_radians(deg));
+            let d = w * (side * k) + n * if up { s } else { -s };
+            let (a, b) = (c - u, c + u);
+            f.extend(quad_to(a, b, b + d, a + d, n));
+        }
+        f
+    }
+
+    /// A cell whose wall z = `lo.z` the crest of a ridge passes by `height`, 50 degrees between its sides.
+    fn ridge_at_the_wall(height: f64, up: bool) -> (Vec<Face>, DVec3, DVec3) {
+        let (lo, hi) = (DVec3::splat(-0.0625), DVec3::splat(0.0625));
+        let z = if up { hi.z - height } else { lo.z + height };
+        let c = DVec3::new(0.0071, -0.0043, z);
+        (ridge(c, DVec3::Y, DVec3::Z, [20.0, 30.0], up), lo, hi)
+    }
+
+    // a fold of 50 degrees whose crease passes the cell's wall by 0.5 m or 0.9 m: both sides lie within the margin of one
+    // plane, which then crosses the whole cell. The two sides are tried as two planes, and the record is the fold: its
+    // zero set is within T of the sheet by the sides' own formulas, and every sheet point of the cell within T of it.
+    // Which side is convex is read from a point more than m off the other plane. The farthest one is
+    // height sin(50) / sin(20) = 2.24 height off, so the crease must pass the wall by 0.45 m; below that the cell splits
+    #[test]
+    fn a_fold_cut_by_a_wall_is_two_planes() {
+        let mut points = 0;
+        for up in [false, true] {
+            let h = 0.125;
+            for height in [0.5 * margin(h), 0.9 * margin(h)] {
+                let (f, lo, hi) = ridge_at_the_wall(height, up);
+                let gs = groups_in(&f, lo, hi);
+                assert_eq!(gs.len(), 1, "the margin merges the two sides");
+                let (b, _, jc) = build_cell_census(&f, &[], lo, hi, 0, D_MAX);
+                let want = RegroupCounts {
+                    tried: 1,
+                    certified: 1,
+                    ..RegroupCounts::default()
+                };
+                assert_eq!(jc.regroup, want, "height {height:e}, up {up}");
+                assert_eq!(jc.certify_splits, 0, "height {height:e}, up {up}");
+                let Built::Record(r) = &b else {
+                    panic!("height {height:e}, up {up}: no record at the root");
+                };
+                assert_eq!(r.planes.len(), 2);
+                let t = edge_band(h);
+                let c = f[0].v[0] + DVec3::Y;
+                // the sides as rays from the crease in the plane across it
+                let rays = [(1.0, 20.0), (-1.0, 30.0)].map(|(side, deg): (f64, f64)| {
+                    let (s, k) = alice_det_math::sin_cos64(deg.to_radians());
+                    DVec3::new(side * k, 0.0, if up { s } else { -s })
+                });
+                // quad_to starts at c - u, whatever its winding: check the crease point before using it
+                assert!(
+                    (c - DVec3::new(0.0071, -0.0043, c.z)).length() < 1e-12,
+                    "{c:?}"
+                );
+                for x in zero_points(r, lo, hi) {
+                    let q = DVec3::new(x.x - c.x, 0.0, x.z - c.z);
+                    let d = rays
+                        .map(|e| (q - e * q.dot(e).law_max(0.0)).length())
+                        .into_iter()
+                        .fold(f64::INFINITY, law_min_f64);
+                    assert!(d <= t, "zero set {d:e} off the fold at {x:?}");
+                    points += 1;
+                }
+                for e in rays {
+                    for k in 0..=8 {
+                        for y in [-0.05, 0.0, 0.05] {
+                            let x =
+                                c + e * (height / e.z.abs() * f64::from(k) / 8.0) + DVec3::Y * y;
+                            let d = dist_to_zero_set(r, x);
+                            assert!(d <= t, "the fold at {x:?} is {d:e} off the record");
+                            points += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(points > 4 * 54, "{points} points");
+    }
+
+    // the same fold below 0.45 m: no point tells the convex side, so the try has no record and the cell splits, into
+    // records only
+    #[test]
+    fn a_fold_too_low_to_read_its_side_splits() {
+        for up in [false, true] {
+            let (f, lo, hi) = ridge_at_the_wall(0.4 * margin(0.125), up);
+            let (b, _, jc) = build_cell_census(&f, &[], lo, hi, 0, D_MAX);
+            let (st, c) = (b.stats(), jc.regroup);
+            assert!(matches!(b, Built::Split(_)), "up {up}: {st:?}");
+            assert!(
+                st.errors == 0 && st.records > 0,
+                "up {up}: {st:?}, {:?}",
+                error_texts(&b)
+            );
+            assert!(c.no_record > 0 && c.certified > 0, "up {up}: {c:?}");
+        }
+    }
+
+    /// The texts of the error leaves of `b`.
+    fn error_texts(b: &Built) -> Vec<String> {
+        let mut out = Vec::new();
+        errors_of(b, &mut out);
+        out
+    }
+
+    // a try that fails leaves the first refusal as it was, and the split: a pyramid's tip past the wall by 0.9 m takes 4
+    // planes, one more than a record holds. At the finest cell the error names the zero set, not the planes
+    #[test]
+    fn a_failed_second_try_keeps_the_first_refusal() {
+        let (lo, hi) = (DVec3::splat(-0.0625), DVec3::splat(0.0625));
+        let tip = DVec3::new(0.0071, -0.0043, lo.z + 0.9 * margin(0.125));
+        let f = pyramid(tip, 0.5);
+        assert_eq!(groups_in(&f, lo, hi).len(), 1, "the margin merges the tip");
+        let (b, _, jc) = build_cell_census(&f, &[], lo, hi, 0, 0);
+        let want = RegroupCounts {
+            tried: 1,
+            apex: 1,
+            ..RegroupCounts::default()
+        };
+        assert_eq!(jc.regroup, want);
+        let Built::Error(why) = &b else {
+            panic!("expected the first refusal, got {b:?}");
+        };
+        assert!(why.starts_with("extra zero set"), "{why}");
+        let (b, _, jc) = build_cell_census(&f, &[], lo, hi, 0, D_MAX);
+        let c = jc.regroup;
+        assert!(matches!(b, Built::Split(_)), "the cell splits");
+        assert_eq!(
+            c.tried,
+            c.certified + c.apex + c.parallel + c.no_record + c.certificate + c.functions
+        );
+    }
+
+    // taking a group apart joins two polygons only below the least angle AND within the position bound: folds around the angle,
+    // flat layers closer than the distance and farther than twice it
+    #[test]
+    fn ungrouping_keeps_the_angle_and_the_distance() {
+        let h = 0.125;
+        let (pb, smin) = (position_bound(h), sin_theta_min(edge_band(h), h));
+        let (lo, hi) = (DVec3::splat(-0.0625), DVec3::splat(0.0625));
+        let parts = |f: &[Face]| {
+            let gs = groups_in(f, lo, hi);
+            assert_eq!(gs.len(), 1, "one group at the margin");
+            ungroup(&gs[0], h).len()
+        };
+        for (k, want) in [(0.5, 1), (0.95, 1), (1.05, 2), (4.0, 2)] {
+            // a crease 0.3 pb above the wall z = lo.z, the sides turned by k smin in all: each strip is lower than pb
+            let deg = 0.5 * alice_det_math::asin64(k * smin).to_degrees();
+            let c = DVec3::new(0.0, 0.0, lo.z + 0.3 * pb);
+            assert_eq!(
+                parts(&ridge(c, DVec3::Y, DVec3::Z, [deg, deg], false)),
+                want,
+                "{k} of the least sine"
+            );
+        }
+        for (k, want) in [(0.9, 1), (2.1, 2)] {
+            // two flat sheets k pb apart, facing the same way: any plane between them is within k pb of both, and none is
+            // within k pb / 2
+            let mut f = layer(0.0, true);
+            f.extend(layer(k * pb, true));
+            assert_eq!(parts(&f), want, "{k} pb apart");
+        }
     }
 
     // the near-ordering counts are a value of each build: building A and then B gives B the counts of a fresh B. Under
