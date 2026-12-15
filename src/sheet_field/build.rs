@@ -257,6 +257,36 @@ pub fn band(lv: &Level, eps_steps: f32) -> Result<Level, SheetFieldError> {
     Ok(out)
 }
 
+/// Whether every cell box of `lv` ([`super::kink_build::cell_box`]) and its centre are exact in f64.
+///
+/// The centre is `0.5 (lo + hi)`. Per axis the level origin `L` and the edge `h` are f32, so each is an integer multiple of its last bit
+/// (2^(e - 23) for exponent e), and so is `g h` for an integer cell `g`. Every value the box takes, `g h`,
+/// `L + g h`, `lo + h` and `lo + hi`, is then a multiple of the smaller of the two last bits `q`, and is at most
+/// `2 (|L| + (G + 1) h)` in magnitude, `G` the level's cells along the axis. It is exact when that is below
+/// 2^53 q: the check is `|L| + (G + 1) h < 2^52 q`, about `(|L| + G h) / h < 2^29` when `|L| >= h`. Past it,
+/// `0.5 (lo + hi)` and `L + (g + 0.5) h` round differently in some cells, so a builder and a reader could disagree.
+#[must_use]
+pub fn level_grid_exact(lv: &Level) -> bool {
+    let last_bit = |x: f32| -> f64 {
+        let e = ((x.to_bits() >> 23) & 0xff) as i32;
+        // a subnormal's last bit is 2^-149, the same as the smallest normal exponent's; 2^k built from its exponent
+        // bits (k in -149..=104, a normal f64), exact
+        let k = e.max(1) - 127 - 23;
+        f64::from_bits(((k + 1023) as u64) << 52)
+    };
+    let h = f64::from(lv.h);
+    (0..3).all(|a| {
+        let l = lv.lo[a];
+        let q = if l == 0.0 {
+            last_bit(lv.h)
+        } else {
+            last_bit(l).law_min(last_bit(lv.h))
+        };
+        let cells = f64::from(lv.nb[a]) * BRICK as f64;
+        f64::from(l).abs() + (cells + 1.0) * h < 4_503_599_627_370_496.0 * q
+    })
+}
+
 /// The layout every reader of a level indexes by, checked before a level is used (the builder, the ASHF reader and the
 /// GPU upload all go through [`sheet`] or [`Sheet::validate`](super::Sheet::validate)):
 /// - `h` finite and positive, `lo` finite, every `nb` non-zero, `index` of `nb[0] * nb[1] * nb[2]` entries, each -1 or an
@@ -269,6 +299,12 @@ pub(crate) fn check_level_layout(lv: &Level) -> Result<(), SheetFieldError> {
     let shape = |m: String| Err(SheetFieldError::Shape(m));
     if !lv.h.is_finite() || lv.h <= 0.0 || !lv.lo.is_finite() || lv.nb.contains(&0) {
         return shape(format!("level h {}, lo {}, nb {:?}", lv.h, lv.lo, lv.nb));
+    }
+    if !level_grid_exact(lv) {
+        return shape(format!(
+            "level grid not exact in f64 (level_grid_exact): lo {}, h {}, nb {:?}",
+            lv.lo, lv.h, lv.nb
+        ));
     }
     let cells = lv
         .nb
