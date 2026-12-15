@@ -46,9 +46,9 @@ fn rec_of(b: &Built) -> &PlaneRecord {
     }
 }
 
-// oracle (closed form): pb(1) = sqrt3 x 7.7e-4 + 2^-15 = 1.364208e-3; below the margin's cap MARGIN_K = 5.5e-3 >= 3
-// pb(1) = 4.092624e-3, so m = 3 pb only on the cap: h* = 2.5e-3 / 4.092624e-3 = 0.610856. band(0.25) = 1.375e-3 -
-// 0.25 pb(1) = 1.033948e-3
+// oracle (closed form): pb(1) = sqrt3 x 7.7e-4 + 2^-15 = 1.3641967e-3; below the margin's cap MARGIN_K = 5.5e-3 >= 3
+// pb(1) = 4.092590e-3, so m = 3 pb only on the cap: h* = 2.5e-3 / 4.092590e-3 = 0.610860. band(0.25) = 1.375e-3 -
+// 0.25 pb(1) = 1.033951e-3
 #[test]
 fn the_band_and_h_star_follow_from_the_constants() {
     let pb1 = 3f64.sqrt() * 7.7e-4 + 1.0 / 32768.0;
@@ -58,7 +58,7 @@ fn the_band_and_h_star_follow_from_the_constants() {
         "h* {}",
         h_star()
     );
-    assert!((h_star() - 0.610_856).abs() <= 1e-6, "h* {}", h_star());
+    assert!((h_star() - 0.610_860).abs() <= 1e-6, "h* {}", h_star());
     assert!(
         (band(0.25) - (1.375e-3 - 0.25 * pb1)).abs() <= 1e-15,
         "band {}",
@@ -114,7 +114,7 @@ fn the_certificate_walks_the_accepted_band() {
     );
 }
 
-// oracle: h* = 0.610856. A record cell of edge 1 (no split allowed, d_max 0) is refused by name; one of edge 0.5 is
+// oracle: h* = 0.610860. A record cell of edge 1 (no split allowed, d_max 0) is refused by name; one of edge 0.5 is
 // made; a root of edge 1 that may split once is made from its 0.5 children (the rule is on record cells, not roots)
 #[test]
 fn a_record_cell_at_or_above_h_star_is_refused() {
