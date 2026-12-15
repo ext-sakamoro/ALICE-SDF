@@ -74,8 +74,8 @@ fn a_straight_rim_gives_d_b_equal_to_the_distance_past_the_rim() {
         );
     }
     // accepted inside, refused past the rim (beyond EPS_SEAM)
-    assert!(r.accepts(DVec3::new(0.05, 0.1, 0.0), 0.02));
-    assert!(!r.accepts(DVec3::new(0.15, 0.1, 0.0), 0.02));
+    assert!(r.accepts(DVec3::new(0.05, 0.1, 0.0), 0.02, 0.25));
+    assert!(!r.accepts(DVec3::new(0.15, 0.1, 0.0), 0.02, 0.25));
     // the extension of the surface past the rim has s = 0 there: it is d_b, not s, that refuses it
     assert!(r.s(DVec3::new(0.15, 0.1, 0.0)).abs() <= 2.0 * qb);
 }
@@ -247,7 +247,7 @@ fn a_rim_cover_cell_without_faces_holds_the_extension_and_refuses_it() {
         );
         assert!(r.d_b(p) > EPS_SEAM, "d_b {} at {p}", r.d_b(p));
         assert!(
-            !r.accepts(p, 0.02),
+            !r.accepts(p, 0.02, 0.25),
             "accepted a crossing past the rim at {p}"
         );
     }
@@ -373,6 +373,6 @@ fn a_rim_on_the_other_side_turns_d_b_with_it() {
             r.d_b(p)
         );
     }
-    assert!(r.accepts(DVec3::new(0.2, 0.1, 0.0), 0.02));
-    assert!(!r.accepts(DVec3::new(0.1, 0.1, 0.0), 0.02));
+    assert!(r.accepts(DVec3::new(0.2, 0.1, 0.0), 0.02, 0.25));
+    assert!(!r.accepts(DVec3::new(0.1, 0.1, 0.0), 0.02, 0.25));
 }
