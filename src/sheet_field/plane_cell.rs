@@ -19,7 +19,8 @@
 //!    a and c meeting outside the region) `op_ab(a, op_bc(b, c))`, or `max3` / `min3` when the two ops agree. Fewer
 //!    edges, or elements on both sides of an edge -> split. A pair whose edge line misses the cell (parallel, or fitted
 //!    almost parallel) is read by its whole faces: a slab's two faces are convex, a gap's concave, two faces facing the
-//!    same way neither (no edge, so a step stays a chain); a slab or gap thinner than m(h) is refused at once.
+//!    same way neither (no edge, so a step stays a chain); a slab or gap thinner than m(h) is split, and
+//!    refused at once when it is thinner than the finest cell's margin all over the cell.
 //!    Beside a third plane such a pair is the third edge (a plate meeting a wall: `min(b, max(a, c))`).
 //! 5. Certificate (design §2), with margin m = `margin(h)` ([`margin`]) and the quantisation bound pb ([`position_bound`]):
 //!    (grouping) every vertex of a group's facets is within m + pb of its plane; (coverage) each facet lies where the
@@ -146,7 +147,7 @@ pub struct RegroupCounts {
     pub certified: usize,
     /// Tries that need more planes than a record holds.
     pub apex: usize,
-    /// Tries refused by a pair of parallel groups within the margin.
+    /// Tries with two surface groups too close to read a side.
     pub parallel: usize,
     /// Tries with no record for another reason (no single side, a plane outside the offset range, the outline).
     pub no_record: usize,
@@ -948,14 +949,14 @@ struct EdgeRead {
 /// [`parallel_convexity`] (the whole elements), else it has none. No angle tolerance: the line's own place decides.
 ///
 /// None: no shared edge in the cell (a missed edge line without `parallel`, or the two groups touching the line at
-/// different places), or elements there on both sides. Err: a parallel pair too close to read ([`parallel_convexity`]).
+/// different places), or elements there on both sides. Err: a pair too close to read ([`Unread`]).
 fn edge_convexity(
     pa: &Plane,
     ea: &[Vec<DVec3>],
     pb: &Plane,
     eb: &[Vec<DVec3>],
     r: EdgeRead,
-) -> Result<Option<bool>, String> {
+) -> Result<Option<bool>, Unread> {
     let EdgeRead {
         band,
         along,
@@ -1193,8 +1194,8 @@ fn unsplittable_contact(faces: &[Face], lo: DVec3, hi: DVec3, h_min: f64) -> Opt
 
 /// The refusal of a cell that a contact of 3 or more arms crosses whole ([`unsplittable_contact`]): no split separates
 /// it and this builder has no record for it, so the cell is refused ([`REFUSED`]) with the cell size, and the count
-/// goes to `jc`. Layers within the margin of each other all over the cell are refused by [`parallel_convexity`]
-/// instead: a closed fin 0.5 to 2 times the finest margin thick is refused there, not here.
+/// goes to `jc`. Layers within the finest margin of each other all over the cell are refused by [`unread_layers`]
+/// instead: a closed fin thinner than that is refused there, not here.
 fn refuse_contact(
     faces: &[Face],
     lo: DVec3,
@@ -1249,19 +1250,25 @@ fn line_meets_box(pa: &Plane, pb: &Plane, u: DVec3, lo: DVec3, hi: DVec3) -> boo
     line_in_box(p, u, lo, hi).is_some()
 }
 
+/// No point of either of two groups is more than the cell's margin off the other's plane: their side cannot be read.
+///
+/// It says nothing about smaller cells, whose margin is smaller, so it is no refusal by itself: the callers decide
+/// ([`outline_combines`] for rim lines, [`unread_layers`] for surface planes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Unread;
+
 /// Pair convexity of two parallel groups, which share no edge: every element of each group, whole, lies below the
 /// other plane (convex: `max`) or above it (concave: `min`), within the margin `m`, and some point reaches past it (a
 /// slab's two faces are convex, a gap's concave; two faces facing the same way are neither: one reads below, the
 /// other above). For parallel planes each side test reads one number, d_a - d_b, so the answer is exact. None: an
-/// empty group, or points on both sides. Err (a refusal, [`REFUSED`]): no point reaches past `m`, a slab or
-/// gap thinner than that, which no split separates.
+/// empty group, or points on both sides. Err: no point reaches past `m` ([`Unread`]).
 fn parallel_convexity(
     pa: &Plane,
     ea: &[Vec<DVec3>],
     pb: &Plane,
     eb: &[Vec<DVec3>],
     m: f64,
-) -> Result<Option<bool>, String> {
+) -> Result<Option<bool>, Unread> {
     if ea.is_empty() || eb.is_empty() {
         return Ok(None);
     }
@@ -1275,9 +1282,7 @@ fn parallel_convexity(
         }
     }
     if !reach {
-        return Err(format!(
-            "{REFUSED}two parallel groups within the margin {m:e} of each other"
-        ));
+        return Err(Unread);
     }
     if below == above {
         return Ok(None);
@@ -1304,27 +1309,116 @@ const REFUSED: &str = "refused: ";
 ///   the region): `op_ab(a, op_bc(b, c))` when the two ops differ, `max3` / `min3` when they agree (exact only if a
 ///   and c do not meet inside the region, which the certificate checks);
 /// - fewer edges -> None (the cell is split).
+///
+/// Err: the first pair that is [`Unread`].
 fn combine_by_edges(
     planes: &[Plane],
     elems: &[Vec<Vec<DVec3>>],
     read: EdgeRead,
-) -> Result<Option<Combine>, String> {
-    let cv = |i: usize, j: usize, parallel: bool| {
-        edge_convexity(
-            &planes[i],
-            &elems[i],
-            &planes[j],
-            &elems[j],
-            EdgeRead { parallel, ..read },
-        )
-    };
-    Ok(match planes.len() {
-        1 => Some(Combine::One),
-        2 => cv(0, 1, true)?.map(|c| if c { Combine::Max2 } else { Combine::Min2 }),
-        // e[k]: the edge of the pair without plane k
-        3 => three_from_edges([cv(1, 2, true)?, cv(0, 2, true)?, cv(0, 1, true)?]),
+) -> Result<Option<Combine>, (usize, usize)> {
+    let mut sides = Vec::new();
+    for &(i, j) in plane_pairs(planes.len()) {
+        let side = edge_convexity(&planes[i], &elems[i], &planes[j], &elems[j], read);
+        sides.push(side.map_err(|Unread| (i, j))?);
+    }
+    Ok(combine_of_sides(planes.len(), &sides))
+}
+
+/// The pairs of `n` planes in the order [`combine_of_sides`] reads them (of 3: the pair without plane 0, 1, 2).
+const fn plane_pairs(n: usize) -> &'static [(usize, usize)] {
+    match n {
+        2 => &[(0, 1)],
+        3 => &[(1, 2), (0, 2), (0, 1)],
+        _ => &[],
+    }
+}
+
+/// The combine of `n` planes from the sides of their pairs ([`plane_pairs`]), as [`combine_by_edges`] lists.
+fn combine_of_sides(n: usize, sides: &[Option<bool>]) -> Option<Combine> {
+    match (n, sides) {
+        (1, _) => Some(Combine::One),
+        (2, [c]) => c.map(|c| if c { Combine::Max2 } else { Combine::Min2 }),
+        (3, [a, b, c]) => three_from_edges([*a, *b, *c]),
         _ => None,
-    })
+    }
+}
+
+/// Every combine of up to 3 rim lines that their pairs allow: one when all pairs are read, and for an [`Unread`] pair
+/// both of its readings.
+///
+/// Such a pair is an outline corner that only just reaches into the cell (its stubs are shorter than the margin). Of
+/// the two readings one is the corner, and the other accepts or cuts off a large part of the cell, so the certificate
+/// tells them apart ([`CellSheet::record`]). Empty: a pair has no single side.
+fn outline_combines(lines: &[Plane], segs: &[Vec<Vec<DVec3>>], read: EdgeRead) -> Vec<Combine> {
+    let mut sides: Vec<Vec<Option<bool>>> = vec![Vec::new()];
+    for &(i, j) in plane_pairs(lines.len()) {
+        let of_pair = match edge_convexity(&lines[i], &segs[i], &lines[j], &segs[j], read) {
+            Ok(side) => vec![side],
+            Err(Unread) => vec![Some(true), Some(false)],
+        };
+        sides = sides
+            .iter()
+            .flat_map(|s| of_pair.iter().map(|x| [s.as_slice(), &[*x]].concat()))
+            .collect();
+    }
+    let mut out = Vec::new();
+    for c in sides
+        .iter()
+        .filter_map(|s| combine_of_sides(lines.len(), s))
+    {
+        if !out.contains(&c) {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Whether every point of the polygons `a` (of normal `na`) is within `t` of the polygons `b`, and the reverse.
+///
+/// Measured from polygon to polygon, both ways round: the two faces of a thin plate are, a shallow fold is not, as the
+/// far end of each side is away from the other side.
+fn layers_within(a: &[Vec<DVec3>], na: DVec3, b: &[Vec<DVec3>], nb: DVec3, t: f64) -> bool {
+    let covered = |x: &[Vec<DVec3>], n: DVec3, y: &[Vec<DVec3>]| {
+        // the triangles of `y`, wound to the side of `n`: a plate's faces look opposite ways
+        let sheet: Vec<Face> = y
+            .iter()
+            .flat_map(|p| {
+                (2..p.len()).map(|k| {
+                    let f = Face::new(p[0], p[k - 1], p[k]);
+                    if f.n.dot(n) < 0.0 {
+                        Face::new(p[0], p[k], p[k - 1])
+                    } else {
+                        f
+                    }
+                })
+            })
+            .collect();
+        x.iter().all(|q| not_near_sheet(q, &sheet, n, t).is_empty())
+    };
+    covered(a, na, b) && covered(b, nb, a)
+}
+
+/// Why a cell whose surface groups `a` and `b` are [`Unread`] has no record: a refusal ([`REFUSED`]) when the layers
+/// are within the margin of the finest cell (edge `h_min`) of each other everywhere in the cell ([`layers_within`]),
+/// else an ordinary reason to split.
+///
+/// Below that margin this builder does not build two layers. A child fits its own planes, so one could still be read
+/// now and then; refusing the whole cell is the side that never builds a wrong record.
+fn unread_layers(
+    a: (&[Vec<DVec3>], DVec3),
+    b: (&[Vec<DVec3>], DVec3),
+    h: f64,
+    h_min: f64,
+) -> String {
+    let t = margin(h_min);
+    if layers_within(a.0, a.1, b.0, b.1, t) {
+        format!("{REFUSED}two layers within {t:e} of each other all over the cell, this builder does not build them")
+    } else {
+        format!(
+            "two surface groups within the margin {:e} of each other's planes have no side to read",
+            margin(h)
+        )
+    }
 }
 
 /// The combine of 3 planes from their pair edges `e` (`e[k]`: the pair without plane k), as [`combine_by_edges`]
@@ -1971,6 +2065,7 @@ fn certify(
 }
 
 /// Why a certificate failed, and the plane whose zero set leaves the sheet when that is the reason.
+#[derive(Debug)]
 struct Uncertified {
     why: String,
     off_sheet: Option<usize>,
@@ -2132,17 +2227,21 @@ fn rim_lines(segs: &[(Vec<DVec3>, DVec3)], n: DVec3, m: f64) -> Vec<(Vec<DVec3>,
 
 /// The quantised record of surface planes `planes` (with their facets and normal sides) and the rim segments `rims`
 /// (already clipped: two points each, with the face normal and inner point), or why it cannot be made.
-fn make_record(
+///
+/// More than one when an outline corner is [`Unread`]: one per reading ([`outline_combines`]), for the certificate to
+/// choose from. `h_min` is the edge of the finest cell the build makes ([`unread_layers`]).
+fn make_records(
     planes: &[Plane],
     facets: &[Vec<Vec<DVec3>>],
     rims: &[RimSeg],
     lo: DVec3,
     hi: DVec3,
-) -> Result<PlaneRecord, String> {
+    h_min: f64,
+) -> Result<Vec<PlaneRecord>, Unmade> {
     let (c, h) = cell_centre_size(lo, hi);
     let m = margin(h);
     if position_bound(h) > m {
-        return Err(format!("cell size {h} over the position bound"));
+        return Err(format!("cell size {h} over the position bound").into());
     }
     let combine = combine_by_edges(
         planes,
@@ -2154,7 +2253,15 @@ fn make_record(
             lo,
             hi,
         },
-    )?
+    )
+    .map_err(|(i, j)| {
+        Unmade::Layers(unread_layers(
+            (&facets[i], planes[i].n),
+            (&facets[j], planes[j].n),
+            h,
+            h_min,
+        ))
+    })?
     .ok_or(NO_SINGLE_SIDE)?;
     let q: Vec<Plane> = planes
         .iter()
@@ -2178,19 +2285,22 @@ fn make_record(
             .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
         match best {
             Some((i, dev)) if dev <= m => per[i].push((seg.to_vec(), r.inner)),
-            _ => return Err("a rim segment off every surface plane".to_string()),
+            _ => return Err("a rim segment off every surface plane".into()),
         }
     }
     let mut out_rims = Vec::new();
-    let mut rim_combine = Vec::new();
+    // the rim sides of the surface planes so far, one list per reading of the outline
+    let mut readings: Vec<Vec<RimSide>> = vec![Vec::new()];
     for (i, segs) in per.iter().enumerate() {
         if segs.is_empty() {
-            rim_combine.push(RimSide::Inside);
+            for r in &mut readings {
+                r.push(RimSide::Inside);
+            }
             continue;
         }
         let lines = rim_lines(segs, q[i].n, m);
         if lines.len() > MAX_PLANES {
-            return Err(format!("{} rim planes on surface plane {i}", lines.len()));
+            return Err(format!("{} rim planes on surface plane {i}", lines.len()).into());
         }
         let rp: Vec<Plane> = lines
             .iter()
@@ -2202,7 +2312,7 @@ fn make_record(
             .iter()
             .map(|l| l.0.chunks(2).map(<[DVec3]>::to_vec).collect())
             .collect();
-        let cb = combine_by_edges(
+        let cbs = outline_combines(
             &rp,
             &segs,
             EdgeRead {
@@ -2212,9 +2322,19 @@ fn make_record(
                 lo,
                 hi,
             },
-        )?
-        .ok_or("a pair of rim lines has no single side at a shared corner in the cell")?;
-        rim_combine.push(RimSide::Planes(cb));
+        );
+        if cbs.is_empty() {
+            return Err(
+                "a pair of rim lines has no single side at a shared corner in the cell".into(),
+            );
+        }
+        readings = readings
+            .iter()
+            .flat_map(|r| {
+                cbs.iter()
+                    .map(|cb| [r.as_slice(), &[RimSide::Planes(*cb)]].concat())
+            })
+            .collect();
         out_rims.extend(rp.into_iter().map(|plane| RimPlane {
             plane,
             surface: i as u8,
@@ -2224,14 +2344,18 @@ fn make_record(
         return Err(format!(
             "{} rim planes in the cell, over MAX_RIMS {MAX_RIMS}",
             out_rims.len()
-        ));
+        )
+        .into());
     }
-    Ok(PlaneRecord {
-        planes: q,
-        combine,
-        rims: out_rims,
-        rim_combine,
-    })
+    Ok(readings
+        .into_iter()
+        .map(|rim_combine| PlaneRecord {
+            planes: q.clone(),
+            combine,
+            rims: out_rims.clone(),
+            rim_combine,
+        })
+        .collect())
 }
 
 /// The distance from `x` to the segment [a, b].
@@ -2316,20 +2440,56 @@ fn cell_polys(faces: &[Face], lo: DVec3, hi: DVec3) -> Vec<(Vec<DVec3>, DVec3)> 
 }
 
 /// Why a cell's groups gave no record, by the step that refused them.
+#[derive(Debug)]
 enum Unmade {
     Apex(usize),
     Record(String),
+    /// Two surface groups too close to read ([`unread_layers`]).
+    Layers(String),
     Certificate(Uncertified),
+    /// Not exactly one reading of the outline certifies.
+    Outline(String),
     Functions(String),
+}
+
+impl From<String> for Unmade {
+    fn from(why: String) -> Self {
+        Self::Record(why)
+    }
+}
+
+impl From<&str> for Unmade {
+    fn from(why: &str) -> Self {
+        Self::Record(why.to_string())
+    }
 }
 
 impl Unmade {
     fn why(self) -> String {
         match self {
             Self::Apex(k) => format!("apex: {k} planes"),
-            Self::Record(why) | Self::Functions(why) => why,
+            Self::Record(why) | Self::Layers(why) | Self::Outline(why) | Self::Functions(why) => {
+                why
+            }
             Self::Certificate(e) => e.why,
         }
+    }
+}
+
+/// The one of the `readings` of a cell's outline that `certifies`. None or several do: the cell splits, as its
+/// children read the corner with a smaller margin.
+fn only_reading(
+    mut readings: Vec<PlaneRecord>,
+    certifies: impl Fn(&PlaneRecord) -> bool,
+) -> Result<PlaneRecord, Unmade> {
+    let n = readings.len();
+    readings.retain(certifies);
+    match (readings.pop(), readings.len()) {
+        (Some(rec), 0) => Ok(rec),
+        (rec, left) => Err(Unmade::Outline(format!(
+            "outline corner: {} of its {n} readings certify",
+            left + usize::from(rec.is_some())
+        ))),
     }
 }
 
@@ -2341,6 +2501,8 @@ struct CellSheet<'a> {
     sheet: &'a [Face],
     lo: DVec3,
     hi: DVec3,
+    /// The edge of the finest cell the build makes.
+    h_min: f64,
 }
 
 impl CellSheet<'_> {
@@ -2352,8 +2514,14 @@ impl CellSheet<'_> {
         }
         let planes: Vec<Plane> = gs.iter().map(|g| g.plane).collect();
         let facets: Vec<Vec<Vec<DVec3>>> = gs.iter().map(|g| g.polys.clone()).collect();
-        let rec = make_record(&planes, &facets, self.rims, lo, hi).map_err(Unmade::Record)?;
-        certify_by_plane(&rec, &facets, self.sheet, lo, hi).map_err(Unmade::Certificate)?;
+        let mut recs = make_records(&planes, &facets, self.rims, lo, hi, self.h_min)?;
+        let rec = if recs.len() == 1 {
+            let rec = recs.remove(0);
+            certify_by_plane(&rec, &facets, self.sheet, lo, hi).map_err(Unmade::Certificate)?;
+            rec
+        } else {
+            only_reading(recs, |r| certify(r, &facets, self.sheet, lo, hi).is_ok())?
+        };
         match certifying_functions(&rec, &facets, self.sheet, lo, hi, near) {
             Ok(1) => Ok(rec),
             Ok(k) => Err(Unmade::Functions(format!("{k} distinct functions certify"))),
@@ -2394,13 +2562,37 @@ impl CellSheet<'_> {
                 return Some(rec);
             }
             Err(Unmade::Apex(_)) => c.apex += 1,
-            Err(Unmade::Record(why)) if why.starts_with(REFUSED) => c.parallel += 1,
+            Err(Unmade::Layers(_)) => c.parallel += 1,
             Err(Unmade::Record(_)) => c.no_record += 1,
-            Err(Unmade::Certificate(_)) => c.certificate += 1,
+            Err(Unmade::Certificate(_) | Unmade::Outline(_)) => c.certificate += 1,
             Err(Unmade::Functions(_)) => c.functions += 1,
         }
         None
     }
+}
+
+/// The outline segments cut to the box, those with no length in it left out.
+fn clip_rims(rim_segs: &[RimSeg], lo: DVec3, hi: DVec3) -> Vec<RimSeg> {
+    rim_segs
+        .iter()
+        .filter_map(|r| {
+            let p = clip_box(&[r.a, r.b, r.b], lo, hi);
+            (p.len() >= 2).then(|| {
+                let (mut a, mut b) = (p[0], p[0]);
+                for v in &p {
+                    if (*v - p[0]).length() > (b - a).length() {
+                        b = *v;
+                    }
+                }
+                if (b - a).length() == 0.0 {
+                    a = r.a;
+                    b = r.b;
+                }
+                RimSeg { a, b, ..*r }
+            })
+        })
+        .filter(|r| (r.b - r.a).length() > 0.0)
+        .collect()
 }
 
 fn build_into(
@@ -2488,31 +2680,13 @@ fn build_into(
         } else if gs.len() > MAX_PLANES {
             Err(format!("apex: {} planes", gs.len()))
         } else {
-            let clipped: Vec<RimSeg> = rim_segs
-                .iter()
-                .filter_map(|r| {
-                    let p = clip_box(&[r.a, r.b, r.b], lo, hi);
-                    (p.len() >= 2).then(|| {
-                        let (mut a, mut b) = (p[0], p[0]);
-                        for v in &p {
-                            if (*v - p[0]).length() > (b - a).length() {
-                                b = *v;
-                            }
-                        }
-                        if (b - a).length() == 0.0 {
-                            a = r.a;
-                            b = r.b;
-                        }
-                        RimSeg { a, b, ..*r }
-                    })
-                })
-                .filter(|r| (r.b - r.a).length() > 0.0)
-                .collect();
+            let clipped = clip_rims(rim_segs, lo, hi);
             let cell = CellSheet {
                 rims: &clipped,
                 sheet: &faces_near_cell(faces, lo, hi),
                 lo,
                 hi,
+                h_min,
             };
             match cell.record(&gs, &mut t.near) {
                 Ok(rec) => Ok(rec),
@@ -3690,24 +3864,385 @@ pub(crate) mod tests {
         assert_eq!(b.stats().errors, 0, "T3: {:?}", b.stats());
     }
 
-    // T7: a slab 0.5 m thick (m = margin(0.2) = min(2.5e-3, 1.1e-3) = 1.1e-3) is refused at the root with its reason,
-    // not split to D_MAX
+    /// T7: a slab or a gap thinner than the finest cell's margin is refused at the root, by its own text.
+    /// One thinner than the root's margin only is split, and comes out whole.
     #[test]
-    fn parallel_t7_a_thin_slab_is_refused_at_the_root() {
+    fn parallel_t7_a_layer_is_refused_only_below_the_finest_margin() {
         let (lo, hi) = PARALLEL_CELL;
-        let all = (-1.0, 1.0);
-        let thin = [
-            z_rect(0.25 * margin(0.2), 0.0, all, true),
-            z_rect(-0.25 * margin(0.2), 0.0, all, false),
-        ]
-        .concat();
-        match build_cell(&thin, &[], lo, hi, 0) {
-            Built::Error(why) => assert!(why.starts_with(REFUSED), "T7: {why}"),
-            other => panic!(
-                "T7: expected a refusal at the root, got {:?}",
-                other.stats()
-            ),
+        let m_min = margin(0.2 / f64::from(1u32 << D_MAX));
+        // up: the upper face looks up (a slab), else down (a gap); each layer is one triangle over the whole cell, so
+        // that the cell has no edge of a face
+        let layer = |z: f64, up: bool| {
+            let v = |x: f64, y: f64| DVec3::new(x, y, z);
+            let f = Face::new(v(-3.0, -1.0), v(3.0, -1.0), v(0.0, 3.0));
+            if up {
+                f
+            } else {
+                Face::new(f.v[0], f.v[2], f.v[1])
+            }
+        };
+        let two = |gap: f64, up: bool| [layer(0.5 * gap, up), layer(-0.5 * gap, !up)];
+        for up in [true, false] {
+            for k in [0.1, 0.5, 0.9] {
+                match build_cell(&two(k * m_min, up), &[], lo, hi, 0) {
+                    Built::Error(why) => assert!(
+                        why.starts_with("refused: two layers within"),
+                        "slab {up}, {k} of the finest margin: {why}"
+                    ),
+                    other => panic!("slab {up}, {k} of the finest margin: {:?}", other.stats()),
+                }
+            }
+            // the root cannot read these, a child can
+            for k in [0.1, 0.5, 0.9] {
+                let st = build_cell(&two(k * margin(0.2), up), &[], lo, hi, 0).stats();
+                assert_eq!(st.errors, 0, "slab {up}, {k} of the root's margin: {st:?}");
+                assert!(
+                    st.records > 1,
+                    "slab {up}, {k} of the root's margin: {st:?}"
+                );
+            }
+            // just over the finest margin: no early refusal at the root, it splits
+            let b = build_cell(&two(1.1 * m_min, up), &[], lo, hi, 0);
+            assert!(matches!(b, Built::Split(_)), "slab {up}: {:?}", b.stats());
+            let st = build_cell(&two(4.0 * margin(0.2), up), &[], lo, hi, 0).stats();
+            assert_eq!((st.errors, st.records), (0, 1), "slab {up}: {st:?}");
         }
+    }
+
+    /// The distance between two layers is read from polygon to polygon: past the bound nowhere, at any triangulation,
+    /// whichever way they look; one that leaves the other's shadow is not within it.
+    #[test]
+    fn layers_within_reads_both_ways_round() {
+        let sq = |z: f64, x1: f64| {
+            vec![
+                DVec3::new(0.0, 0.0, z),
+                DVec3::new(x1, 0.0, z),
+                DVec3::new(x1, 1.0, z),
+                DVec3::new(0.0, 1.0, z),
+            ]
+        };
+        let t = 1e-3;
+        let low = [sq(0.0, 1.0)];
+        for (k, within) in [(0.5, true), (0.99, true), (1.01, false), (2.0, false)] {
+            let q = sq(k * t, 1.0);
+            let whole = [q.clone()];
+            // the same square as two triangles cut along the other diagonal
+            let cut = [vec![q[0], q[1], q[3]], vec![q[1], q[2], q[3]]];
+            for up in [&whole[..], &cut[..]] {
+                for n in [DVec3::Z, -DVec3::Z] {
+                    assert_eq!(layers_within(&low, DVec3::Z, up, n, t), within, "{k} t");
+                    assert_eq!(layers_within(up, n, &low, DVec3::Z, t), within, "{k} t");
+                }
+            }
+        }
+        // a smaller layer lies on the larger, but not the reverse
+        let half = [sq(0.5 * t, 0.5)];
+        assert!(!layers_within(&low, DVec3::Z, &half, DVec3::Z, t));
+        assert!(!layers_within(&half, DVec3::Z, &low, DVec3::Z, t));
+        assert!(!layers_within(&low, DVec3::Z, &[], DVec3::Z, t));
+    }
+
+    /// A shallow fold is no pair of layers: its sides part away from the crease, so no cell of it is refused early.
+    #[test]
+    fn a_shallow_fold_is_not_refused_as_two_layers() {
+        for deg in [0.1, 0.3, 0.5, 0.7] {
+            for convex in [true, false] {
+                let f = fold(deg, convex);
+                let sides: Vec<(Vec<Vec<DVec3>>, DVec3)> = [&f[..2], &f[2..]]
+                    .iter()
+                    .map(|s| (s.iter().map(|f| f.v.to_vec()).collect(), s[0].n))
+                    .collect();
+                let (a, b) = (&sides[0], &sides[1]);
+                for h in [0.5, 0.25] {
+                    let h_min = h / f64::from(1u32 << D_MAX);
+                    let why = unread_layers((&a.0, a.1), (&b.0, b.1), h, h_min);
+                    assert!(why.starts_with("two surface groups"), "{deg} deg: {why}");
+                    for off in [0.0, 0.2, 0.45] {
+                        let c = DVec3::new(0.013, off * h, 0.0);
+                        let (lo, hi) = (c - DVec3::splat(0.5 * h), c + DVec3::splat(0.5 * h));
+                        let b = build_cell(&f, &[], lo, hi, 0);
+                        let mut early = Vec::new();
+                        early_errors(&b, 0, &mut early);
+                        assert!(
+                            early.is_empty(),
+                            "{deg} deg convex {convex} off {off}: {early:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The errors of `b` above the finest cell, with their depth.
+    fn early_errors(b: &Built, depth: u32, out: &mut Vec<(u32, String)>) {
+        match b {
+            Built::Error(why) if depth < D_MAX => out.push((depth, why.clone())),
+            Built::Split(k) => k.iter().for_each(|c| early_errors(c, depth + 1, out)),
+            _ => {}
+        }
+    }
+
+    /// The cell of the outline corners below.
+    const CORNER_CELL: (DVec3, DVec3) = (DVec3::splat(-0.25), DVec3::splat(0.25));
+
+    /// A flat sheet with an outline corner of inner angle `ang` (degrees) that reaches `dig` into [`CORNER_CELL`]
+    /// through its face x = 0.25, at a random place and tilt: its faces and its two rim segments. Under 180 degrees the
+    /// sheet is outside the cell but for the tip, over 180 the gap is.
+    fn outline_corner(
+        ang: f64,
+        dig: f64,
+        rnd: &mut impl FnMut() -> f64,
+    ) -> (Vec<Face>, [RimSeg; 2]) {
+        let n = DVec3::new(rnd() - 0.5, rnd() - 0.5, 0.4 + rnd()).normalize();
+        let p = DVec3::new(0.25 - dig, 0.3 * (rnd() - 0.5), 0.3 * (rnd() - 0.5));
+        let out = (DVec3::X - n * n.x).normalize();
+        let side = n.cross(out);
+        let (c, s) = if ang < 180.0 {
+            (out, side)
+        } else {
+            (-out, -side)
+        };
+        fan(p, n, c, s, ang, 0.2 * (rnd() - 0.5))
+    }
+
+    /// The flat sheet round `p` of inner angle `ang` (degrees), its middle turned by `turn` from `c` to `s` (axes in
+    /// the plane of normal `n`): its faces and its two rim segments.
+    fn fan(
+        p: DVec3,
+        n: DVec3,
+        c: DVec3,
+        s: DVec3,
+        ang: f64,
+        turn: f64,
+    ) -> (Vec<Face>, [RimSeg; 2]) {
+        let f: Vec<DVec3> = (0..=8)
+            .map(|i| {
+                let (sn, cs) =
+                    alice_det_math::sin_cos64(turn + ang.to_radians() * (f64::from(i) / 8.0 - 0.5));
+                p + (c * cs + s * sn) * 3.0
+            })
+            .collect();
+        let faces: Vec<Face> = f.windows(2).map(|w| Face::new(p, w[0], w[1])).collect();
+        debug_assert!(faces[0].n.dot(n) > 0.0);
+        let n = faces[0].n;
+        let seg = |b: DVec3, inner: DVec3| RimSeg { a: p, b, n, inner };
+        let rims = [seg(f[0], f[1]), seg(f[8], f[7])];
+        (faces, rims)
+    }
+
+    /// An unread pair of rim lines gives both of its readings, in either order of the lines, and the certificate takes the
+    /// corner: some of these tips, which no single reading of the finest cell gives (without the readings all of them
+    /// end as an error), come out as a record. The records themselves are checked below.
+    #[test]
+    fn an_unread_outline_pair_is_read_both_ways() {
+        let z = DVec3::Z;
+        let line = |n: DVec3| Plane { n, d: 0.0 };
+        // two lines 15 degrees apart from a corner at the origin, just outside the box; their stubs in it are 1e-9 long
+        let (s, c) = alice_det_math::sin_cos64(15f64.to_radians());
+        let (d0, d1) = (DVec3::X, DVec3::new(c, s, 0.0));
+        let lines = [line(-z.cross(d0)), line(z.cross(d1))];
+        let segs = [d0, d1].map(|d| vec![vec![d * 1.1e-9, d * 2.1e-9]]);
+        let read = EdgeRead {
+            band: edge_band(0.5),
+            along: false,
+            parallel: true,
+            lo: DVec3::new(1e-9, -0.25, -0.25),
+            hi: DVec3::new(0.5, 0.25, 0.25),
+        };
+        for (i, j) in [(0, 1), (1, 0)] {
+            let l = [lines[i], lines[j]];
+            let cbs = outline_combines(&l, &[segs[i].clone(), segs[j].clone()], read);
+            assert_eq!(cbs.len(), 2, "{cbs:?}");
+            assert_ne!(cbs[0], cbs[1]);
+        }
+        let (lo, hi) = CORNER_CELL;
+        let mut rnd = corner_rnd();
+        let whole = (0..100)
+            .filter(|_| {
+                let (faces, rims) = outline_corner(15.0, 1e-8, &mut rnd);
+                let st = build_cell(&faces, &rims, lo, hi, 0).stats();
+                st.errors == 0 && st.records > 0
+            })
+            .count();
+        assert!(whole > 0, "no tip of 100 was read");
+    }
+
+    /// A tip and a notch of 15 degrees 1e-8 into the cell, in a sheet square to the wall: the corner, quantised, often
+    /// falls outside the cell and the pair is unread. The sheet then picks the reading: the plane deep in the cell is
+    /// off the tip and on the notched sheet. With half a sheet neither reading certifies, and the cell splits (no refusal of
+    /// the whole cell, however short the stubs are).
+    #[test]
+    fn the_sheet_picks_the_reading_of_an_unread_outline_pair() {
+        let (lo, hi) = CORNER_CELL;
+        // half of the sheet: the plane off the cell misses it, the plane across the cell runs on past its end
+        let half = quad(
+            DVec3::new(-0.3, -0.3, 0.013),
+            DVec3::new(0.3, -0.3, 0.013),
+            DVec3::new(0.3, 0.05, 0.013),
+            DVec3::new(-0.3, 0.05, 0.013),
+        );
+        let half_gs = group(cell_polys(&half, lo, hi), lo, hi);
+        for (ang, on_sheet) in [(15.0, false), (345.0, true)] {
+            let mut unread = 0;
+            for k in 0..40 {
+                let p = DVec3::new(0.25 - 1e-8, 0.011 * f64::from(k) - 0.21, 0.013);
+                let c = if on_sheet { -DVec3::X } else { DVec3::X };
+                let turn = 0.007 * f64::from(k) - 0.13;
+                let (faces, rims) = fan(p, DVec3::Z, c, DVec3::Z.cross(c), ang, turn);
+                let gs = group(cell_polys(&faces, lo, hi), lo, hi);
+                assert_eq!(gs.len(), 1);
+                let rims = clip_rims(&rims, lo, hi);
+                let h_min = 0.5 / f64::from(1u32 << D_MAX);
+                assert!(rims.iter().all(|r| (r.b - r.a).length() < margin(h_min)));
+                let recs =
+                    make_records(&[gs[0].plane], &[gs[0].polys.clone()], &rims, lo, hi, h_min);
+                if recs.map_or(0, |r| r.len()) < 2 {
+                    continue;
+                }
+                unread += 1;
+                let cell = |sheet| CellSheet {
+                    rims: &rims,
+                    sheet,
+                    lo,
+                    hi,
+                    h_min,
+                };
+                let mut near = NearCounts::default();
+                let Ok(rec) = cell(&faces).record(&gs, &mut near) else {
+                    panic!("{ang} deg at {p}: no record");
+                };
+                let deep = rec.d_b(DVec3::new(-0.2, p.y, p.z));
+                assert_eq!(deep <= 0.0, on_sheet, "{ang} deg at {p}: d_b {deep:e}");
+                match cell(&half).record(&half_gs, &mut near) {
+                    Err(Unmade::Outline(why)) => {
+                        assert!(!why.starts_with(REFUSED), "{why}");
+                        assert!(why.contains("0 of its 2"), "{why}");
+                    }
+                    Err(e) => panic!("{ang} deg at {p}: {}", e.why()),
+                    Ok(_) => panic!("{ang} deg at {p}: a record of half a sheet"),
+                }
+            }
+            eprintln!("{ang} deg: {unread} of 40 unread");
+            assert!(unread >= 5, "{ang} deg: {unread} of 40 unread");
+        }
+    }
+
+    /// One certified reading is taken, wherever it stands in the list; none or both is no record.
+    #[test]
+    fn a_reading_is_taken_only_when_it_alone_certifies() {
+        let rec = |combine| PlaneRecord {
+            planes: Vec::new(),
+            combine,
+            rims: Vec::new(),
+            rim_combine: Vec::new(),
+        };
+        let both = || vec![rec(Combine::Max2), rec(Combine::Min2)];
+        for want in [Combine::Max2, Combine::Min2] {
+            let got = only_reading(both(), |r| r.combine == want);
+            assert_eq!(got.map_err(Unmade::why).map(|r| r.combine), Ok(want));
+        }
+        for (all, text) in [(false, "0 of its 2"), (true, "2 of its 2")] {
+            match only_reading(both(), |_| all) {
+                Err(Unmade::Outline(why)) => {
+                    assert!(why.contains(text) && !why.starts_with(REFUSED), "{why}");
+                }
+                _ => panic!("{text}: no split"),
+            }
+        }
+    }
+
+    /// The random numbers in [0, 1) of the outline corners.
+    fn corner_rnd() -> impl FnMut() -> f64 {
+        let mut seed = 7u64;
+        move || {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) as f64 / f64::from(1u32 << 31)
+        }
+    }
+
+    /// The records of `b` with their boxes.
+    fn record_boxes<'a>(
+        b: &'a Built,
+        lo: DVec3,
+        hi: DVec3,
+        out: &mut Vec<(&'a PlaneRecord, DVec3, DVec3)>,
+    ) {
+        match b {
+            Built::Record(r) => out.push((r, lo, hi)),
+            Built::Split(k) => {
+                for (i, c) in k.iter().enumerate() {
+                    let (clo, chi) = child_box(lo, hi, i);
+                    record_boxes(c, clo, chi, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Scenes per inner angle and depth of [`an_outline_corner_is_never_refused_early_and_its_records_keep_the_outline`].
+    const CORNER_SCENES: usize = 10;
+
+    /// An outline corner that only just reaches into a cell is not refused with the whole cell, and a record made for
+    /// it is the corner and not its complement: on the record's plane a point of the sheet has d_b at most m + pb, and
+    /// a point farther than m + pb from the sheet has d_b over 0 (the distances are to the faces, not to the record).
+    #[test]
+    fn an_outline_corner_is_never_refused_early_and_its_records_keep_the_outline() {
+        let (lo, hi) = CORNER_CELL;
+        let mut rnd = corner_rnd();
+        let (mut on, mut off, mut errors) = (0, 0, 0);
+        for ang in [15.0_f64, 25.0, 150.0, 165.0, 195.0, 210.0, 335.0, 345.0] {
+            for dig in [1e-8, 1e-6, 1e-4, 1e-3] {
+                let mut row = 0;
+                for _ in 0..CORNER_SCENES {
+                    let (faces, rims) = outline_corner(ang, dig, &mut rnd);
+                    let b = build_cell(&faces, &rims, lo, hi, 0);
+                    let mut early = Vec::new();
+                    early_errors(&b, 0, &mut early);
+                    assert!(early.is_empty(), "{ang} deg, {dig:e} in: {early:?}");
+                    row += b.stats().errors;
+                    let mut recs = Vec::new();
+                    record_boxes(&b, lo, hi, &mut recs);
+                    for (r, lo, hi) in recs {
+                        let t = sheet_band(max_el(hi - lo));
+                        if r.rims.is_empty() {
+                            continue;
+                        }
+                        for g in grid(lo, hi) {
+                            let x = g - r.planes[0].n * r.planes[0].eval(g);
+                            if !(x.cmpge(lo).all() && x.cmple(hi).all()) {
+                                continue;
+                            }
+                            let d = faces
+                                .iter()
+                                .map(|f| closest_dist(x, f.v[0], f.v[1], f.v[2]))
+                                .fold(f64::INFINITY, law_min_f64);
+                            let db = r.d_b(x);
+                            if d <= position_bound(max_el(hi - lo)) {
+                                on += 1;
+                                assert!(
+                                    db <= t,
+                                    "{ang} deg, {dig:e} in: sheet at {x} has d_b {db:e}"
+                                );
+                            } else if d > t {
+                                off += 1;
+                                assert!(
+                                    db > 0.0,
+                                    "{ang} deg, {dig:e} in: {d:e} off the sheet, d_b {db:e}"
+                                );
+                            }
+                        }
+                    }
+                }
+                eprintln!("outline corner {ang} deg, {dig:e} in: {row} finest errors");
+                errors += row;
+            }
+        }
+        eprintln!(
+            "outline corners: {errors} finest errors, {on} points on the sheet, {off} off it"
+        );
+        assert!(on > 1000 && off > 1000, "{on} on, {off} off");
     }
 
     /// A name, three segments (p, q, outward normal) in (u, v), and the closed form of the combine.
@@ -5609,7 +6144,10 @@ pub(crate) mod tests {
                 .map(|g| g.plane)
                 .collect()
         };
-        let rec = make_record(&planes, &facets, &[], lo, hi).expect("a record from the edge rule");
+        let mut recs = make_records(&planes, &facets, &[], lo, hi, max_el(hi - lo))
+            .expect("a record from the edge rule");
+        assert_eq!(recs.len(), 1, "no outline, one reading");
+        let rec = recs.remove(0);
         certify(&rec, &facets, &faces, lo, hi).expect("the edge rule's record certifies");
         // A record's planes are its groups' planes quantised, each moved at most pb = position_bound(h) inside the cell,
         // and max / min are 1-Lipschitz in each term, so |s - f| <= pb for the function f the record stands for. A
