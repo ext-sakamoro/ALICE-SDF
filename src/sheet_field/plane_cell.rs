@@ -36,8 +36,9 @@
 //!    that holds on a part of the cell with nonempty interior (`certifying_functions`), with no comparison of values;
 //!    an ordering within m of empty whose two picks differ by more than m where it holds splits the cell.
 //!
-//! Before 3-5, a pair of groups whose edge line has 3 or 4 half-sheets (a junction, a crossing) sharing a stretch longer
-//! than how far the line's place is uncertain is refused at once: no record represents it and no split separates it.
+//! Before 3-5, a cell that a contact of 3 or more half-sheets (a junction, a crossing) crosses from wall to wall, read
+//! at the band of the finest cell, is refused at once (`unsplittable_contact`): no split separates it and this builder
+//! has no record for it. Any other contact splits, and the finest cells on it end as errors.
 //!
 //! A cell that is still uncertified at depth [`D_MAX`] is a build error, never a fallback. The case is an apex (4 or more
 //! sharp creases meeting) or two layers of the sheet inside one cell.
@@ -99,11 +100,11 @@ impl NearCounts {
 
 /// Refused junctions and splits after no single side of a build ([`build_cell_census`]).
 ///
-/// A refused junction is a cell where two surface groups meet at an edge line with 4 half-sheets (a crossing) or 3
-/// (a junction, k = 3) sharing a stretch of it. A value the build fills and returns: two builds never share it.
+/// A refused junction is a cell that a contact of 4 or more half-sheets (a crossing) or 3 (a junction, k = 3) crosses
+/// from wall to wall. A contact that ends in a cell splits it, and its finest cells end as other errors. A value the build fills and returns: two builds never share it.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct JunctionCounts {
-    /// Cells refused as a crossing (4 half-sheets).
+    /// Cells refused as a crossing (4 half-sheets or more).
     pub crossings: usize,
     /// Cells refused as a junction of 3 half-sheets.
     pub junctions_k3: usize,
@@ -945,130 +946,222 @@ fn edge_convexity(
 
 /// The least sine of the angle between two surface planes at which their edge line is read in a cell of size `h`
 /// with the band `t` ([`edge_band`]): `2 t / h`. Below it a facet's place along the line is uncertain by more than
-/// `h` (the stretch `2 t / sin` of [`junction`]).
+/// `h` (the stretch `2 t / sin`).
 fn sin_theta_min(t: f64, h: f64) -> f64 {
     2.0 * t / h
 }
 
-/// How many half-sheets of two surface groups share a stretch of their edge line in the box, when 3 or 4 do.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct Junction {
-    /// Half-sheets sharing the stretch: 4 a crossing, 3 a junction.
-    k: usize,
-    /// The longest stretch they share.
-    stretch: f64,
-    /// The least stretch that counts, `2 T / sin`.
-    s: f64,
+/// How many times the cut of `faces` by the plane through `x` across `d` (a unit vector) meets the circle of radius `r`
+/// round `x`, points closer than `merge` taken as one: 2 on a surface or a fold, 3 on a T, 4 on an X or where a crease
+/// rests on a face.
+fn arms(faces: &[Face], x: DVec3, d: DVec3, r: f64, merge: f64) -> usize {
+    let e = if d.x.abs() < 0.6 { DVec3::X } else { DVec3::Y };
+    let u = d.cross(e).normalize();
+    let w = d.cross(u);
+    let mut seen: Vec<(f64, f64)> = Vec::new();
+    for f in faces {
+        let side = f.v.map(|v| (v - x).dot(d));
+        let at = f.v.map(|v| ((v - x).dot(u), (v - x).dot(w)));
+        let mut ends = [(0.0, 0.0); 2];
+        let mut n = 0;
+        for i in 0..3 {
+            let k = (i + 1) % 3;
+            if (side[i] < 0.0) != (side[k] < 0.0) {
+                let t = side[i] / (side[i] - side[k]);
+                ends[n] = (
+                    at[i].0 + (at[k].0 - at[i].0) * t,
+                    at[i].1 + (at[k].1 - at[i].1) * t,
+                );
+                n += 1;
+            }
+        }
+        // the plane passes a triangle's border 0 or 2 times
+        if n != 2 {
+            continue;
+        }
+        let [p, q] = ends;
+        let (ex, ey) = (q.0 - p.0, q.1 - p.1);
+        let (a, b, c) = (
+            ex * ex + ey * ey,
+            p.0 * ex + p.1 * ey,
+            p.0 * p.0 + p.1 * p.1 - r * r,
+        );
+        let (bb, ac) = (b * b, a * c);
+        let disc = bb - ac;
+        if a == 0.0 || disc <= 0.0 {
+            continue;
+        }
+        for sign in [-1.0, 1.0] {
+            let t = (-b + sign * disc.sqrt()) / a;
+            // the rounding allowance of a point on a shared edge, which both faces then see (merged below)
+            if !(-1e-9..=1.0 + 1e-9).contains(&t) {
+                continue;
+            }
+            let z = (p.0 + ex * t, p.1 + ey * t);
+            if seen.iter().all(|s| {
+                let (dx, dy) = (s.0 - z.0, s.1 - z.1);
+                dx * dx + dy * dy > merge * merge
+            }) {
+                seen.push(z);
+            }
+        }
+    }
+    seen.len()
 }
 
-/// The half-sheets of two surface groups at their edge line in the box `lo`..`hi`, with the band T of
-/// [`edge_band`] at the box size h: a polygon of group a is on side a+ when a vertex reads past `T` on plane b and on a- when one
-/// reads below `-T` (a polygon across the line is on both), and its contact is the stretch along the line of its
-/// part within `T` of plane b ([`span_near`]); the same for b on plane a. A stretch counts when it is longer than
-/// `2 T / sin`, how far the line's place in a facet is uncertain. None: fewer than 3 half-sheets share a stretch
-/// that long, the pair is below the least angle ([`sin_theta_min`]), or its line misses the box.
-fn junction(
-    pa: &Plane,
-    ea: &[Vec<DVec3>],
-    pb: &Plane,
-    eb: &[Vec<DVec3>],
-    lo: DVec3,
-    hi: DVec3,
-) -> Option<Junction> {
-    let h = max_el(hi - lo);
-    let t = edge_band(h);
-    let u = pa.n.cross(pb.n);
-    let sin = u.length();
-    if sin < sin_theta_min(t, h) || !line_meets_box(pa, pb, u, lo, hi) {
-        return None;
-    }
-    let d = u / sin;
-    // half-sheets 0 a+, 1 a-, 2 b+, 3 b-: their contact stretches along the line
-    let mut iv: [Vec<(f64, f64)>; 4] = Default::default();
-    for (k, (es, other)) in [(ea, pb), (eb, pa)].into_iter().enumerate() {
-        for p in es {
-            let Some(span) = span_near(p, other, d, t) else {
-                continue;
-            };
-            if p.iter().any(|v| other.eval(*v) > t) {
-                iv[2 * k].push(span);
-            }
-            if p.iter().any(|v| other.eval(*v) < -t) {
-                iv[2 * k + 1].push(span);
-            }
-        }
-    }
-    let mut xs: Vec<f64> = iv.iter().flatten().flat_map(|&(a, b)| [a, b]).collect();
-    xs.sort_by(f64::total_cmp);
-    xs.dedup();
-    // the elementary pieces of the line between consecutive ends, with the half-sheets covering each
-    let pieces: Vec<(f64, u8)> = xs
-        .windows(2)
-        .map(|w| {
-            let mid = w[0].midpoint(w[1]);
-            let cover = (0..4)
-                .filter(|&i| iv[i].iter().any(|&(a, b)| a <= mid && mid <= b))
-                .fold(0u8, |m, i| m | (1 << i));
-            (w[1] - w[0], cover)
-        })
-        .collect();
-    let longest = |need: u8| {
-        let (mut best, mut run) = (0.0_f64, 0.0_f64);
-        for &(len, cover) in &pieces {
-            if cover & need == need {
-                run += len;
-                best = best.law_max(run);
-            } else {
-                run = 0.0;
-            }
-        }
-        best
+/// The contact of 3 or more arms of `faces` that no split of the box `lo`..`hi` separates, if there is one: the least
+/// number of [`arms`] along it and its length.
+///
+/// - The radius is T of the finest cell the build makes (`h_min`, [`edge_band`]), not of this box: layers closer than
+///   this box's band but farther than that one's are separated by a split.
+/// - The contact must run along the whole chord of its line in the box, wall to wall, over as many edges as it takes,
+///   and the chord must be at least half the box's edge. A contact that ends inside, a curved one, or one across a
+///   corner of the box leaves parts a split frees.
+/// - Two layers at less than [`sin_theta_min`] are one arm: the build reads them as one plane or as parallel ones.
+///
+/// Candidate lines: every edge of a face, and the line of two faces that pass through each other. The arms are read in
+/// the middle of every half of a finest cell along the chord.
+///
+/// A point of the line counts only where the sheets are, within e = `merge` / 2 of a face:
+///
+/// - On the line of two planes, two faces that meet at [`sin_theta_min`] or more must both be there, any two: a diagonal
+///   hands the line from one face to the next. Two faces of a plain edge that share one vertex pass each other's plane
+///   by a rounding, and their line runs beside the edge, where the circle meets each side twice.
+/// - On a mesh edge one face is enough (the other sheet may float within T), but the 3 arms must also be there at the
+///   radius (T + e) / sin of the least angle: an edge beside the crease of a fold has the fold's other side within T,
+///   so the crease is inside that wider circle, and the fold counts 2 there.
+///
+/// This only saves splits and names the reason: a contact it does not report still fails the certificate in the
+/// finest cells on it.
+fn unsplittable_contact(faces: &[Face], lo: DVec3, hi: DVec3, h_min: f64) -> Option<(usize, f64)> {
+    let r = edge_band(h_min);
+    let merge = r * sin_theta_min(r, h_min);
+    let boxes = |f: &Face| {
+        (
+            f.v[0].law_min(f.v[1]).law_min(f.v[2]),
+            f.v[0].law_max(f.v[1]).law_max(f.v[2]),
+        )
     };
-    let s = 2.0 * t / sin;
-    let l4 = longest(0b1111);
-    if l4 > s {
-        return Some(Junction {
-            k: 4,
-            stretch: l4,
-            s,
-        });
+    let near: Vec<Face> = faces
+        .iter()
+        .filter(|f| {
+            let (mn, mx) = boxes(f);
+            mn.cmple(hi + r).all() && mx.cmpge(lo - r).all()
+        })
+        .copied()
+        .collect();
+    let least = 0.5 * max_el(hi - lo);
+    let sin_min = sin_theta_min(r, h_min);
+    let on = 0.5 * merge;
+    let far = r + on;
+    let holds = |x: DVec3, f: &Face| closest_dist(x, f.v[0], f.v[1], f.v[2]) <= on;
+    // a mesh edge: on a face, with 3 arms left once the circle is wide enough to hold a near crease
+    let on_edge = |x: DVec3, d: DVec3| {
+        near.iter().any(|f| holds(x, f)) && arms(&near, x, d, far / sin_min, far) >= 3
+    };
+    // the line of two planes: on two faces that meet at the least angle or more
+    let on_pair = |x: DVec3, _: DVec3| {
+        let at: Vec<&Face> = near.iter().filter(|f| holds(x, f)).collect();
+        at.iter()
+            .any(|f| at.iter().any(|g| f.n.cross(g.n).length() >= sin_min))
+    };
+    let along = |p: DVec3, u: DVec3, held: &dyn Fn(DVec3, DVec3) -> bool| -> Option<(usize, f64)> {
+        let len = u.length();
+        if len == 0.0 {
+            return None;
+        }
+        let d = u / len;
+        let (t0, t1) = line_in_box(p, d, lo, hi)?;
+        let chord = t1 - t0;
+        if chord < least {
+            return None;
+        }
+        let n = (2.0 * chord / h_min).ceil().law_max(1.0);
+        let mut k = usize::MAX;
+        for i in 0..n as usize {
+            let x = p + d * (t0 + chord * (i as f64 + 0.5) / n);
+            k = k.min(arms(&near, x, d, r, merge));
+            if k < 3 || !held(x, d) {
+                return None;
+            }
+        }
+        Some((k, chord))
+    };
+    for f in &near {
+        for i in 0..3 {
+            let (a, b) = (f.v[i], f.v[(i + 1) % 3]);
+            if let Some(c) = along(a, b - a, &on_edge) {
+                return Some(c);
+            }
+        }
     }
-    let l3 = [0b0111, 0b1011, 0b1101, 0b1110]
-        .map(longest)
-        .into_iter()
-        .fold(0.0, law_max_f64);
-    (l3 > s).then_some(Junction {
-        k: 3,
-        stretch: l3,
-        s,
-    })
-}
-
-/// The refusal of a cell where a pair of its surface groups is a crossing or a junction ([`junction`]): no record
-/// kind represents 3 or 4 half-sheets at a line and no split separates them, so the cell is refused ([`REFUSED`])
-/// with the cell size, and the count goes to `jc`.
-fn refuse_junction(gs: &[Group], lo: DVec3, hi: DVec3, jc: &mut JunctionCounts) -> Option<String> {
-    let h = max_el(hi - lo);
-    for i in 0..gs.len() {
-        for j in i + 1..gs.len() {
-            let (a, b) = (&gs[i], &gs[j]);
-            let Some(jn) = junction(&a.plane, &a.polys, &b.plane, &b.polys, lo, hi) else {
+    // a face on both sides of the other's plane
+    let across = |f: &Face, g: &Face| {
+        let e = f.v.map(|v| g.n.dot(v - g.v[0]));
+        e.iter().any(|x| *x > 0.0) && e.iter().any(|x| *x < 0.0)
+    };
+    for (i, f) in near.iter().enumerate() {
+        let (fmn, fmx) = boxes(f);
+        for g in &near[i + 1..] {
+            let (gmn, gmx) = boxes(g);
+            if !(fmn.cmple(gmx).all() && gmn.cmple(fmx).all() && across(f, g) && across(g, f)) {
                 continue;
-            };
-            let what = if jn.k == 4 {
-                jc.crossings += 1;
-                "crossing: no signed record".to_string()
-            } else {
-                jc.junctions_k3 += 1;
-                format!("junction: {} half-sheets, no signed record", jn.k)
-            };
-            return Some(format!(
-                "{REFUSED}{what} (groups {i} and {j} share {:.3e} of their edge line, over 2T/sin = {:.3e}; cell size {h:.3e})",
-                jn.stretch, jn.s
-            ));
+            }
+            let u = f.n.cross(g.n);
+            let uu = u.dot(u);
+            if uu == 0.0 {
+                continue;
+            }
+            let p = (g.n.cross(u) * f.n.dot(f.v[0]) + u.cross(f.n) * g.n.dot(g.v[0])) / uu;
+            if let Some(c) = along(p, u, &on_pair) {
+                return Some(c);
+            }
         }
     }
     None
+}
+
+/// The refusal of a cell that a contact of 3 or more arms crosses whole ([`unsplittable_contact`]): no split separates
+/// it and this builder has no record for it, so the cell is refused ([`REFUSED`]) with the cell size, and the count
+/// goes to `jc`. Layers within the margin of each other all over the cell are refused by [`parallel_convexity`]
+/// instead: a closed fin 0.5 to 2 times the finest margin thick is refused there, not here.
+fn refuse_contact(
+    faces: &[Face],
+    lo: DVec3,
+    hi: DVec3,
+    h_min: f64,
+    jc: &mut JunctionCounts,
+) -> Option<String> {
+    let (k, chord) = unsplittable_contact(faces, lo, hi, h_min)?;
+    let what = if k >= 4 {
+        jc.crossings += 1;
+        "crossing"
+    } else {
+        jc.junctions_k3 += 1;
+        "junction"
+    };
+    let h = max_el(hi - lo);
+    Some(format!(
+        "{REFUSED}{what}: {k} half-sheets, this builder has no record for it (along {chord:.3e}, the line's whole \
+         chord; cell size {h:.3e})"
+    ))
+}
+
+/// The part of the line `p + t u` inside the box `lo`..`hi`, as its range of `t`.
+fn line_in_box(p: DVec3, u: DVec3, lo: DVec3, hi: DVec3) -> Option<(f64, f64)> {
+    let (mut t0, mut t1) = (f64::NEG_INFINITY, f64::INFINITY);
+    for ax in 0..3 {
+        if u[ax] == 0.0 {
+            if p[ax] < lo[ax] || p[ax] > hi[ax] {
+                return None;
+            }
+        } else {
+            let (a, b) = ((lo[ax] - p[ax]) / u[ax], (hi[ax] - p[ax]) / u[ax]);
+            t0 = t0.law_max(a.law_min(b));
+            t1 = t1.law_min(a.law_max(b));
+        }
+    }
+    (t0 <= t1).then_some((t0, t1))
 }
 
 /// Whether the line where planes `pa` and `pb` meet (direction `u = n_a x n_b`) passes through the box `lo`..`hi`.
@@ -1083,19 +1176,7 @@ fn line_meets_box(pa: &Plane, pb: &Plane, u: DVec3, lo: DVec3, hi: DVec3) -> boo
     if !p.is_finite() {
         return false;
     }
-    let (mut t0, mut t1) = (f64::NEG_INFINITY, f64::INFINITY);
-    for ax in 0..3 {
-        if u[ax] == 0.0 {
-            if p[ax] < lo[ax] || p[ax] > hi[ax] {
-                return false;
-            }
-        } else {
-            let (a, b) = ((lo[ax] - p[ax]) / u[ax], (hi[ax] - p[ax]) / u[ax]);
-            t0 = t0.law_max(a.law_min(b));
-            t1 = t1.law_min(a.law_max(b));
-        }
-    }
-    t0 <= t1
+    line_in_box(p, u, lo, hi).is_some()
 }
 
 /// Pair convexity of two parallel groups, which share no edge: every element of each group, whole, lies below the
@@ -2115,6 +2196,9 @@ pub fn build_cell_census(
 struct Tally {
     near: NearCounts,
     junction: JunctionCounts,
+    /// No early refusal of a contact ([`refuse_contact`]): every cell on it splits to the end. Off in every public
+    /// build; the tests set it to show that a contact the refusal does not report ends as an error all the same.
+    split_only: bool,
 }
 
 /// The polygons of `faces` inside the box `lo`..`hi`, in the faces' order, with each face's normal: the clip and the
@@ -2202,8 +2286,14 @@ fn build_into(
             _ => Err("the extension or its rim plane outside the cell's offset range".to_string()),
         }
     } else {
+        let h_min = max_el(hi - lo) / f64::from(1u32 << d_max.saturating_sub(depth));
+        let contact = if t.split_only {
+            None
+        } else {
+            refuse_contact(faces, lo, hi, h_min, &mut t.junction)
+        };
         let gs = group(polys, lo, hi);
-        if let Some(why) = refuse_junction(&gs, lo, hi, &mut t.junction) {
+        if let Some(why) = contact {
             Err(why)
         } else if gs.len() > MAX_PLANES {
             Err(format!("apex: {} planes", gs.len()))
@@ -3932,10 +4022,192 @@ pub(crate) mod tests {
         );
     }
 
+    /// A box edge whose two sides are quads of two triangles each, a little twisted, is one edge and no contact. Two
+    /// triangles that share one vertex only pass each other's plane by the rounding of that vertex; the line of their
+    /// planes runs beside the edge (here up to 4 bands of the finest cell), where no face is. Over 45 to 135 degrees
+    /// and random tilts, no cell on the edge is refused as a contact.
+    #[test]
+    fn a_twisted_box_edge_is_not_refused_as_a_crossing() {
+        let mut seed = 11u64;
+        let mut rnd = || {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) as f64 / f64::from(1u32 << 31)
+        };
+        let (mut cells, mut refused) = (0, Vec::new());
+        for deg in [45.0_f64, 90.0, 135.0] {
+            for h in [0.25, 0.5] {
+                let h_min = h / f64::from(1u32 << D_MAX);
+                for _ in 0..200 {
+                    let x = DVec3::new(rnd() - 0.5, rnd() - 0.5, rnd() - 0.5).normalize();
+                    let y = x.cross(DVec3::new(rnd(), rnd(), rnd() + 0.1)).normalize();
+                    let z = x.cross(y);
+                    let (s, c) = alice_det_math::sin_cos64(deg.to_radians());
+                    let at = DVec3::new(rnd(), rnd(), rnd()) * 40.0;
+                    let mut lift = || (8.0 * rnd() - 4.0) * edge_band(h_min);
+                    let (la, lb) = (lift(), lift());
+                    // the edge p0-p1, the far sides p2-p3 (lifted at p3) and p4-p5 (lifted at p4)
+                    let (p0, p1) = (at, at + x * 26.0);
+                    let (p2, p3) = (p0 + y * 2.9, p1 + y * 2.9 + z * la);
+                    let g = y * c + z * s;
+                    let m = z * c - y * s;
+                    let (p4, p5) = (p0 + g * 2.1 - m * lb, p1 + g * 2.1);
+                    let faces = [
+                        Face::new(p2, p0, p1),
+                        Face::new(p2, p1, p3),
+                        Face::new(p5, p1, p0),
+                        Face::new(p5, p0, p4),
+                    ];
+                    for k in 1..24 {
+                        let c = p0 + x * (f64::from(k) + rnd()) + (y * rnd() + g * rnd()) * 0.2 * h;
+                        let (lo, hi) = (c - DVec3::splat(0.5 * h), c + DVec3::splat(0.5 * h));
+                        cells += 1;
+                        if let Some(c) = unsplittable_contact(&faces, lo, hi, h_min) {
+                            refused.push((deg, h, k, c));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            refused.is_empty(),
+            "{} of {cells} cells on a plain edge are refused, first {:?}",
+            refused.len(),
+            &refused[..refused.len().min(6)]
+        );
+    }
+
+    /// A fold whose one side has a mesh edge beside the crease, `d` radii away, is a fold: on that edge the other side
+    /// is still within the radius at a shallow angle, and the count there is 3. It is no contact and builds as records.
+    #[test]
+    fn a_mesh_edge_beside_a_crease_is_no_contact() {
+        let (lo, hi) = TOOTH_CELL;
+        let r = edge_band(max_el(hi - lo) / 64.0);
+        let (mut refused, mut bad) = (Vec::new(), Vec::new());
+        for deg in [3.0_f64, 5.0, 10.0, 20.0, 45.0] {
+            for k in [1.2, 1.5, 3.0, 8.0] {
+                let (s, c) = alice_det_math::sin_cos64(deg.to_radians());
+                let at = |x: f64, y: f64| DVec3::new(x, y, 0.0);
+                let mut f =
+                    quad(at(-1.0, 0.0), at(2.0, 0.0), at(2.0, k * r), at(-1.0, k * r)).to_vec();
+                f.extend(quad(
+                    at(-1.0, k * r),
+                    at(2.0, k * r),
+                    at(2.0, 2.0),
+                    at(-1.0, 2.0),
+                ));
+                f.extend(quad(
+                    DVec3::new(-1.0, -2.0 * c, 2.0 * s),
+                    DVec3::new(2.0, -2.0 * c, 2.0 * s),
+                    at(2.0, 0.0),
+                    at(-1.0, 0.0),
+                ));
+                // the same folded back over the strip: the two sides `deg` apart
+                let back = quad(
+                    at(-1.0, 0.0),
+                    at(2.0, 0.0),
+                    DVec3::new(2.0, 2.0 * c, 2.0 * s),
+                    DVec3::new(-1.0, 2.0 * c, 2.0 * s),
+                );
+                let mut g = f[..4].to_vec();
+                g.extend(back.iter().map(|t| Face::new(t.v[0], t.v[2], t.v[1])));
+                if let Some(k3) = contact_of(&g, lo, hi) {
+                    refused.push((deg, k, k3));
+                }
+                for (what, fs) in [("open", &f[..]), ("back", &g[..])] {
+                    let st = build_cell_census(fs, &[], lo, hi, 0, D_MAX).0.stats();
+                    if st.errors > 0 || st.records == 0 {
+                        bad.push((what, deg, k, st));
+                    }
+                }
+            }
+        }
+        assert!(
+            refused.is_empty(),
+            "{} of 20 refused: {refused:?}",
+            refused.len()
+        );
+        assert!(bad.is_empty(), "{bad:?}");
+    }
+
+    /// Three sheets that end round one line, their rims 1.4 T apart, do not meet: on the line itself the circle of
+    /// radius T cuts all three, but no sheet is there. A mesh edge outside the cell that points along the line makes it
+    /// a candidate. With the rims on the line it is a contact.
+    #[test]
+    fn sheets_that_end_round_a_line_are_no_contact_on_it() {
+        let (lo, hi) = TOOTH_CELL;
+        let r = edge_band(max_el(hi - lo) / 64.0);
+        for (gap, want) in [(0.8 * r, None), (0.0, Some(3))] {
+            let mut f = vec![Face::new(
+                DVec3::new(hi.x + 0.2 * r, 0.0, 0.0),
+                DVec3::new(0.5, 0.0, 0.0),
+                DVec3::new(0.5, 1.0, 0.0),
+            )];
+            for deg in [90.0_f64, 210.0, 330.0] {
+                let (s, c) = alice_det_math::sin_cos64(deg.to_radians());
+                let at = |x: f64, d: f64| DVec3::new(x, c * d, s * d);
+                f.extend(quad(
+                    at(-1.0, gap),
+                    at(2.0, gap),
+                    at(2.0, 2.0),
+                    at(-1.0, 2.0),
+                ));
+            }
+            assert_eq!(contact_of(&f, lo, hi), want, "rims {gap:e} off the line");
+        }
+    }
+
+    /// A T whose stem is two layers at 0.3 of the least angle: the two are one arm, so it is a junction of 3. At 3
+    /// times the least angle they are two arms.
+    #[test]
+    fn two_layers_under_the_least_angle_are_one_arm() {
+        let (lo, hi) = TOOTH_CELL;
+        let h_min = max_el(hi - lo) / 64.0;
+        let sin_min = sin_theta_min(edge_band(h_min), h_min);
+        for (k, want) in [(0.3, 3), (3.0, 4)] {
+            let side = |y: f64, z: f64| {
+                let at = |x: f64, t: f64| DVec3::new(x, y * t, z * t);
+                quad(at(-1.0, 0.0), at(2.0, 0.0), at(2.0, 1.0), at(-1.0, 1.0))
+            };
+            let f = [
+                side(2.0, 0.0),
+                side(-2.0, 0.0),
+                side(0.0, 2.0),
+                side(2.0 * k * sin_min, 2.0),
+            ]
+            .concat();
+            assert_eq!(contact_of(&f, lo, hi), Some(want), "{k} of the least angle");
+        }
+    }
+
+    /// An X whose two sheets are quads with their diagonals across the line inside the cell: the faces on the line
+    /// change there, and the contact is still refused.
+    #[test]
+    fn a_crossing_whose_diagonals_meet_its_line_in_the_cell_is_refused() {
+        let (lo, hi) = TOOTH_CELL;
+        for (a, b) in [(0.03, 0.07), (0.05, 0.05), (0.02, 0.051)] {
+            let mut f = quad(
+                DVec3::new(a - 1.0, -1.0, 0.0),
+                DVec3::new(a + 1.0, -1.0, 0.0),
+                DVec3::new(a + 1.0, 1.0, 0.0),
+                DVec3::new(a - 1.0, 1.0, 0.0),
+            )
+            .to_vec();
+            f.extend(quad(
+                DVec3::new(b - 1.0, 0.0, -1.0),
+                DVec3::new(b - 1.0, 0.0, 1.0),
+                DVec3::new(b + 1.0, 0.0, 1.0),
+                DVec3::new(b + 1.0, 0.0, -1.0),
+            ));
+            assert_eq!(contact_of(&f, lo, hi), Some(4), "diagonals at {a} and {b}");
+        }
+    }
+
     /// The reason prefix of a refused crossing.
-    const CROSSING: &str = "refused: crossing: no signed record";
+    const CROSSING: &str = "refused: crossing: 4 half-sheets, this builder has no record for it";
     /// The reason prefix of a refused junction of 3 half-sheets.
-    const JUNCTION3: &str = "refused: junction: 3 half-sheets, no signed record";
+    const JUNCTION3: &str = "refused: junction: 3 half-sheets, this builder has no record for it";
 
     /// The X of `a_self_crossing_is_refused_as_a_crossing` with its line at (y0, z0): the floor z = z0 facing +z
     /// and the wall y = y0 facing +y, both through the whole cell.
@@ -3955,18 +4227,9 @@ pub(crate) mod tests {
         group(cell_polys(faces, lo, hi), lo, hi)
     }
 
-    /// The junction of the two groups of `faces` in the box (asserting there are 2).
-    fn junction_of(faces: &[Face], lo: DVec3, hi: DVec3) -> Option<Junction> {
-        let gs = groups_in(faces, lo, hi);
-        assert_eq!(gs.len(), 2, "two groups in the cell");
-        junction(
-            &gs[0].plane,
-            &gs[0].polys,
-            &gs[1].plane,
-            &gs[1].polys,
-            lo,
-            hi,
-        )
+    /// The half-sheets of the contact no split of the box separates, the box the root of a build.
+    fn contact_of(faces: &[Face], lo: DVec3, hi: DVec3) -> Option<usize> {
+        unsplittable_contact(faces, lo, hi, max_el(hi - lo) / 64.0).map(|(k, _)| k)
     }
 
     /// Each record leaf of `b` (cell `lo`..`hi`) re-certified on its own box from `faces`: (records, failures).
@@ -4064,40 +4327,765 @@ pub(crate) mod tests {
     /// The cell of the single-cell teeth: h = 0.1, its edge line along x through the middle.
     const TOOTH_CELL: (DVec3, DVec3) = (DVec3::new(0.0, -0.05, -0.05), DVec3::new(0.1, 0.05, 0.05));
 
-    // a slot: the floor z = 0 and a wall y = 0 (+y) whose foot is `gap` above the floor. At gap 2T the wall has no
-    // point within T of the floor (no contact), so only the floor's two half-sheets meet the line: not a junction. At
-    // 0.5 T the wall touches: 3 half-sheets, a junction
-    #[test]
-    fn a_slot_is_a_junction_only_when_the_wall_touches() {
-        let (lo, hi) = TOOTH_CELL;
-        let t = edge_band(max_el(hi - lo));
-        let slot = |gap: f64| {
-            let mut f = layer(0.0, true);
-            f.extend(quad(
-                DVec3::new(-1.0, 0.0, gap),
-                DVec3::new(-1.0, 0.0, 2.0),
-                DVec3::new(2.0, 0.0, 2.0),
-                DVec3::new(2.0, 0.0, gap),
-            ));
-            f
-        };
-        let far = junction_of(&slot(2.0 * t), lo, hi);
-        let near = junction_of(&slot(0.5 * t), lo, hi);
-        eprintln!("slot T = {t:e}: gap 2T {far:?}, gap 0.5T {near:?}");
-        assert_eq!(far, None, "gap 2T");
-        assert_eq!(near.map(|j| j.k), Some(3), "gap 0.5T");
+    /// The floor z = 0 (+z) and a wall on it from (x0, 0, gap) to (x1, 0, 2), facing +y.
+    fn slot(x0: f64, x1: f64, gap: f64) -> Vec<Face> {
+        let mut f = layer(0.0, true);
+        f.extend(quad_to(
+            DVec3::new(x0, 0.0, gap),
+            DVec3::new(x1, 0.0, gap),
+            DVec3::new(x1, 0.0, 2.0),
+            DVec3::new(x0, 0.0, 2.0),
+            DVec3::Y,
+        ));
+        f
     }
 
-    // a fold whose shared edge is lifted 0.9 m off the floor's plane by a narrow strip of the floor (the floor stays one
-    // group): the second face's vertices on the line read past the quantisation bound pb but within T = m + pb of the
-    // floor's group plane, so they are no side of it and the fold is 2 half-sheets, not a junction (with the band at
-    // pb it would be 3)
+    // the radius is the finest cell's T, 1/64 of this cell's (both margins are linear in h here). A wall whose foot
+    // floats half of this cell's T above the floor is separated by a split; at half of the finest T it is a contact of
+    // 3, at twice that it is none. The same for a plate: two layers 0.3 and 0.95 of this cell's T apart split
     #[test]
-    fn a_fold_lifted_within_the_band_is_not_a_junction() {
+    fn a_contact_is_read_at_the_finest_cells_band() {
         let (lo, hi) = TOOTH_CELL;
         let h = max_el(hi - lo);
-        let (m, pb, t) = (margin(h), position_bound(h), edge_band(h));
-        let (e, dy) = (0.9 * m, 0.01);
+        let (t, t_min) = (edge_band(h), edge_band(h / 64.0));
+        assert!((t / t_min - 64.0).abs() < 1e-9, "{t:e} {t_min:e}");
+        let at = |gap: f64| contact_of(&slot(-1.0, 2.0, gap), lo, hi);
+        assert_eq!(at(0.5 * t), None, "gap 0.5 T of this cell");
+        assert_eq!(at(2.0 * t_min), None, "gap 2 T of the finest cell");
+        assert_eq!(at(0.5 * t_min), Some(3), "gap 0.5 T of the finest cell");
+        assert_eq!(at(0.0), Some(3), "no gap");
+        for k in [0.3, 0.95] {
+            let mut plate = layer(0.0, true);
+            plate.extend(layer(-k * t, false));
+            assert_eq!(contact_of(&plate, lo, hi), None, "plate {k} T");
+        }
+    }
+
+    // what a split frees is not refused whole: a wall that ends at 0.3 h or 0.6 h, a line across a corner of the cell
+    // (chord 0.3 h), a wall on an arc (radius 0.1, 0.5 and 2 h). A straight wall through the cell is
+    #[test]
+    fn only_a_contact_from_wall_to_wall_is_refused_early() {
+        let (lo, hi) = TOOTH_CELL;
+        let h = max_el(hi - lo);
+        assert_eq!(contact_of(&slot(-1.0, 2.0, 0.0), lo, hi), Some(3));
+        for k in [0.3, 0.6] {
+            assert_eq!(
+                contact_of(&slot(-1.0, k * h, 0.0), lo, hi),
+                None,
+                "ends {k} h"
+            );
+        }
+        // the wall across the corner (hi.x, hi.y): x + y = hi.x + hi.y - c, whose chord is c sqrt 2
+        let across = |chord: f64| {
+            let (c, up) = (chord / 2f64.sqrt(), DVec3::Z);
+            let mid = DVec3::new(hi.x - 0.5 * c, hi.y - 0.5 * c, 0.0);
+            let u = DVec3::new(1.0, -1.0, 0.0).normalize();
+            let mut f = layer(0.0, true);
+            f.extend(quad_to(
+                mid - u,
+                mid + u,
+                mid + u + up,
+                mid - u + up,
+                DVec3::new(1.0, 1.0, 0.0),
+            ));
+            contact_of(&f, lo, hi)
+        };
+        assert_eq!(across(0.3 * h), None, "chord 0.3 h");
+        assert_eq!(across(0.7 * h), Some(3), "chord 0.7 h");
+        for k in [0.1, 0.5, 2.0] {
+            assert_eq!(contact_of(&arc_wall(k * h).0, lo, hi), None, "arc {k} h");
+        }
+    }
+
+    /// The floor z = 0 and a wall standing on an arc of radius `r` tangent to the x axis at the middle of
+    /// [`TOOTH_CELL`], in 64 facets over a turn of 1.4 each way; with the points of the arc's polyline.
+    fn arc_wall(r: f64) -> (Vec<Face>, Vec<DVec3>) {
+        let p: Vec<DVec3> = (-32..=32)
+            .map(|i| {
+                let (s, c) = alice_det_math::sin_cos64(1.4 * f64::from(i) / 32.0);
+                DVec3::new(0.05 + r * s, r * (1.0 - c), 0.0)
+            })
+            .collect();
+        let mut f = layer(0.0, true);
+        for w in p.windows(2) {
+            let up = DVec3::Z;
+            let n = (w[1] - w[0]).cross(up);
+            f.extend(quad_to(w[0], w[1], w[1] + up, w[0] + up, n));
+        }
+        (f, p)
+    }
+
+    // two faces that meet at one vertex only, joined into one fan by a third (no contact): the floor spans the line of
+    // the x axis through the vertex, the second face leaves the vertex at `phi` to that line, tilted `th` about it.
+    // Near the vertex they are close, but no line has 3 arms from wall to wall. The vertex inside the cell, close to a
+    // wall, and outside
+    #[test]
+    fn a_corner_of_a_fan_is_no_contact() {
+        let (lo, hi) = TOOTH_CELL;
+        let h = max_el(hi - lo);
+        let mut n = 0;
+        for th in [5.0, 20.0, 35.0, 60.0, 90.0] {
+            for phi in [1.0, 3.0, 6.0, 10.0, 20.0, 45.0] {
+                for s in [0.98, 0.5, 0.1, -0.02, -0.3] {
+                    let v = DVec3::new(s * h, 0.0, 0.0);
+                    let (st, ct) = alice_det_math::sin_cos64(f64::to_radians(th));
+                    let at = |deg: f64| {
+                        let (sa, ca) = alice_det_math::sin_cos64(deg.to_radians());
+                        v + 2.0 * DVec3::new(ca, sa * ct, sa * st)
+                    };
+                    let (a1, a2) = (
+                        v + DVec3::new(2.0, -1.6, 0.0),
+                        v + DVec3::new(2.0, 1.6, 0.0),
+                    );
+                    let (b1, b2) = (at(phi), at(phi + 70.0));
+                    let fan = [
+                        Face::new(v, a1, a2),
+                        Face::new(v, b1, b2),
+                        Face::new(v, a2, b2),
+                    ];
+                    assert_eq!(contact_of(&fan, lo, hi), None, "th {th} phi {phi} at {s} h");
+                    n += 1;
+                }
+            }
+        }
+        assert_eq!(n, 150);
+    }
+
+    /// Two sheets meeting on the line through `c` along `u` (any direction): the floor holds `u` and the part of `w`
+    /// across it, the other rises at `deg` to it from `gap` above the line, on one side (a T) or both (an X).
+    struct Meeting {
+        faces: Vec<Face>,
+        c: DVec3,
+        u: DVec3,
+        floor: DVec3,
+        wall: DVec3,
+        foot: DVec3,
+        x: bool,
+    }
+
+    impl Meeting {
+        /// Distance to the nearer sheet (both reach far past the cell, the wall of a T only from its foot up).
+        fn dist(&self, p: DVec3) -> f64 {
+            let floor = (p - self.c).dot(self.u.cross(self.floor)).abs();
+            let q = p - self.foot;
+            let (along, off) = (q.dot(self.wall), q.dot(self.u.cross(self.wall)));
+            let wall = if self.x || along >= 0.0 {
+                off.abs()
+            } else {
+                (along * along + off * off).sqrt()
+            };
+            floor.law_min(wall)
+        }
+    }
+
+    /// Points of a record's zero set in its cell: a grid of the cell dropped onto each plane, where the record is 0.
+    fn zero_points(r: &PlaneRecord, lo: DVec3, hi: DVec3) -> Vec<DVec3> {
+        let mut out = Vec::new();
+        for pl in &r.planes {
+            for k in 0..512u32 {
+                let g = DVec3::new(f64::from(k & 7), f64::from((k >> 3) & 7), f64::from(k >> 6));
+                let g = lo + (hi - lo) * (g + 0.5) / 8.0;
+                let z = g - pl.n * (pl.eval(g) / pl.n.dot(pl.n));
+                if z.cmpge(lo).all() && z.cmple(hi).all() && r.s(z).abs() <= 1e-12 {
+                    out.push(z);
+                }
+            }
+        }
+        out
+    }
+
+    /// The point of a record's zero set nearest to `p`, for a record of one plane or of two joined by a max or a min
+    /// (closed form). Two planes: plane i counts where the other is on the side the combine picks it, a half plane that
+    /// ends at the crease; beyond the crease the nearest point is on that line.
+    fn nearest_zero(r: &PlaneRecord, p: DVec3) -> DVec3 {
+        let side = match r.combine {
+            Combine::One => return p - r.planes[0].n * r.planes[0].eval(p),
+            Combine::Max2 => 1.0,
+            Combine::Min2 => -1.0,
+            c => panic!("no closed form here for {c:?}"),
+        };
+        let of = |i: usize| {
+            let (a, b) = (&r.planes[i], &r.planes[1 - i]);
+            let foot = p - a.n * a.eval(p);
+            let past = side * b.eval(foot);
+            let across = b.n - a.n * a.n.dot(b.n);
+            foot - across * (side * past.law_max(0.0) / across.dot(across))
+        };
+        let (a, b) = (of(0), of(1));
+        if (p - a).length() <= (p - b).length() {
+            a
+        } else {
+            b
+        }
+    }
+
+    fn dist_to_zero_set(r: &PlaneRecord, p: DVec3) -> f64 {
+        (p - nearest_zero(r, p)).length()
+    }
+
+    /// Two planes through the x axis: z = 0 and the same turned by `deg`, joined by `combine`.
+    fn turned(deg: f64, combine: Combine) -> PlaneRecord {
+        let (sin, cos) = alice_det_math::sin_cos64(deg.to_radians());
+        let plane = |n| Plane { n, d: 0.0 };
+        PlaneRecord {
+            planes: vec![plane(DVec3::Z), plane(DVec3::new(0.0, -sin, cos))],
+            combine,
+            rims: Vec::new(),
+            rim_combine: vec![RimSide::Inside; 2],
+        }
+    }
+
+    // oracle: the zero set sampled along each plane (step 1e-3, the points where the record is 0). A sample is never
+    // nearer than the true nearest point, and one lies within a step of it
+    #[test]
+    fn the_distance_to_a_two_plane_zero_set_is_the_sampled_one() {
+        let step = 1e-3;
+        for deg in [1.5, 4.0, 170.0f64] {
+            for cb in [Combine::Max2, Combine::Min2] {
+                let r = turned(deg, cb);
+                let (sin, cos) = alice_det_math::sin_cos64(deg.to_radians());
+                let set: Vec<DVec3> = [DVec3::Y, DVec3::new(0.0, cos, sin)]
+                    .iter()
+                    .flat_map(|d| (-3000..=3000).map(move |k| *d * (step * f64::from(k))))
+                    .filter(|x| r.s(*x).abs() <= 1e-12)
+                    .collect();
+                assert!(set.len() > 5000, "{deg} {cb:?}: {} samples", set.len());
+                let (mut n, mut beyond) = (0, 0);
+                for k in 0..441 {
+                    let p = DVec3::new(
+                        0.0,
+                        f64::from(k % 21 - 10) * 0.097 + 0.013,
+                        f64::from(k / 21 - 10) * 0.097 - 0.029,
+                    );
+                    let got = dist_to_zero_set(&r, p);
+                    let seen = set
+                        .iter()
+                        .fold(f64::INFINITY, |d, x| d.law_min((p - *x).length()));
+                    assert!(
+                        got <= seen + 1e-9 && seen <= got + step,
+                        "{deg} deg {cb:?} {p}: {got} sampled {seen}"
+                    );
+                    n += 1;
+                    beyond += usize::from(nearest_zero(&r, p).length() < 1e-9);
+                }
+                assert!(n == 441 && beyond < n, "{n} {beyond}");
+            }
+        }
+    }
+
+    // a fold whose crease runs through the middle of the cell, h / 2 of each side in it. The right record is within T
+    // both ways. The wrong ones are off by about h / 2 sin(angle) at the walls, over 2T = 1.373e-2 h from 1.58 degrees
+    // up: max and min swapped, and each plane dropped
+    #[test]
+    fn a_wrong_two_plane_record_fails_on_a_fold() {
+        let h = 0.25 / 64.0;
+        let (lo, hi) = (DVec3::splat(-0.5 * h), DVec3::splat(0.5 * h));
+        let t = edge_band(h);
+        for deg in [4.0, 12.0, 60.0f64] {
+            let (sin, cos) = alice_det_math::sin_cos64(deg.to_radians());
+            for (cb, swapped) in [
+                (Combine::Max2, Combine::Min2),
+                (Combine::Min2, Combine::Max2),
+            ] {
+                // on z = 0 the other plane reads -y sin: the max keeps y >= 0, the min y <= 0. The turned plane keeps the
+                // opposite side
+                let side = if cb == Combine::Max2 { 1.0 } else { -1.0 };
+                let rays = [DVec3::Y * side, DVec3::new(0.0, cos, sin) * -side];
+                let to_fold = |x: DVec3| {
+                    let x = DVec3::new(0.0, x.y, x.z);
+                    rays.iter().fold(f64::INFINITY, |d, e| {
+                        d.law_min((x - *e * x.dot(*e).law_max(0.0)).length())
+                    })
+                };
+                let off = |r: &PlaneRecord| {
+                    let (mut face, mut zero, mut n) = (0.0f64, 0.0f64, 0);
+                    for e in rays {
+                        for k in 0..=200 {
+                            let p = e * (h * 0.005 * f64::from(k));
+                            if p.cmpge(lo).all() && p.cmple(hi).all() {
+                                face = face.law_max(dist_to_zero_set(r, p));
+                                n += 1;
+                            }
+                        }
+                    }
+                    let zs = zero_points(r, lo, hi);
+                    assert!(n > 100 && zs.len() > 20, "{n} {}", zs.len());
+                    for z in zs {
+                        zero = zero.law_max(to_fold(z));
+                    }
+                    (face, zero)
+                };
+                let right = turned(deg, cb);
+                let (face, zero) = off(&right);
+                assert!(face.law_max(zero) <= 1e-12, "{deg} {cb:?}: {face} {zero}");
+                let one = |i: usize| PlaneRecord {
+                    planes: vec![right.planes[i]],
+                    combine: Combine::One,
+                    rims: Vec::new(),
+                    rim_combine: vec![RimSide::Inside],
+                };
+                for (what, r) in [
+                    ("swapped", turned(deg, swapped)),
+                    ("first alone", one(0)),
+                    ("second alone", one(1)),
+                ] {
+                    let (face, zero) = off(&r);
+                    assert!(
+                        face > 2.0 * t,
+                        "{deg} {cb:?} {what}: {:.2} T, zero {:.2} T",
+                        face / t,
+                        zero / t
+                    );
+                }
+            }
+        }
+    }
+
+    // closed form: a right-angled edge at the origin. Over a side, off the edge, and inside the solid
+    #[test]
+    fn the_distance_to_a_two_plane_zero_set_is_the_edges() {
+        let plane = |n| Plane { n, d: 0.0 };
+        let mut r = PlaneRecord {
+            planes: vec![plane(DVec3::X), plane(DVec3::Z)],
+            combine: Combine::Max2,
+            rims: Vec::new(),
+            rim_combine: vec![RimSide::Inside; 2],
+        };
+        for (cb, flip) in [(Combine::Max2, 1.0), (Combine::Min2, -1.0)] {
+            r.combine = cb;
+            for (p, want) in [
+                (DVec3::new(-2.0, 1.0, 0.5), 0.5),
+                (DVec3::new(0.3, 1.0, -2.0), 0.3),
+                (DVec3::new(3.0, 1.0, 4.0), 5.0),
+                (DVec3::new(-3.0, 1.0, -4.0), 3.0),
+            ] {
+                let got = dist_to_zero_set(&r, p * flip);
+                assert!((got - want).abs() < 1e-12, "{cb:?} {p}: {got}");
+            }
+        }
+    }
+
+    /// A record of the cell `lo`..`hi` against the two sheets, by the sheets' own formulas, both ways.
+    #[derive(Debug, Default, Clone, Copy)]
+    struct OffSheets {
+        /// Points of a sheet whose nearest point of the zero set is outside the cell grown by T.
+        outside: usize,
+        /// The largest distance from a point of a sheet to the record's zero set, and the points read on the floor and on the wall.
+        face: f64,
+        on_floor: usize,
+        on_wall: usize,
+        /// The largest distance from a point of the record's zero set to the nearer sheet, and the points read.
+        zero: f64,
+        zeros: usize,
+        /// How far the wall gets from the floor's plane inside the cell.
+        rise: f64,
+    }
+
+    impl OffSheets {
+        /// The record and the sheets are one surface to `t`, with points read on both sheets and on the zero set.
+        fn within(&self, t: f64) -> bool {
+            self.on_floor.min(self.on_wall).min(self.zeros) > 0 && self.face <= t && self.zero <= t
+        }
+    }
+
+    /// The one-plane record `r` with a second plane across its first, through the middle of the cell.
+    fn with_a_plane(r: &PlaneRecord, cb: Combine, lo: DVec3, hi: DVec3) -> PlaneRecord {
+        let n = r.planes[0].n;
+        let e = if n.x.abs() < 0.6 { DVec3::X } else { DVec3::Y };
+        let n2 = n.cross(e).normalize();
+        let mut two = r.clone();
+        two.planes.push(Plane {
+            n: n2,
+            d: n2.dot(0.5 * (lo + hi)),
+        });
+        two.combine = cb;
+        two
+    }
+
+    fn off_sheets(r: &PlaneRecord, s: &Meeting, lo: DVec3, hi: DVec3) -> OffSheets {
+        let h = max_el(hi - lo);
+        let mut o = OffSheets::default();
+        let t0 = (0.5 * (lo + hi) - s.c).dot(s.u);
+        let inside = |p: DVec3| p.cmpge(lo).all() && p.cmple(hi).all();
+        let t = edge_band(h);
+        let far = |p: DVec3| {
+            let q = nearest_zero(r, p);
+            usize::from(!(q.cmpge(lo - t).all() && q.cmple(hi + t).all()))
+        };
+        for i in -30..=30 {
+            let on = s.u * (t0 + h * f64::from(i) / 30.0);
+            for k in -60..=60 {
+                let q = 2.0 * h * f64::from(k) / 60.0;
+                let floor = s.c + on + s.floor * q;
+                if inside(floor) {
+                    o.on_floor += 1;
+                    o.outside += far(floor);
+                    o.face = o.face.law_max(dist_to_zero_set(r, floor));
+                }
+                let wall = s.foot + on + s.wall * q;
+                if (s.x || k >= 0) && inside(wall) {
+                    o.on_wall += 1;
+                    o.outside += far(wall);
+                    o.face = o.face.law_max(dist_to_zero_set(r, wall));
+                    o.rise = o.rise.law_max((wall - s.c).dot(s.u.cross(s.floor)).abs());
+                }
+            }
+        }
+        for z in zero_points(r, lo, hi) {
+            o.zeros += 1;
+            o.zero = o.zero.law_max(s.dist(z));
+        }
+        o
+    }
+
+    fn meeting(c: DVec3, (u, w): (DVec3, DVec3), deg: f64, gap: f64, x: bool) -> Meeting {
+        let u = u.normalize();
+        let n = u.cross(w).normalize();
+        let w = n.cross(u);
+        let (sin, cos) = alice_det_math::sin_cos64(deg.to_radians());
+        let (d, foot) = (w * cos + n * sin, c + n * gap);
+        let back = if x { -d } else { DVec3::ZERO };
+        let mut faces = quad_to(c - u - w, c + u - w, c + u + w, c - u + w, n).to_vec();
+        faces.extend(quad_to(
+            foot - u + back,
+            foot + u + back,
+            foot + u + d,
+            foot - u + d,
+            n * cos - w * sin,
+        ));
+        Meeting {
+            faces,
+            c,
+            u,
+            floor: w,
+            wall: d,
+            foot,
+            x,
+        }
+    }
+
+    /// Three line directions with the floor's other direction: along an axis, and two oblique ones.
+    const LINES: [(DVec3, DVec3); 3] = [
+        (DVec3::X, DVec3::Y),
+        (DVec3::new(0.7, 0.2, 0.4), DVec3::new(-0.3, 0.9, 0.1)),
+        (DVec3::new(0.1, -0.5, 0.8), DVec3::new(0.6, 0.6, 0.2)),
+    ];
+
+    // the least angle is sin = 2T / h = 2 (5.5e-3 + 1.3642e-3), 0.7866 degrees: below it the two layers are one arm,
+    // above it a T has 3 and an X 4
+    #[test]
+    fn a_contact_counts_from_the_least_angle_up() {
+        let (lo, hi) = (DVec3::splat(-0.125), DVec3::splat(0.125));
+        let least =
+            alice_det_math::asin64(sin_theta_min(edge_band(0.25 / 64.0), 0.25 / 64.0)).to_degrees();
+        assert!((least - 0.7866).abs() < 1e-3, "{least}");
+        let c = DVec3::new(0.0132, -0.0071, 0.0049);
+        for line in LINES {
+            for deg in [0.75, 0.85, 1.0, 1.1, 1.2, 5.0, 90.0] {
+                for x in [false, true] {
+                    let want = (deg > least).then_some(if x { 4 } else { 3 });
+                    let got = contact_of(&meeting(c, line, deg, 0.0, x).faces, lo, hi);
+                    assert_eq!(got, want, "{deg} deg, X {x}, {line:?}");
+                }
+            }
+        }
+    }
+
+    // an X whose sheets are both cut along the line into strips, the cuts of the two apart (no edge is as long as half
+    // the cell, no vertex is shared between the sheets), and a crease resting on a face: 4 arms
+    #[test]
+    fn a_contact_is_joined_across_edges() {
+        let (lo, hi) = TOOTH_CELL;
+        let mut x = Vec::new();
+        for (dir, n, shift) in [(DVec3::Y, DVec3::Z, 0.0), (DVec3::Z, DVec3::Y, 0.007)] {
+            for i in -8..16 {
+                let (a, b) = (0.02 * f64::from(i) + shift, 0.02 * f64::from(i + 1) + shift);
+                let (a, b) = (DVec3::X * a, DVec3::X * b);
+                x.extend(quad_to(a, b, b + dir, a + dir, n));
+                x.extend(quad_to(a, b, b - dir, a - dir, n));
+            }
+        }
+        assert_eq!(contact_of(&x, lo, hi), Some(4), "cut X");
+        assert_eq!(contact_of(&crease_on_a_floor(), lo, hi), Some(4), "crease");
+    }
+
+    /// The floor z = 0 and a fold whose crease, the x axis, rests on it: sides at 45 and 110 degrees.
+    fn crease_on_a_floor() -> Vec<Face> {
+        let mut f = layer(0.0, true);
+        for (deg, n) in [(45.0, DVec3::Y), (110.0, -DVec3::Y)] {
+            let (s, c) = alice_det_math::sin_cos64(f64::to_radians(deg));
+            let d = DVec3::new(0.0, c, s);
+            f.extend(quad_to(-DVec3::X, DVec3::X, DVec3::X + d, -DVec3::X + d, n));
+        }
+        f
+    }
+
+    /// The leaf of `b` at `x`, and its box.
+    fn leaf_at(b: &Built, lo: DVec3, hi: DVec3, x: DVec3) -> (&Built, DVec3, DVec3) {
+        let Built::Split(kids) = b else {
+            return (b, lo, hi);
+        };
+        let (k, (clo, chi)) = (0..8)
+            .map(|k| (k, child_box(lo, hi, k)))
+            .find(|(_, (a, b))| x.cmpge(*a).all() && x.cmple(*b).all())
+            .expect("a point of the cell is in a child");
+        leaf_at(&kids[k], clo, chi, x)
+    }
+
+    /// The build of a cell 1/16 of a root cell (two splits left), with the early refusal or without it.
+    fn build_small(f: &[Face], lo: DVec3, hi: DVec3, split_only: bool) -> Built {
+        let mut t = Tally {
+            split_only,
+            ..Tally::default()
+        };
+        let b = build_into(f, &[], lo, hi, D_MAX - 2, D_MAX, &mut t);
+        if split_only {
+            let jc = t.junction;
+            assert_eq!((jc.crossings, jc.junctions_k3), (0, 0), "no early refusal");
+        }
+        b
+    }
+
+    // the early refusal only saves splits. With it off, every point of the contact of a T or an X of any angle and foot
+    // gap ends in an error cell, or in a record whose cell the wall only clips: there the two sheets are one surface to
+    // T = m + pb of that cell, both ways (`OffSheets`, by the sheets' own formulas).
+    // Where T comes from: a record's plane may pass T from a facet's points (m to fit, pb to store the plane), and both
+    // sheets then lie within T of one plane. A wall that rises more than 2T / cos(a) over a floor point of the cell (a the
+    // tilt of the plane from the floor) has no such record; the test asks for an error from 2T up, the stricter side. A record
+    // of two planes has no such limit; it is held to the same distances (`dist_to_zero_set`).
+    // Each such record is then tampered with and must fail: its planes moved by 2T, and, for one plane, a second one added.
+    // Every record leaf, on the contact or not, also holds the faces in its box to T (points dense at the line).
+    // 49 scenes x 3 line directions; the contact is read where the angle is at least the least one and the gap within
+    // the finest band
+    #[test]
+    fn a_contact_only_split_ends_as_an_error_or_within_the_band() {
+        let h = 0.25 / 16.0;
+        let h_min = h / 4.0;
+        let (lo, hi) = (DVec3::splat(-0.5 * h), DVec3::splat(0.5 * h));
+        let c = DVec3::new(0.0132, -0.0071, 0.0049) / 16.0;
+        let (mut scenes, mut in_error, mut on_record, mut zeros, mut in_records) = (0, 0, 0, 0, 0);
+        let mut two = 0usize;
+        for x in [false, true] {
+            for deg in [0.3, 0.7, 1.5, 4.0, 12.0, 35.0, 90.0] {
+                for gap in [0.0, 0.5, 0.9, 1.2, 2.0, 4.0] {
+                    if x && gap > 0.0 {
+                        continue;
+                    }
+                    scenes += 1;
+                    for line in LINES {
+                        let s = meeting(c, line, deg, gap * margin(h_min), x);
+                        let b = build_small(&s.faces, lo, hi, true);
+                        let inside = |p: DVec3| p.cmpgt(lo).all() && p.cmplt(hi).all();
+                        for i in -60..=60 {
+                            let on = s.u * (h * 0.0151 * f64::from(i));
+                            if deg > 0.8 && gap <= 1.0 && inside(s.c + on) {
+                                match leaf_at(&b, lo, hi, s.c + on) {
+                                    (Built::Error(_), ..) => in_error += 1,
+                                    (Built::Record(r), a, e) => {
+                                        on_record += 1;
+                                        let t = edge_band(max_el(e - a));
+                                        let what = format!("{deg} deg gap {gap} X {x} at {on}");
+                                        let o = off_sheets(r, &s, a, e);
+                                        assert!(o.within(t), "{what}: {o:?}, T {t:e}");
+                                        let one = r.planes.len() == 1;
+                                        two += usize::from(!one);
+                                        assert_eq!(o.outside, 0, "{what}: {o:?}");
+                                        if !one {
+                                            eprintln!(
+                                                "two planes: {what}, rise {:.3} T, sheet to record {:.3} T, record to sheet {:.3} T",
+                                                o.rise / t, o.face / t, o.zero / t
+                                            );
+                                        }
+                                        assert!(
+                                            !one || o.rise <= 2.0 * t,
+                                            "{what}: {o:?}, T {t:e}"
+                                        );
+                                        let mut moved = r.clone();
+                                        moved.planes.iter_mut().for_each(|p| p.d += 2.0 * t);
+                                        let o2 = off_sheets(&moved, &s, a, e);
+                                        assert!(o2.face > t, "{what}: moved by 2T, {o2:?}");
+                                        // max shows the added plane below the first one, min above it: the first
+                                        // plane may run along a wall of the cell, with room on one side only
+                                        let added = [Combine::Max2, Combine::Min2].map(|cb| {
+                                            if one {
+                                                off_sheets(&with_a_plane(r, cb, a, e), &s, a, e)
+                                                    .zero
+                                            } else {
+                                                f64::INFINITY
+                                            }
+                                        });
+                                        assert!(
+                                            added[0].law_max(added[1]) > t,
+                                            "{what}: a plane added, {added:?}"
+                                        );
+                                        zeros += o.zeros;
+                                    }
+                                    (l, ..) => panic!("{deg} deg gap {gap} X {x} at {on}: {l:?}"),
+                                }
+                            }
+                            for k in 0..40 {
+                                let q = h * (0..k).fold(1.0, |q, _| 0.85 * q);
+                                let mut ps = vec![
+                                    s.c + on + s.floor * q,
+                                    s.c + on - s.floor * q,
+                                    s.foot + on + s.wall * q,
+                                ];
+                                if s.x {
+                                    ps.push(s.foot + on - s.wall * q);
+                                }
+                                for p in ps.into_iter().filter(|p| inside(*p)) {
+                                    let (l, a, e) = leaf_at(&b, lo, hi, p);
+                                    if let Built::Record(r) = l {
+                                        in_records += 1;
+                                        let band = edge_band(max_el(e - a));
+                                        let off = dist_to_zero_set(r, p);
+                                        assert!(
+                                            off <= band,
+                                            "{deg} deg gap {gap} X {x}: {off:e} over {band:e} at {p}"
+                                        );
+                                    } else {
+                                        assert!(
+                                            !matches!(l, Built::Empty),
+                                            "a face in an empty cell"
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        eprintln!("contact, split only: {scenes} scenes, contact points {in_error} in errors, {on_record} in records, {two} of two planes ({zeros} zero-set points), {in_records} face points in records");
+        assert_eq!(scenes, 49);
+        assert!(
+            in_error > 1000 && in_records > 10_000,
+            "{in_error} {in_records}"
+        );
+        assert!(on_record == 0 || zeros > 0, "{on_record} {zeros}");
+    }
+
+    // the early refusal on, for a contact that crosses the cell whole: its line runs from wall to wall with a chord of at
+    // least h / 2 (slabs, below), both sheets reach 1 from it, and the angle is 0.85 degrees or more. Every such cell is
+    // refused at once, by name: 3 arms a junction, 4 a crossing. The line passes 5 x 5 x 5 points in and around the cell
+    #[test]
+    fn a_contact_across_the_whole_cell_is_refused_by_name() {
+        let h = 0.25;
+        let (lo, hi) = (DVec3::splat(-0.5 * h), DVec3::splat(0.5 * h));
+        for (x, name) in [(false, JUNCTION3), (true, CROSSING)] {
+            let (mut whole, mut short) = (0, 0);
+            for deg in [0.85, 1.0, 1.2, 5.0, 35.0, 90.0] {
+                for line in LINES {
+                    for k in 0..125 {
+                        let g =
+                            DVec3::new(f64::from(k % 5), f64::from(k / 5 % 5), f64::from(k / 25));
+                        let c = (g - 2.0) * 0.27 * h + DVec3::new(0.0011, -0.0007, 0.0005);
+                        let u = line.0.normalize();
+                        // |c + t u| <= h / 2 per axis
+                        let (mut from, mut to) = (-1.0f64, 1.0f64);
+                        for ax in 0..3 {
+                            if u[ax] == 0.0 {
+                                if c[ax].abs() > 0.5 * h {
+                                    to = from;
+                                }
+                                continue;
+                            }
+                            let (p, q) = ((-0.5 * h - c[ax]) / u[ax], (0.5 * h - c[ax]) / u[ax]);
+                            from = from.law_max(p.law_min(q));
+                            to = to.law_min(p.law_max(q));
+                        }
+                        let f = meeting(c, line, deg, 0.0, x).faces;
+                        let what = format!(
+                            "{deg} deg X {x} through {c}, chord {:.3} h",
+                            (to - from) / h
+                        );
+                        if to - from >= 0.5 * h {
+                            whole += 1;
+                            match build_cell(&f, &[], lo, hi, 0) {
+                                Built::Error(e) => assert!(e.starts_with(name), "{what}: {e}"),
+                                b => panic!("{what}: {b:?}"),
+                            }
+                        } else {
+                            short += 1;
+                            assert_eq!(contact_of(&f, lo, hi), None, "{what}");
+                        }
+                    }
+                }
+            }
+            eprintln!(
+                "whole contacts, X {x}: {whole} refused by name, {short} short ones not reported"
+            );
+            assert!(whole > 500 && short > 100, "{whole} {short}");
+        }
+    }
+
+    // the check above on a wrong record: the floor alone, in a cell the wall crosses from its middle, at 1.5 degrees and
+    // steeper (the wall rises h / 2 sin 1.5 = 1.9 T and more there)
+    #[test]
+    fn a_record_without_the_wall_fails_against_the_sheets() {
+        let h = 0.25 / 64.0;
+        let (lo, hi) = (DVec3::splat(-0.5 * h), DVec3::splat(0.5 * h));
+        let t = edge_band(h);
+        for x in [false, true] {
+            for deg in [1.5, 4.0, 12.0, 35.0, 90.0] {
+                for line in LINES {
+                    let s = meeting(DVec3::ZERO, line, deg, 0.0, x);
+                    let n = s.u.cross(s.floor);
+                    let floor = PlaneRecord {
+                        planes: vec![Plane { n, d: 0.0 }],
+                        combine: Combine::One,
+                        rims: Vec::new(),
+                        rim_combine: vec![RimSide::Inside],
+                    };
+                    let o = off_sheets(&floor, &s, lo, hi);
+                    assert!(o.zeros > 0 && o.zero <= t, "{deg} deg X {x}: {o:?}");
+                    assert!(o.face > 1.8 * t, "{deg} deg X {x}: {o:?}, T {t:e}");
+                }
+            }
+        }
+    }
+
+    // a curved contact and a crease resting on a face, with the early refusal and without: every point of the contact
+    // is in an error cell
+    #[test]
+    fn a_curved_contact_and_a_resting_crease_end_as_errors() {
+        let h = 0.1 / 16.0;
+        let lo = DVec3::new(0.05 - 0.31 * h, -0.43 * h, -0.37 * h);
+        let hi = lo + h;
+        let mut n = 0;
+        let arcs = [0.5, 2.0, 20.0].map(|k| arc_wall(k * h));
+        let line: Vec<DVec3> = (0..=100).map(|i| DVec3::X * 0.001 * f64::from(i)).collect();
+        for (f, p) in arcs.into_iter().chain([(crease_on_a_floor(), line)]) {
+            for split_only in [false, true] {
+                let b = build_small(&f, lo, hi, split_only);
+                let mut here = 0;
+                for w in p.windows(2) {
+                    for i in 0..50 {
+                        let x = w[0] + (w[1] - w[0]) * (f64::from(i) / 50.0);
+                        if x.cmpgt(lo).all() && x.cmplt(hi).all() {
+                            let (l, ..) = leaf_at(&b, lo, hi, x);
+                            assert!(
+                                matches!(l, Built::Error(_)),
+                                "{x}, split only {split_only}: {l:?}"
+                            );
+                            here += 1;
+                        }
+                    }
+                }
+                assert!(here > 10, "{here} points of the contact in the cell");
+                n += here;
+            }
+        }
+        eprintln!("curved contacts and a crease: {n} points in error cells");
+    }
+
+    // a fold has 2 arms, also where its shared edge is lifted 0.9 m off the floor's plane by a narrow strip of the floor,
+    // and where its two sides are cut at different places along the seam (no shared vertex)
+    #[test]
+    fn a_fold_is_no_contact() {
+        let (lo, hi) = TOOTH_CELL;
+        let h = max_el(hi - lo);
+        let (e, dy) = (0.9 * margin(h), 0.01);
         let (s, c) = alice_det_math::sin_cos64(60f64.to_radians());
         let mut f = quad(
             DVec3::new(-1.0, 0.0, e),
@@ -4118,25 +5106,16 @@ pub(crate) mod tests {
             DVec3::new(2.0, 0.0, e),
             DVec3::new(-1.0, 0.0, e),
         ));
-        let gs = groups_in(&f, lo, hi);
-        assert_eq!(gs.len(), 2, "the floor and its strip are one group");
-        let (fl, wall) = if gs[0].plane.n.z > gs[1].plane.n.z {
-            (&gs[0], &gs[1])
-        } else {
-            (&gs[1], &gs[0])
-        };
-        let top = wall
-            .polys
-            .iter()
-            .flatten()
-            .map(|v| fl.plane.eval(*v))
-            .fold(f64::NEG_INFINITY, law_max_f64);
-        eprintln!("lifted fold: m {m:e} pb {pb:e} T {t:e}, the second face's highest point on the floor plane {top:e}");
-        assert!(pb < top && top < t, "the tooth's premise: pb < {top:e} < T");
-        assert_eq!(
-            junction(&fl.plane, &fl.polys, &wall.plane, &wall.polys, lo, hi),
-            None
-        );
+        assert_eq!(contact_of(&f, lo, hi), None, "lifted");
+        let mut seam = Vec::new();
+        for (dir, n, shift) in [(DVec3::Y, DVec3::Z, 0.0), (DVec3::Z, DVec3::Y, 0.007)] {
+            for i in -8..16 {
+                let (a, b) = (0.02 * f64::from(i) + shift, 0.02 * f64::from(i + 1) + shift);
+                let (a, b) = (DVec3::X * a, DVec3::X * b);
+                seam.extend(quad_to(a, b, b + dir, a + dir, n));
+            }
+        }
+        assert_eq!(contact_of(&seam, lo, hi), None, "unwelded seam");
     }
 
     /// An X of two sheets facing opposite ways (so they never group together), `sin` the sine of the
@@ -4169,10 +5148,10 @@ pub(crate) mod tests {
         let (lo, hi) = TOOTH_CELL;
         let h = max_el(hi - lo);
         let smin = sin_theta_min(edge_band(h), h);
-        let above = junction_of(&shallow_x(1.1 * smin), lo, hi);
-        let below = junction_of(&shallow_x(0.9 * smin), lo, hi);
+        let above = contact_of(&shallow_x(1.1 * smin), lo, hi);
+        let below = contact_of(&shallow_x(0.9 * smin), lo, hi);
         eprintln!("least angle sin {smin:e}: 1.1x {above:?}, 0.9x {below:?}");
-        assert_eq!(above.map(|j| j.k), Some(4), "1.1 theta_min");
+        assert_eq!(above, Some(4), "1.1 theta_min");
         assert_eq!(below, None, "0.9 theta_min");
         let x = shallow_x(0.9 * smin);
         let (b, _, jc) = build_cell_census(&x, &[], lo, hi, 0, D_MAX);
