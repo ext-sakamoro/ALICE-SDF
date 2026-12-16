@@ -64,11 +64,15 @@ pub const MARGIN_K: f64 = 5.5e-3;
 ///
 /// The one definition of the band, read by the build, the decoder's checks and every measure of the records.
 ///
-/// `m(h) - pb(h)` ([`margin`], [`position_bound`]): a crossing accepted at `d_b <= band` is at most `m` in-plane past
-/// the true rim (the quantised rim plane is within `pb` of it), so the certificate, which walks exactly this band,
-/// reads it against its own facets with the margin `m` unchanged. Two sheets welded along a rim each quantise their
-/// rim plane, so the band has to bridge `2 pb`: `m >= 3 pb` holds for every cell below [`h_star`], and a cell at or
-/// above it is refused.
+/// `m(h) - pb(h)` ([`margin`], [`position_bound`]). `d_b` is the Euclidean distance past the record's outline, round
+/// at convex corners ([`PlaneRecord::d_b`]), so along a straight rim an accepted crossing is at most `m` in-plane past
+/// the true rim (the quantised rim plane is within `pb` of it). At a convex corner of inside angle `theta` the quantised
+/// corner can lie up to about `pb / sin(theta / 2)` from the true one, so there the bound does not follow from `pb`:
+/// the certificate walks the accepted band (a tangent polygon around each corner, at most
+/// `band / cos(pi / (2 RIM_CORNER_SIDES))` past it) and measures every piece against the true faces of the sheet, so a
+/// corner moved by quantisation is refused rather than accepted. Two sheets welded along a rim each quantise their rim
+/// plane, so the band has to bridge `2 pb`: `m >= 3 pb` holds for every cell below [`h_star`], and a cell at or above
+/// it is refused.
 #[must_use]
 pub fn band(h: f64) -> f64 {
     margin(h) - position_bound(h)
@@ -447,6 +451,67 @@ pub fn child_box(lo: DVec3, hi: DVec3, k: usize) -> (DVec3, DVec3) {
     (DVec3::new(x.0, y.0, z.0), DVec3::new(x.1, y.1, z.1))
 }
 
+/// The sides of the tangent polygon the certificate walks around a convex rim corner ([`band_terms`]).
+///
+/// The polygon reaches at most `w / cos(pi / (2 RIM_CORNER_SIDES))` (1.0196 w) past the corner, against the round band's `w`.
+pub const RIM_CORNER_SIDES: u32 = 8;
+
+/// The smallest `|n_i x n_j|` at which two rim planes are rounded at their corner.
+///
+/// Read by [`rim_pair`] and [`rim_corner_tangents`]. `|n_i x n_j|` of two unit normals is computed to within about `4 eps` (absolute), so at
+/// `2^-24` its relative error is at most `2^-26` and `d_b` past the corner is good to about `2^-27` relative. Below it
+/// (the planes within `6e-8` rad of parallel or of opposite) `d_b` is the sharp `max` and the certificate walks the
+/// sharp corner, which covers it.
+pub const RIM_PAIR_SIN_MIN: f64 = 1.0 / 16_777_216.0;
+
+/// The distance from `x` to the wedge `{p_i <= 0, p_j <= 0}` of two rim planes `a`, `b` from their values `pi`, `pj`
+/// at `x`: past the corner line (the foot of `x` on each plane outside the other, `pj - c pi > 0` and `pi - c pj > 0`:
+/// `x - o` is a non-negative mix of the two normals, so `pi + pj > 0`; at an acute corner one of `pi`, `pj` can still be
+/// negative there) it is the distance to that line, `sqrt((pi^2 + pj^2 - 2 c pi pj) / s^2)` with `c = n_a . n_b`, `s = |n_a x n_b|`; elsewhere, and for
+/// planes within [`RIM_PAIR_SIN_MIN`] of parallel or opposite, `max(pi, pj)`. The numerator is written with
+/// `1 - c = s^2 / (1 + c)` (or `1 + c = s^2 / (1 - c)` when `c < 0`) so that neither near-parallel nor near-opposite
+/// planes cancel. It is continuous across the border of the corner zone (it gives `max` there).
+fn rim_pair(a: &Plane, b: &Plane, pi: f64, pj: f64) -> f64 {
+    let c = a.n.dot(b.n);
+    let sn = a.n.cross(b.n).length();
+    if sn >= RIM_PAIR_SIN_MIN && pj - c * pi > 0.0 && pi - c * pj > 0.0 {
+        let s2 = sn * sn;
+        let num = if c >= 0.0 {
+            (pi - pj) * (pi - pj) + 2.0 * (s2 / (1.0 + c)) * pi * pj
+        } else {
+            (pi + pj) * (pi + pj) - 2.0 * (s2 / (1.0 - c)) * pi * pj
+        };
+        (num / s2).sqrt()
+    } else {
+        pi.law_max(pj)
+    }
+}
+
+/// `d_b` over the rim planes `own` of one surface plane combined by `cb` (design note item 55, (A)): the combine with
+/// every convex pair rounded ([`rim_pair`]); on and inside the outline it is the combine itself. Outside the outline,
+/// when the rim planes contain the surface normal (the build makes each rim plane so, [`rim_plane`]; quantising its
+/// normal tilts it by at most the quantisation angle) it is the Euclidean distance to the outline: a `min` is the
+/// smallest of its parts', and a convex polygon's distance is the largest of its pairs' wedge distances because the
+/// nearest point has at most two active planes in 2D. Otherwise a `Max3` is a lower bound of that distance (a third
+/// plane can be active); the certificate walks `d_b <= w` and measures it against the true faces, so a lower bound
+/// stays sound.
+fn rim_eval(cb: Combine, own: &[&Plane], x: DVec3) -> f64 {
+    let p = |k: usize| own[k].eval(x);
+    let pair = |i: usize, j: usize| rim_pair(own[i], own[j], p(i), p(j));
+    match cb {
+        Combine::One => p(0),
+        Combine::Max2 => pair(0, 1),
+        Combine::Min2 => p(0).law_min(p(1)),
+        Combine::Max3 => pair(0, 1).law_max(pair(0, 2)).law_max(pair(1, 2)),
+        Combine::Min3 => p(0).law_min(p(1)).law_min(p(2)),
+        Combine::MaxMin(a, b, c) => {
+            let (a, b, c) = (a as usize, b as usize, c as usize);
+            pair(a, b).law_min(pair(a, c))
+        }
+        Combine::MinMax(a, b, c) => p(a as usize).law_min(pair(b as usize, c as usize)),
+    }
+}
+
 /// The value of a combine over planes `p` at `x`.
 fn combine_eval(cb: Combine, p: &dyn Fn(usize) -> f64) -> f64 {
     match cb {
@@ -515,8 +580,11 @@ impl PlaneRecord {
         combine_select(self.combine, &|i| self.planes[i].eval(x))
     }
 
-    /// `d_b(x)`: the combine of the rim planes paired with the surface plane the combine selects at `x`;
-    /// [`D_B_INSIDE`] when that plane has none.
+    /// `d_b(x)`: the combine of the rim planes paired with the surface plane the combine selects at `x`, with every
+    /// convex corner rounded: outside a convex corner it is the Euclidean distance to the corner line (the line where
+    /// the two rim planes meet, normal to the surface when the rim planes contain the surface normal), not the larger
+    /// plane value; [`D_B_INSIDE`] when that plane has none. The build's certificate, the decoder's checks and
+    /// [`Self::accepts`] all read this one function.
     #[must_use]
     pub fn d_b(&self, x: DVec3) -> f64 {
         let i = self.selected(x);
@@ -530,7 +598,7 @@ impl PlaneRecord {
                     .filter(|r| usize::from(r.surface) == i)
                     .map(|r| &r.plane)
                     .collect();
-                combine_eval(cb, &|k| own[k].eval(x))
+                rim_eval(cb, &own, x)
             }
         }
     }
@@ -1946,9 +2014,10 @@ fn inside_terms(rec: &PlaneRecord, i: usize) -> Vec<Vec<Half>> {
     }
 }
 
-/// The rim half-space terms of surface plane `i` where its `d_b <= w` (the accepted band, [`band`]): each own rim
-/// plane moved out by `w`. A max or min of planes less `w` is the max or min of the planes each less `w`, so these terms
-/// hold exactly where [`PlaneRecord::d_b`] `<= w`.
+/// The rim half-space terms of surface plane `i` covering where its `d_b <= w` (the accepted band, [`band`]): each own
+/// rim plane moved out by `w`, and at every convex pair the tangent polygon of the round band around their corner line
+/// ([`rim_corner_tangents`]). The terms hold wherever [`PlaneRecord::d_b`] `<= w` and reach at most
+/// `w / cos(pi / (2 RIM_CORNER_SIDES))` past a corner, so the certificate walks a little more than is accepted.
 fn band_terms(rec: &PlaneRecord, i: usize, w: f64) -> Vec<Vec<Half>> {
     match rec.rim_combine[i] {
         RimSide::Planes(cb) => {
@@ -1956,15 +2025,70 @@ fn band_terms(rec: &PlaneRecord, i: usize, w: f64) -> Vec<Vec<Half>> {
                 .rims
                 .iter()
                 .filter(|r| usize::from(r.surface) == i)
-                .map(|r| Plane {
-                    n: r.plane.n,
-                    d: r.plane.d + w,
-                })
+                .map(|r| r.plane)
                 .collect();
-            nonpositive_terms(&own, cb)
+            let moved = |k: usize| {
+                (
+                    Plane {
+                        n: own[k].n,
+                        d: own[k].d + w,
+                    },
+                    true,
+                )
+            };
+            let pair = |a: usize, b: usize| -> Vec<Half> {
+                let mut t = vec![moved(a), moved(b)];
+                t.extend(
+                    rim_corner_tangents(&own[a], &own[b], w)
+                        .into_iter()
+                        .map(|p| (p, true)),
+                );
+                t
+            };
+            match cb {
+                Combine::One => vec![vec![moved(0)]],
+                Combine::Max2 => vec![pair(0, 1)],
+                Combine::Min2 | Combine::Min3 => (0..own.len()).map(|k| vec![moved(k)]).collect(),
+                Combine::Max3 => vec![[pair(0, 1), pair(0, 2), pair(1, 2)].concat()],
+                Combine::MaxMin(a, b, c) => {
+                    let (a, b, c) = (a as usize, b as usize, c as usize);
+                    vec![pair(a, b), pair(a, c)]
+                }
+                Combine::MinMax(a, b, c) => {
+                    vec![vec![moved(a as usize)], pair(b as usize, c as usize)]
+                }
+            }
         }
         _ => inside_terms(rec, i),
     }
+}
+
+/// The inner tangent planes of the tangent polygon of [`RIM_CORNER_SIDES`] sides around the corner line of rim planes
+/// `a`, `b` at distance `w`: per inner step the unit normal `u = alpha n_a + beta n_b` turned from `n_a` to `n_b` (slerp
+/// over the angle `phi` between them, `alpha = sin((1 - f) phi) / sin phi`, `beta = sin(f phi) / sin phi`), and the
+/// plane `u . x <= alpha d_a + beta d_b + w (1 + 2^-20)`. Every point within `w` of the wedge `{a <= 0, b <= 0}` holds it
+/// (`u` is a non-negative combination of the two normals and `alpha d_a + beta d_b = u . q` for `q` on the corner
+/// line); the `2^-20` covers the rounding of `u`, whose relative error is below `2^-26` above [`RIM_PAIR_SIN_MIN`].
+/// None below [`RIM_PAIR_SIN_MIN`], where `d_b` is the sharp `max` and the moved planes alone cover it.
+fn rim_corner_tangents(a: &Plane, b: &Plane, w: f64) -> Vec<Plane> {
+    let c = a.n.dot(b.n);
+    let sn = a.n.cross(b.n).length();
+    if sn < RIM_PAIR_SIN_MIN {
+        return Vec::new();
+    }
+    let phi = alice_det_math::atan2_64(sn, c);
+    let slack = w * (1.0 + 1.0 / 1_048_576.0);
+    (1..RIM_CORNER_SIDES)
+        .map(|k| {
+            let f = f64::from(k) / f64::from(RIM_CORNER_SIDES);
+            let al = alice_det_math::sin_cos64((1.0 - f) * phi).0 / sn;
+            let be = alice_det_math::sin_cos64(f * phi).0 / sn;
+            Plane {
+                n: a.n * al + b.n * be,
+                d: al * a.d + be * b.d + slack,
+            }
+        })
+        .collect()
 }
 
 /// The edge half-spaces of a convex polygon `poly` lying in the plane of normal `n`: per edge the plane through it that
@@ -4296,6 +4420,124 @@ pub(crate) mod tests {
         (faces, rims)
     }
 
+    /// The band the certificate walks past a convex rim corner ([`band_terms`]) holds every point the record accepts
+    /// (`d_b <= w`) and reaches no further than `w / cos(pi / (2 RIM_CORNER_SIDES))` from the sheet; a walk of the
+    /// sharp corner (the moved planes alone) would reach `w / sin(theta / 2)`, 7.7 w at 15 degrees.
+    #[test]
+    fn the_walked_band_covers_the_round_band_and_little_more() {
+        let w = band(0.25);
+        let apex = w / alice_det_math::sin_cos64(
+            std::f64::consts::PI / (2.0 * f64::from(RIM_CORNER_SIDES)),
+        )
+        .1;
+        let (mut inside, mut walked, mut bulge) = (0, 0, 0);
+        for theta in [15.0f64, 60.0, 90.0, 135.0, 170.0] {
+            let t = theta.to_radians();
+            let rim = |n: DVec3| RimPlane {
+                plane: Plane { n, d: 0.0 },
+                surface: 0,
+            };
+            let rec = PlaneRecord {
+                planes: vec![Plane {
+                    n: DVec3::Z,
+                    d: 0.0,
+                }],
+                combine: Combine::One,
+                rims: vec![
+                    rim(DVec3::new(0.0, -1.0, 0.0)),
+                    rim(DVec3::new(
+                        -alice_det_math::sin_cos64(t).0,
+                        alice_det_math::sin_cos64(t).1,
+                        0.0,
+                    )),
+                ],
+                rim_combine: vec![RimSide::Planes(Combine::Max2)],
+            };
+            let terms = band_terms(&rec, 0, w);
+            // a coarse grid out to 9 w, and fine rings in the walk's 2 % bulge past w (so the apex bound has points)
+            let radii = (1..=60)
+                .map(|i| 9.0 * w * f64::from(i) / 60.0)
+                .chain((1..=6).map(|j| w * (1.0 + f64::from(j) / 200.0)));
+            for r in radii {
+                for k in 0..720 {
+                    let a = f64::from(k) * 0.5f64.to_radians() + 0.0007;
+                    let (sa, ca) = alice_det_math::sin_cos64(a);
+                    let p = DVec3::new(r * ca, r * sa, 0.2);
+                    let d = rec.d_b(p);
+                    let held = terms.iter().any(|tm| term_holds(tm, p, 0.0));
+                    if d <= w * (1.0 - 1e-12) {
+                        inside += 1;
+                        assert!(
+                            held,
+                            "{theta} deg at {p}: d_b {d:e} <= {w:e} but not walked"
+                        );
+                    }
+                    if held {
+                        walked += 1;
+                        if d > w {
+                            bulge += 1;
+                        }
+                        assert!(
+                            d <= apex * (1.0 + 1.0 / 524_288.0),
+                            "{theta} deg at {p}: walked at d_b {d:e}, apex {apex:e}"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(
+            inside > 1_000 && walked > inside,
+            "{inside} inside, {walked} walked"
+        );
+        assert!(
+            bulge > 0,
+            "no walked point past w: the apex bound checked nothing"
+        );
+    }
+
+    /// The walk covers `d_b <= w` also when the rim planes are tilted off the surface normal (a three-plane corner whose
+    /// `d_b` is a lower bound of the Euclidean distance): every point the record accepts is walked.
+    #[test]
+    fn the_walked_band_covers_a_tilted_corner() {
+        let w = band(0.25);
+        let nn = |v: DVec3| v.normalize();
+        let rim = |n: DVec3, d: f64| RimPlane {
+            plane: Plane { n, d },
+            surface: 0,
+        };
+        let rec = PlaneRecord {
+            planes: vec![Plane {
+                n: DVec3::Z,
+                d: 0.0,
+            }],
+            combine: Combine::One,
+            rims: vec![
+                rim(nn(DVec3::new(0.0, -1.0, 0.35)), 0.0),
+                rim(nn(DVec3::new(-0.8, 0.6, -0.3)), 0.0),
+                rim(nn(DVec3::new(0.9, 0.5, 0.25)), 0.0005),
+            ],
+            rim_combine: vec![RimSide::Planes(Combine::Max3)],
+        };
+        let terms = band_terms(&rec, 0, w);
+        let mut inside = 0;
+        for i in 0..40 {
+            for j in 0..40 {
+                for k in 0..20 {
+                    let g = |a: i32, n: i32| 4.0 * w * (f64::from(a) / f64::from(n) - 0.5);
+                    let p = DVec3::new(g(i, 39), g(j, 39), g(k, 19));
+                    if rec.d_b(p) <= w * (1.0 - 1e-12) {
+                        inside += 1;
+                        assert!(
+                            terms.iter().any(|tm| term_holds(tm, p, 0.0)),
+                            "at {p}: accepted, not walked"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(inside > 1_000, "{inside} inside");
+    }
+
     /// An unread pair of rim lines gives both of its readings, in either order of the lines, and the certificate takes the
     /// corner: some of these tips, which no single reading of the finest cell gives (without the readings all of them
     /// end as an error), come out as a record. The records themselves are checked below.
@@ -4673,6 +4915,29 @@ pub(crate) mod tests {
         ]
     }
 
+    /// The Euclidean distance from `(u, v)` to the convex polygon `pc` (0 inside it), from its edges.
+    pub fn polygon_distance(pc: &[(f64, f64)], u: f64, v: f64) -> f64 {
+        let n = pc.len();
+        let mut inside_l = true;
+        let mut inside_r = true;
+        let mut best = f64::INFINITY;
+        for k in 0..n {
+            let a = glam::DVec2::new(pc[k].0, pc[k].1);
+            let e = glam::DVec2::new(pc[(k + 1) % n].0, pc[(k + 1) % n].1) - a;
+            let x = glam::DVec2::new(u, v) - a;
+            let cr = e.perp_dot(x);
+            inside_l &= cr >= 0.0;
+            inside_r &= cr <= 0.0;
+            let t = (x.dot(e) / e.length_squared()).clamp(0.0, 1.0);
+            best = best.min((x - e * t).length());
+        }
+        if inside_l || inside_r {
+            0.0
+        } else {
+            best
+        }
+    }
+
     /// The two faces of the quad a b c d, wound so their normal points along `want`.
     pub fn quad_to(a: DVec3, b: DVec3, c: DVec3, d: DVec3, want: DVec3) -> [Face; 2] {
         let f = quad(a, b, c, d);
@@ -4705,6 +4970,9 @@ pub(crate) mod tests {
     // complement), and its s (surface) or d_b (outline) on a grid of the cell is the closed form within the
     // quantisation bound. Whole-set convexity refuses a-c in all of them; without the chain inference the
     // cells split
+    /// The outline half compares `d_b` with the Euclidean distance to the sheet outside the outline: `d_b` rounds every
+    /// convex corner, so at (-0.08, 0.13) on the step it is hypot(0.08, 0.03) = 0.0854, where the chain's sharp combine
+    /// gave 0.08 (the expected value before the corners were rounded).
     #[test]
     fn steps_and_straddles_combine_by_their_chain_of_edges() {
         let (lo, hi) = (DVec3::new(-0.1, -0.1, -0.05), DVec3::new(0.1, 0.1, 0.15));
@@ -4811,8 +5079,18 @@ pub(crate) mod tests {
                             assert!(matches!(cb, Some(Combine::MinMax(..))), "{name}: {cb:?}");
                         }
                     }
+                    // oracle: on and inside the outline the chain's combine; outside it the Euclidean distance to the
+                    // sheet (the convex pieces above), as d_b rounds every convex corner
                     for x in grid(lo_r, hi_r) {
-                        let want = sign * form(x.x, x.y);
+                        let sharp = sign * form(x.x, x.y);
+                        let want = if sharp > 0.0 {
+                            pieces
+                                .iter()
+                                .map(|pc| polygon_distance(pc, x.x, x.y))
+                                .fold(f64::INFINITY, f64::min)
+                        } else {
+                            sharp
+                        };
                         assert!(
                             (r.d_b(x) - want).abs() <= QB,
                             "{name} outline flip {flip}: d_b({x}) = {} want {want}",
