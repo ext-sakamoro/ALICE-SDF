@@ -487,7 +487,7 @@ fn rim_pair(a: &Plane, b: &Plane, pi: f64, pj: f64) -> f64 {
     }
 }
 
-/// `d_b` over the rim planes `own` of one surface plane combined by `cb` (design note item 55, (A)): the combine with
+/// `d_b` over the rim planes `own` of one surface plane combined by `cb`: the combine with
 /// every convex pair rounded ([`rim_pair`]); on and inside the outline it is the combine itself. Outside the outline,
 /// when the rim planes contain the surface normal (the build makes each rim plane so, [`rim_plane`]; quantising its
 /// normal tilts it by at most the quantisation angle) it is the Euclidean distance to the outline: a `min` is the
@@ -2176,7 +2176,7 @@ const RIM_EDGE_SIDES: u32 = 16;
 /// Sides of a rim vertex's region ([`rim_regions`]).
 const RIM_VERTEX_SIDES: u32 = 8;
 
-/// Convex regions past the sheet's outline, each within `t` of the sheet (design note item 55, C2b).
+/// Convex regions past the sheet's outline, each within `t` of the sheet.
 ///
 /// A piece of the band a record accepts past its rim (`0 < d_b <= band`) lies beyond the rim edge, outside every face's
 /// shadow, and along a straight rim it runs past several faces: no single face holds all its vertices, so the shadow
