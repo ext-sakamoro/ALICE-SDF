@@ -21,10 +21,10 @@
 //!     Box::new(field),
 //!     Vec3Fix::ZERO,
 //!     QuatFix::IDENTITY,
-//! );
+//! )?;
 //!
 //! // Add to physics world
-//! world.add_sdf_collider(collider);
+//! world.add_sdf_collider(collider)?;
 //! ```
 //!
 //! # Performance
@@ -171,16 +171,17 @@ mod tests {
         let node = SdfNode::sphere(2.0);
         let field = sdf_to_physics_field(&node);
 
-        let collider = SdfCollider::new_static(Box::new(field), Vec3Fix::ZERO, QuatFix::IDENTITY);
+        let collider = SdfCollider::new_static(Box::new(field), Vec3Fix::ZERO, QuatFix::IDENTITY)
+            .expect("a compiled SDF field declares no walls");
 
         // Point inside sphere — should collide
         let point_inside = Vec3Fix::from_f32(0.5, 0.0, 0.0);
-        let result = collide_point_sdf(point_inside, &collider);
+        let result = collide_point_sdf(point_inside, &collider).expect("the field has no walls");
         assert!(result.is_some(), "Point inside should collide");
 
         // Point far outside sphere — should not collide
         let point_outside = Vec3Fix::from_f32(5.0, 0.0, 0.0);
-        let result2 = collide_point_sdf(point_outside, &collider);
+        let result2 = collide_point_sdf(point_outside, &collider).expect("the field has no walls");
         assert!(result2.is_none(), "Point outside should not collide");
     }
 
@@ -190,11 +191,12 @@ mod tests {
         let node = SdfNode::sphere(2.0).subtract(SdfNode::box3d(0.5, 0.5, 0.5));
         let field = sdf_to_physics_field(&node);
 
-        let collider = SdfCollider::new_static(Box::new(field), Vec3Fix::ZERO, QuatFix::IDENTITY);
+        let collider = SdfCollider::new_static(Box::new(field), Vec3Fix::ZERO, QuatFix::IDENTITY)
+            .expect("a compiled SDF field declares no walls");
 
         // Origin is inside the subtracted box — should be outside the CSG shape
         let origin = Vec3Fix::ZERO;
-        let result = collide_point_sdf(origin, &collider);
+        let result = collide_point_sdf(origin, &collider).expect("the field has no walls");
         assert!(
             result.is_none(),
             "Origin inside box hole should not collide"
@@ -202,7 +204,7 @@ mod tests {
 
         // Point on sphere shell (1.5, 0, 0) — inside the SDF
         let shell_point = Vec3Fix::from_f32(1.5, 0.0, 0.0);
-        let result2 = collide_point_sdf(shell_point, &collider);
+        let result2 = collide_point_sdf(shell_point, &collider).expect("the field has no walls");
         assert!(
             result2.is_some(),
             "Point inside sphere shell should collide"
@@ -228,16 +230,19 @@ mod tests {
         world.add_body(body);
 
         // Add SDF ground
-        world.add_sdf_collider(SdfCollider::new_static(
-            Box::new(field),
-            Vec3Fix::ZERO,
-            QuatFix::IDENTITY,
-        ));
+        world
+            .add_sdf_collider(
+                SdfCollider::new_static(Box::new(field), Vec3Fix::ZERO, QuatFix::IDENTITY)
+                    .expect("a compiled SDF field declares no walls"),
+            )
+            .expect("the collider covers every body");
 
         // Simulate
         let dt = Fix128::from_f32(1.0 / 60.0);
         for _ in 0..120 {
-            world.step(dt);
+            world
+                .step(dt)
+                .expect("a step of this scene is never refused");
         }
 
         // Body should be near ground
