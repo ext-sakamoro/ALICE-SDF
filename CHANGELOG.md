@@ -95,6 +95,7 @@ For releases prior to v1.5.0 (v0.1.0 – v1.3.0), see [CHANGELOG-history.md](CHA
 - `MeshBvh::closest_triangle(point) -> Option<(usize, Vec3, Vec3)>`: 最寄りの三角形の入力の index (`indices` の 3 個ずつの位置)・重心座標・点を返す 点は `closest_point` と同じ bits、同じ距離の三角形は index の小さい方、空の mesh と有限でない点は `None` 面積 0 の三角形は 3 辺の最寄り `BvhTriangle::closest_point_barycentric` も公開した (`BvhTriangle::closest_point` の bits は変わらない)
 
 ### Changed
+- 依存: alice-physics の要求を `6` から `>=6, <8` に広げ、6 と 7 の両方を受ける Cargo.lock は 6.0.0 のまま動かさない
 - 依存: Cargo.lock の alice-physics と alice-physics-core を 6.0.0 (ALICE-Physics main b909a796) に進める (他の行は動かさない)
 - `sim_bridge` は alice-physics 6.0 に合わせる: `SimulatedSdf::new` / `SimulatedSdf::from_arc` / `simulate_sdf` / `attach_physics` は `Result<_, WalledFieldRefusal>` を返す (`ModifiedSdf::new` が壁を宣言する場を拒否するようになったため、拒否を呼び出し側に返す compile した SDF の場は壁を宣言しないので実際には拒否されない) `gpu_mesh_with_physics` の error は `GpuPhysicsError` (`Gpu` / `Walled`) 破壊的変更 alice-physics の要求は `"6"` にする (6.0 で入った `Result` を使うので 4 と 5 では build できない)
 - 入れ子の crate (`bindings/bevy/alice-sdf-bevy` / `bindings/openxr` / `ci/gpu-slot-guard-consumer` / `fuzz` / `mobile/uniffi-wrapper` / `scripts/clippy-lib-canary` / `server`) も Cargo.lock を追跡する lock が無いと alice-* の git 依存を main の先端で解決し、上流の major で落ちる 各 lock は root の Cargo.lock から作り、git 依存の rev は root と同じ
