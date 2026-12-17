@@ -2,7 +2,10 @@
 """aspl_count.py <mode> <semantics id hex> <file.aspl>...: an independent reader of the plane-record sidecar (ASPL).
 
 Written from the format text (the module doc of src/sheet_field/plane_file.rs), not from the Rust reader, so that a
-comparison with the crate checks both. It decodes no plane: every check is on the bytes. Standard library only.
+comparison with the crate checks both. The text names three things it does not define, and those come from
+src/sheet_field/plane_cell.rs: D_MAX = 6, MAX_RIMS = 3, and which octahedral codes are canonical (a code on the map's
+edge, 0 or 4095 in one coordinate, only with the other at 2048 or above). It decodes no plane: every check is on the
+bytes. Standard library only.
 Run by tests/test_sheet_field_plane_file_second_reader.rs.
 
 Modes:
@@ -171,7 +174,7 @@ def parse(b, ids):
     st['sheets'] = sheets
     for s in range(sheets):
         i0 = r.o
-        r.take(32, 'level-index digest')
+        digest = r.take(32, 'level-index digest').hex()
         levels = r.u32('levels')
         st['levels'] += levels
         running, places = 0, []
@@ -208,7 +211,7 @@ def parse(b, ids):
                 refuse(f'(k) sheet {s}: offset[{i}] = {offs[i]} after {offs[i - 1]}')
         if cells and offs[-1] >= nstream:
             refuse(f'(k) sheet {s}: last offset {offs[-1]} not below the stream bytes {nstream}')
-        st['records'].append(f'SHEET {levels}')
+        st['records'].append(f'SHEET {levels} {digest}')
         base = r.o
         r.take(nstream, 'node stream')
         for i in range(cells):
