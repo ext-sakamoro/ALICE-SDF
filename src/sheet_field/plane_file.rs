@@ -18,12 +18,16 @@
 //!   [`MAX_RIMS`] in bits 2-3, bits 4-7 zero), 5 bytes per surface plane then per rim plane (`qx | qy << 12` in 3
 //!   bytes, the canonical octahedral code, then the `u16` offset code), the combine byte, one rim-combine byte per
 //!   surface plane, one pairing byte per rim plane (its surface plane, non-decreasing).
+//! - Limits: a split node is at depth 5 at most, the cell's root being depth 0 ([`D_MAX`] = 6 is the deepest leaf); a
+//!   leaf has at most [`MAX_RIMS`] = 3 rim planes over all its surface planes. The canonical octahedral code
+//!   ([`oct_code_is_canonical`]): `qx` and `qy` are 0 to 4095, and where one of them is 0 or 4095 (the map's edge, on
+//!   which two mirrored codes are one normal) the other is 2048 or above.
 //! - Combine code (5 bits): bits 0-2 kind (0 `p0`, 1 max2, 2 min2, 3 max3, 4 min3, 5 `max(pa, min(pb, pc))`, 6
 //!   `min(pa, max(pb, pc))`), bits 3-4 `a` for kinds 5-6, `(b, c)` the other two indices ascending. The combine byte is
 //!   the code with bits 5-7 zero. A rim-combine byte: bits 0-1 the side (0 inside, 1 outside, 2 planes), bits 2-6 the
 //!   code of the combine over that plane's rim planes when the side is planes, else zero, bit 7 zero.
 //!
-//! Evaluation precision (version 1): a record is evaluated in f64 (`Plane::eval`, `PlaneRecord::s`), and the build's
+//! Evaluation precision (version 1): a record is evaluated in f64 (`Plane::eval`, `PlaneRecord::s`), and the
 //! build counts the ratio of each record's f64 evaluation error bound to m(h) / 4 (`JunctionCounts::eval_floor_ratio`,
 //! a count, not a gate); below 1 the margin holds that error. A
 //! reader that evaluates records in f32 is outside this version's contract: its error at part coordinates exceeds m(h)
