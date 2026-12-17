@@ -6,12 +6,12 @@ _Generated from `tests/*.rs` (no timestamp: the file changes only when its conte
 
 | Category | Count |
 |----------|-------|
-| 🟢 Not ignored | 1600 |
+| 🟢 Not ignored | 1602 |
 | 🔴 Red by design | 7 |
 | ⏱ Gated (runtime / diagnostic / manual) | 10 |
 | ⚪ Pending (bare `#[ignore]`) | 0 |
 | 🟠 Known defect in one arm (the test runs) | 2 |
-| **Total** | **1617** |
+| **Total** | **1619** |
 
 `Not ignored` means only that the test carries no `#[ignore]`: this report does not run it.
 CI's `cargo test` is what says whether it passes.
@@ -55,7 +55,7 @@ Run them with `python3 scripts/run_ignored.py` or `cargo test --release -- --ign
 - `this_crate_writes_what_the_alembic_library_writes_for_the_same_mesh` (test_alembic_oracle.rs) — needs the Alembic library programs of tests/oracle (the alembic-oracle CI job)
 - `write_bincode1_fixtures` (test_bincode1_fixtures.rs) — writes tests/fixtures/bincode1; run only to capture
 
-## 🟢 Not ignored (1600)
+## 🟢 Not ignored (1602)
 
 Per-file counts (the test names are in `tests/`):
 
@@ -78,8 +78,8 @@ Per-file counts (the test names are in `tests/`):
 | `test_validity_gap.rs` | 18 |
 | `test_validity_verdict.rs` | 18 |
 | `test_shader_text_provenance.rs` | 17 |
+| `sdf_semantics_id.rs` | 16 |
 | `test_mesh_winding.rs` | 16 |
-| `sdf_semantics_id.rs` | 15 |
 | `test_compiled_bytecode_oracle.rs` | 15 |
 | `test_io_round_trip.rs` | 15 |
 | `test_repeat_cells_oracle.rs` | 15 |
@@ -189,6 +189,7 @@ Per-file counts (the test names are in `tests/`):
 | `test_sheet_field_nearest.rs` | 5 |
 | `test_sheet_field_resume.rs` | 5 |
 | `test_sheet_field_work_budget.rs` | 5 |
+| `test_smooth_stack_shader.rs` | 5 |
 | `test_step_export_oracle.rs` | 5 |
 | `test_unordered_no_iteration.rs` | 5 |
 | `transpile_deep_nest.rs` | 5 |
@@ -216,7 +217,6 @@ Per-file counts (the test names are in `tests/`):
 | `test_sheet_field_decided.rs` | 4 |
 | `test_sheet_field_gpu_parity.rs` | 4 |
 | `test_sheet_field_rim.rs` | 4 |
-| `test_smooth_stack_shader.rs` | 4 |
 | `test_soa_oracle.rs` | 4 |
 | `test_soft_shadow_glsl_parity.rs` | 4 |
 | `test_svo_query_oracle.rs` | 4 |
