@@ -6,12 +6,12 @@ _Generated from `tests/*.rs` (no timestamp: the file changes only when its conte
 
 | Category | Count |
 |----------|-------|
-| 🟢 Not ignored | 1677 |
+| 🟢 Not ignored | 1678 |
 | 🔴 Red by design | 8 |
 | ⏱ Gated (runtime / diagnostic / manual) | 11 |
 | ⚪ Pending (bare `#[ignore]`) | 0 |
 | 🟠 Known defect in one arm (the test runs) | 2 |
-| **Total** | **1696** |
+| **Total** | **1697** |
 
 `Not ignored` means only that the test carries no `#[ignore]`: this report does not run it.
 CI's `cargo test` is what says whether it passes.
@@ -57,7 +57,7 @@ Run them with `python3 scripts/run_ignored.py` or `cargo test --release -- --ign
 - `this_crate_writes_what_the_alembic_library_writes_for_the_same_mesh` (test_alembic_oracle.rs) — needs the Alembic library programs of tests/oracle (the alembic-oracle CI job)
 - `write_bincode1_fixtures` (test_bincode1_fixtures.rs) — writes tests/fixtures/bincode1; run only to capture
 
-## 🟢 Not ignored (1677)
+## 🟢 Not ignored (1678)
 
 Per-file counts (the test names are in `tests/`):
 
@@ -221,6 +221,7 @@ Per-file counts (the test names are in `tests/`):
 | `test_section_stack_shader_oracle.rs` | 4 |
 | `test_sheet_field_decided.rs` | 4 |
 | `test_sheet_field_gpu_parity.rs` | 4 |
+| `test_sheet_field_plane_curved.rs` | 4 |
 | `test_sheet_field_plane_file_second_reader.rs` | 4 |
 | `test_sheet_field_plane_lol.rs` | 4 |
 | `test_sheet_field_plane_parity.rs` | 4 |
@@ -256,7 +257,6 @@ Per-file counts (the test names are in `tests/`):
 | `test_sheet_field_bvh_oracle.rs` | 3 |
 | `test_sheet_field_live_bound.rs` | 3 |
 | `test_sheet_field_plane_certificate.rs` | 3 |
-| `test_sheet_field_plane_curved.rs` | 3 |
 | `test_validity_small_features.rs` | 3 |
 | `float_environment.rs` | 2 |
 | `noise_shader_validate.rs` | 2 |

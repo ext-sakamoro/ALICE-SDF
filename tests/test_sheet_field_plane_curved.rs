@@ -9,8 +9,9 @@
 //! that span `κh²/8` from below `position_bound(h)` to above `0.01`; per scene and per cover the test counts the
 //! flagged cells, the records by plane count, the splits, the deepest split, the error leaves, the record bytes and the
 //! build time. The gate: every error leaf on either cover is the named refusal of an apex (a record holds at most
-//! `MAX_PLANES` planes, so 4 or more faces meeting at a mesh vertex have none) at or within one leaf edge of a mesh
-//! vertex, no error for any other reason, every ASKC s cell also an S1 s cell, cells built on both.
+//! `MAX_PLANES` planes, so a mesh vertex whose faces lie on 4 or more planes has none) in a leaf of the finest size, at
+//! or within one leaf edge of such a vertex, no error for any other reason, no more of them than the last count, every
+//! ASKC s cell also an S1 s cell, cells built on both. A box both covers flag is built once and counted under each.
 
 // the build time is measured with the wall clock (reported only, never compared)
 #![allow(clippy::disallowed_methods)]
@@ -21,7 +22,7 @@ use alice_sdf::sheet_field::build::{level_from_fn, sheet};
 use alice_sdf::sheet_field::kink::KinkSheet;
 use alice_sdf::sheet_field::kink_build::{record_s_cell_boxes, s_cell_boxes, SheetGeom};
 use alice_sdf::sheet_field::plane_cell::{
-    build_cell_counted, child_box, position_bound, Built, Face, RimSeg, D_MAX, MAX_PLANES,
+    build_cell_counted, child_box, position_bound, Built, Face, RimSeg, D_MAX,
 };
 use alice_sdf::sheet_field::plane_file::sheet_faces;
 use glam::{DVec3, Vec3};
@@ -110,6 +111,33 @@ struct Tally {
     error_leaves: Vec<ErrorLeaf>,
 }
 
+/// The edge of a finest leaf: six splits of a cell of 0.3. A literal, so a smaller `D_MAX` or a build that gives up
+/// early does not widen the rule.
+const FINEST: f64 = H as f64 / 64.0;
+
+/// The mesh vertices whose own faces lie on more than 3 planes, the most a record holds (two faces share a plane when
+/// their unit normals differ by rounding only).
+fn apex_vertices((verts, faces, _): &Mesh) -> Vec<DVec3> {
+    let p = |i: u32| verts[i as usize];
+    let mut normals = vec![Vec::<DVec3>::new(); verts.len()];
+    for t in faces {
+        let n = (p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0])).normalize();
+        for &i in t {
+            let own = &mut normals[i as usize];
+            if own.iter().all(|m| (*m - n).length() > 1e-9) {
+                own.push(n);
+            }
+        }
+    }
+    let many = |(_, own): &(&DVec3, &Vec<DVec3>)| own.len() > 3;
+    verts
+        .iter()
+        .zip(&normals)
+        .filter(many)
+        .map(|(v, _)| *v)
+        .collect()
+}
+
 /// One error leaf: its box and the builder's reason.
 #[derive(Clone, Debug)]
 struct ErrorLeaf {
@@ -119,7 +147,7 @@ struct ErrorLeaf {
 }
 
 impl ErrorLeaf {
-    /// The distance from the box to the nearest mesh vertex, in leaf edges (0: the box holds one).
+    /// The distance from the box to the nearest of `verts`, in leaf edges (0: the box holds one).
     fn vertex_distance(&self, verts: &[DVec3]) -> f64 {
         verts
             .iter()
@@ -128,15 +156,18 @@ impl ErrorLeaf {
             / (self.hi - self.lo).max_element()
     }
 
-    /// Whether this is the one refusal a smooth mesh may leave: "apex: k planes" with k over `MAX_PLANES`, at or
-    /// within one leaf edge of a mesh vertex.
-    fn is_apex_at_a_vertex(&self, verts: &[DVec3]) -> bool {
+    /// Whether this is the one refusal a smooth mesh may leave: "apex: k planes" with k over 3, in a leaf of the finest
+    /// size, at or within one leaf edge of one of the mesh's [`apex_vertices`].
+    fn is_apex_at_a_vertex(&self, apexes: &[DVec3]) -> bool {
+        let edge = (self.hi - self.lo).max_element();
         let planes = self
             .reason
             .strip_prefix("apex: ")
             .and_then(|r| r.strip_suffix(" planes"))
             .and_then(|k| k.parse::<usize>().ok());
-        planes.is_some_and(|k| k > MAX_PLANES) && self.vertex_distance(verts) <= 1.0
+        planes.is_some_and(|k| k > 3)
+            && (edge / FINEST - 1.0).abs() <= 1e-9
+            && self.vertex_distance(apexes) <= 1.0
     }
 }
 
@@ -173,53 +204,97 @@ impl Tally {
             }
         }
     }
+
+    /// Count another box's tree too.
+    fn add(&mut self, o: &Self) {
+        self.cells += o.cells;
+        self.records += o.records;
+        for (a, b) in self.by_planes.iter_mut().zip(o.by_planes) {
+            *a += b;
+        }
+        self.splits += o.splits;
+        self.deepest = self.deepest.max(o.deepest);
+        self.errors += o.errors;
+        self.bytes += o.bytes;
+        self.error_leaves.extend_from_slice(&o.error_leaves);
+    }
 }
 
-/// Build a record in every box (the faces and rim segments meeting it, as the ASPL writer gathers them).
-fn build_boxes(boxes: &[(DVec3, f64)], faces: &[Face], segs: &[RimSeg]) -> (Tally, f64) {
-    let t0 = Instant::now();
-    let mut t = Tally::default();
-    for &(lo, size) in boxes {
-        let hi = lo + DVec3::splat(size);
-        let near: Vec<Face> = faces
-            .iter()
-            .filter(|f| {
-                let mn = f.v[0].min(f.v[1]).min(f.v[2]);
-                let mx = f.v[0].max(f.v[1]).max(f.v[2]);
-                mn.cmple(hi).all() && mx.cmpge(lo).all()
+/// Build a record in one box (the faces and rim segments meeting it, as the ASPL writer gathers them).
+fn build_box((lo, size): (DVec3, f64), faces: &[Face], segs: &[RimSeg]) -> Tally {
+    let hi = lo + DVec3::splat(size);
+    let near: Vec<Face> = faces
+        .iter()
+        .filter(|f| {
+            let mn = f.v[0].min(f.v[1]).min(f.v[2]);
+            let mx = f.v[0].max(f.v[1]).max(f.v[2]);
+            mn.cmple(hi).all() && mx.cmpge(lo).all()
+        })
+        .copied()
+        .collect();
+    let rs: Vec<RimSeg> = segs
+        .iter()
+        .filter(|r| r.a.min(r.b).cmple(hi).all() && r.a.max(r.b).cmpge(lo).all())
+        .copied()
+        .collect();
+    let mut t = Tally {
+        cells: 1,
+        ..Tally::default()
+    };
+    let built = build_cell_counted(&near, &rs, lo, hi, 0, D_MAX).0;
+    t.walk(&built, lo, hi, 0);
+    t
+}
+
+/// Every distinct box of the covers built once, on all cores: each box's tally under its key.
+fn build_boxes(
+    covers: [&[(DVec3, f64)]; 2],
+    faces: &[Face],
+    segs: &[RimSeg],
+) -> std::collections::BTreeMap<BoxKey, Tally> {
+    let boxes: std::collections::BTreeMap<BoxKey, (DVec3, f64)> = covers
+        .iter()
+        .flat_map(|c| c.iter())
+        .map(|b| (box_key(b), *b))
+        .collect();
+    let boxes: Vec<_> = boxes.into_iter().collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..threads)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut own = Vec::new();
+                    while let Some((key, b)) =
+                        boxes.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                    {
+                        own.push((*key, build_box(*b, faces, segs)));
+                    }
+                    own
+                })
             })
-            .copied()
             .collect();
-        let rs: Vec<RimSeg> = segs
-            .iter()
-            .filter(|r| r.a.min(r.b).cmple(hi).all() && r.a.max(r.b).cmpge(lo).all())
-            .copied()
-            .collect();
-        t.cells += 1;
-        t.walk(
-            &build_cell_counted(&near, &rs, lo, hi, 0, D_MAX).0,
-            lo,
-            hi,
-            0,
-        );
-    }
-    (t, t0.elapsed().as_secs_f64())
+        handles
+            .into_iter()
+            .flat_map(|w| w.join().expect("a box build"))
+            .collect()
+    })
 }
 
 /// The boxes of a cover as exact keys (lower corner and size bits): both covers come from one level index, so a cell
 /// both flag has the same key in each.
-type BoxKeys = std::collections::BTreeSet<([u64; 3], u64)>;
+type BoxKey = ([u64; 3], u64);
+type BoxKeys = std::collections::BTreeSet<BoxKey>;
+
+fn box_key((lo, h): &(DVec3, f64)) -> BoxKey {
+    (
+        [lo.x.to_bits(), lo.y.to_bits(), lo.z.to_bits()],
+        h.to_bits(),
+    )
+}
 
 fn box_keys(boxes: &[(DVec3, f64)]) -> BoxKeys {
-    boxes
-        .iter()
-        .map(|(lo, h)| {
-            (
-                [lo.x.to_bits(), lo.y.to_bits(), lo.z.to_bits()],
-                h.to_bits(),
-            )
-        })
-        .collect()
+    boxes.iter().map(box_key).collect()
 }
 
 /// One scene measured under both covers: (surface cells, the S1 tally and boxes, the ASKC tally and boxes); the build
@@ -257,21 +332,37 @@ fn measure(kind: &str, r: f64, mesh: &Mesh) -> (usize, (Tally, BoxKeys), (Tally,
         record_s_cell_boxes(&geom, &sh),
         s_cell_boxes(&geom, &sh, EPS_ASKC),
     );
-    let (t1, dt1) = build_boxes(&b1, &faces, &rsegs);
-    let (t0, dt0) = build_boxes(&b0, &faces, &rsegs);
+    let start = Instant::now();
+    let built = build_boxes([&b1, &b0], &faces, &rsegs);
+    let seconds = start.elapsed().as_secs_f64();
+    let tally = |cover: &[(DVec3, f64)]| {
+        let mut t = Tally::default();
+        for b in cover {
+            t.add(&built[&box_key(b)]);
+        }
+        t
+    };
+    let (t1, t0) = (tally(&b1), tally(&b0));
     let kh = f64::from(H) * f64::from(H) / r / 8.0;
     println!(
         "curved {kind} R {r} (kh^2/8 {kh:.2e}, pb {pb:.2e}): surface cells {surface}; \
-         S1 cells {} records {} by planes {:?} splits {} deepest {} errors {} bytes {} {:.2}s; \
-         eps {EPS_ASKC} cells {} records {} by planes {:?} splits {} deepest {} errors {} bytes {} {:.2}s",
-        t1.cells, t1.records, &t1.by_planes[1..], t1.splits, t1.deepest, t1.errors, t1.bytes, dt1,
-        t0.cells, t0.records, &t0.by_planes[1..], t0.splits, t0.deepest, t0.errors, t0.bytes, dt0,
+         S1 cells {} records {} by planes {:?} splits {} deepest {} errors {} bytes {}; \
+         eps {EPS_ASKC} cells {} records {} by planes {:?} splits {} deepest {} errors {} bytes {}; \
+         {} boxes built in {seconds:.2}s",
+        t1.cells, t1.records, &t1.by_planes[1..], t1.splits, t1.deepest, t1.errors, t1.bytes,
+        t0.cells, t0.records, &t0.by_planes[1..], t0.splits, t0.deepest, t0.errors, t0.bytes, built.len(),
+    );
+    let apexes = apex_vertices(mesh);
+    println!(
+        "  vertices with faces on more than 3 planes ({kind} R {r}): {} of {}",
+        apexes.len(),
+        v.len()
     );
     for e in t1.error_leaves.iter().chain(&t0.error_leaves) {
         println!(
-            "  error leaf ({kind} R {r}): {}, nearest mesh vertex {:.3} leaf edges away",
+            "  error leaf ({kind} R {r}): {}, nearest such vertex {:.3} leaf edges away",
             e.reason,
-            e.vertex_distance(v)
+            e.vertex_distance(&apexes)
         );
     }
     (surface, (t1, box_keys(&b1)), (t0, box_keys(&b0)))
@@ -279,12 +370,13 @@ fn measure(kind: &str, r: f64, mesh: &Mesh) -> (usize, (Tally, BoxKeys), (Tally,
 
 /// The sweep: per scene, every error leaf is an apex refusal at a mesh vertex, S1 covers every cell the ASKC cover does
 /// (the sets, not only the counts), S1 flags cells the ASKC cover leaves out where only S1 can (R >= 20, below), and
-/// cells are built.
-fn sweep(scenes: &[(&str, f64, Mesh)]) {
+/// cells are built. Each scene carries the most error leaves one cover may leave: the last measured count, not a
+/// derived value, and it may only fall (`None`: the count is printed only).
+fn sweep(scenes: &[(&str, f64, Mesh, Option<usize>)]) {
     let mut other = Vec::new();
     let mut compared = [0usize; 2];
     let mut rows = Vec::new();
-    for (kind, r, mesh) in scenes {
+    for (kind, r, mesh, most) in scenes {
         let (surface, (t1, k1), (t0, k0)) = measure(kind, *r, mesh);
         // the records' bound pb(h) is below eps, so every ASKC s cell is an S1 s cell: the ASKC set is a subset
         let missing = k0.difference(&k1).count();
@@ -309,8 +401,17 @@ fn sweep(scenes: &[(&str, f64, Mesh)]) {
                 k0.len()
             );
         }
+        let apexes = apex_vertices(mesh);
+        for (cover, t) in [("S1", &t1), ("eps", &t0)] {
+            if most.is_some_and(|m| t.errors > m) {
+                other.push(format!(
+                    "{kind} R {r}: {} error leaves on the {cover} cover, at most {most:?}",
+                    t.errors
+                ));
+            }
+        }
         for e in t1.error_leaves.iter().chain(&t0.error_leaves) {
-            if !e.is_apex_at_a_vertex(&mesh.0) {
+            if !e.is_apex_at_a_vertex(&apexes) {
                 other.push(format!("{kind} R {r}: {}", e.reason));
             }
         }
@@ -325,35 +426,53 @@ fn sweep(scenes: &[(&str, f64, Mesh)]) {
     );
     assert!(
         other.is_empty(),
-        "{} error leaves are not apex refusals at a mesh vertex: {other:?}",
+        "{} findings (an error leaf that is no apex refusal at a vertex, or too many): {other:?}",
         other.len()
     );
 }
 
-// the rule of the sweep refuses every other error: another reason at a vertex, an apex no record limit explains, and an
-// apex refusal away from every vertex
+// the rule of the sweep refuses every other error: another reason at a vertex, an apex a record could hold, an apex
+// refusal away from every vertex, and one in a leaf coarser than the finest
 #[test]
 fn only_an_apex_refusal_at_a_mesh_vertex_is_allowed() {
-    let verts = [DVec3::new(0.5, 0.5, 0.5)];
-    let leaf = |x: f64, reason: &str| ErrorLeaf {
-        lo: DVec3::new(x, 0.0, 0.0),
-        hi: DVec3::new(x + 1.0, 1.0, 1.0),
+    let apexes = [DVec3::splat(0.5 * FINEST)];
+    let leaf = |x: f64, edge: f64, reason: &str| ErrorLeaf {
+        lo: DVec3::new(x * FINEST, 0.0, 0.0),
+        hi: DVec3::new((x + edge) * FINEST, edge * FINEST, edge * FINEST),
         reason: reason.to_string(),
     };
-    for (x, reason, allowed) in [
-        (0.0, "apex: 4 planes", true),
-        (1.25, "apex: 5 planes", true),
-        (1.75, "apex: 4 planes", false),
-        (0.0, "apex: 3 planes", false),
-        (0.0, "apex", false),
-        (0.0, "coverage: a facet is outside its plane's part", false),
-        (0.0, "extra zero set: plane 0", false),
+    for (x, edge, reason, allowed) in [
+        (0.0, 1.0, "apex: 4 planes", true),
+        (1.25, 1.0, "apex: 5 planes", true),
+        (1.75, 1.0, "apex: 4 planes", false),
+        (0.0, 2.0, "apex: 4 planes", false),
+        (0.0, 8.0, "apex: 4 planes", false),
+        (0.0, 1.0, "apex: 3 planes", false),
+        (0.0, 1.0, "apex", false),
+        (
+            0.0,
+            1.0,
+            "coverage: a facet is outside its plane's part",
+            false,
+        ),
+        (0.0, 1.0, "extra zero set: plane 0", false),
     ] {
         assert_eq!(
-            leaf(x, reason).is_apex_at_a_vertex(&verts),
+            leaf(x, edge, reason).is_apex_at_a_vertex(&apexes),
             allowed,
-            "{reason} at x {x}"
+            "{reason} at x {x}, edge {edge}"
         );
+    }
+    // no mesh vertex with faces on 4 planes, no apex refusal
+    assert!(!leaf(0.0, 1.0, "apex: 4 planes").is_apex_at_a_vertex(&[]));
+}
+
+// a cylinder's faces at a vertex lie on 2 planes at most; most of a sphere's inner vertices have 4 or more
+#[test]
+fn apex_vertices_are_counted_from_the_mesh() {
+    for r in [0.5f64, 2.0, 20.0] {
+        assert_eq!(apex_vertices(&cylinder(r, 1.2, 0.6)).len(), 0, "R {r}");
+        assert!(!apex_vertices(&sphere(r, 0.3)).is_empty(), "R {r}");
     }
 }
 
@@ -363,8 +482,9 @@ fn only_an_apex_refusal_at_a_mesh_vertex_is_allowed() {
 fn records_on_curved_patches_against_the_askc_cover() {
     let mut scenes = Vec::new();
     for r in [0.5f64, 2.0, 20.0] {
-        scenes.push(("cylinder", r, cylinder(r, 1.2, 0.6)));
-        scenes.push(("sphere", r, sphere(r, 0.3)));
+        scenes.push(("cylinder", r, cylinder(r, 1.2, 0.6), Some(0)));
+        let most = if r < 1.0 { 38 } else { 0 };
+        scenes.push(("sphere", r, sphere(r, 0.3), Some(most)));
     }
     sweep(&scenes);
 }
@@ -376,15 +496,15 @@ fn records_on_curved_patches_against_the_askc_cover() {
 fn records_on_curved_patches_full_sweep() {
     let mut scenes = Vec::new();
     for r in [0.5f64, 1.0, 2.0, 5.0, 20.0] {
-        scenes.push(("cylinder", r, cylinder(r, 3.0, 0.9)));
-        scenes.push(("sphere", r, sphere(r, 0.9)));
+        scenes.push(("cylinder", r, cylinder(r, 3.0, 0.9), None));
+        scenes.push(("sphere", r, sphere(r, 0.9), None));
     }
-    scenes.push(("cylinder", 0.2, cylinder(0.2, 3.0, 0.9)));
+    scenes.push(("cylinder", 0.2, cylinder(0.2, 3.0, 0.9), None));
     sweep(&scenes);
 }
 
 // a sphere cap narrower than one cell (R 0.2 at h 0.3, kh about 1.5): apex refusals at its mesh vertices only
 #[test]
 fn a_cap_narrower_than_a_cell_leaves_only_apex_refusals() {
-    sweep(&[("sphere", 0.2, sphere(0.2, 0.9))]);
+    sweep(&[("sphere", 0.2, sphere(0.2, 0.9), Some(12))]);
 }
