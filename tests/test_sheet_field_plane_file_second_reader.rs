@@ -1,5 +1,5 @@
-//! The ASPL plane record sidecar against a second reader. `tests/oracles/aspl_count.py` is written from the format text
-//! and shares no code with the crate. The crate builds records on synthetic scenes and writes them; the script reads the
+//! The ASPL plane record sidecar against a second reader. `tests/oracles/aspl_count.py` shares no code with the crate
+//! and is written from the format text, except for what that text names without defining (its docstring lists them). The crate builds records on synthetic scenes and writes them; the script reads the
 //! file, and every sheet, cell, split and leaf it finds must be the one the crate held in memory. The two must also
 //! agree on which damaged copies of a file are refused. Plane values are not compared here: the codes are.
 
@@ -8,6 +8,7 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::process::Command;
 
+use alice_sdf::provenance::{Provenance, StoredForm};
 use alice_sdf::sheet_field::build::{level_from_fn, sheet};
 use alice_sdf::sheet_field::kink::KinkSheet;
 use alice_sdf::sheet_field::kink_build::SheetGeom;
@@ -15,7 +16,7 @@ use alice_sdf::sheet_field::plane_cell::{
     build_cell_counted, Combine, Face, RimSeg, RimSide, D_MAX,
 };
 use alice_sdf::sheet_field::plane_file::{
-    sheet_cells, write_aspl, AsplBrick, AsplFile, AsplSheet, CellTree,
+    sheet_cells, write_aspl, AsplBrick, AsplFile, AsplSheet, CellTree, LeafCodes,
 };
 use glam::{DVec3, Vec3};
 
@@ -268,6 +269,57 @@ fn placed(cells: Vec<(u32, usize, CellTree)>) -> AsplSheet {
     }
 }
 
+/// A leaf of the given combine whose surface planes have the given sides, each with the number of rim planes its
+/// combine takes. No geometry: the codes are distinct canonical values, one of them on the octahedral map's edge.
+fn leaf(combine: Combine, rim_combine: &[RimSide]) -> CellTree {
+    let code = |i: usize| match i {
+        0 => [4095, 3000, 7],
+        _ => [
+            700 + 301 * i as u16,
+            2900 - 403 * i as u16,
+            65_535 - 259 * i as u16,
+        ],
+    };
+    let mut pairing = Vec::new();
+    for (i, side) in rim_combine.iter().enumerate() {
+        let k = match side {
+            RimSide::Planes(Combine::One) => 1,
+            RimSide::Planes(Combine::Max2 | Combine::Min2) => 2,
+            RimSide::Planes(_) => 3,
+            _ => 0,
+        };
+        pairing.extend(vec![i as u8; k]);
+    }
+    let n = rim_combine.len();
+    CellTree::Leaf(LeafCodes {
+        surface: (0..n).map(code).collect(),
+        rims: (n..n + pairing.len()).map(code).collect(),
+        combine,
+        rim_combine: rim_combine.to_vec(),
+        pairing,
+    })
+}
+
+/// Leaves with 1 to 3 rim planes: every rim combine, and the pairings the sheet scenes do not make.
+fn leaves_with_rims() -> Vec<CellTree> {
+    use Combine::{Max2, Max3, MaxMin, Min2, Min3, MinMax, One};
+    use RimSide::{Inside, Outside, Planes};
+    let mut v: Vec<CellTree> = [Max2, Min2, Max3, Min3]
+        .into_iter()
+        .chain([(0, 1, 2), (1, 0, 2), (2, 0, 1)].map(|(a, b, c)| MaxMin(a, b, c)))
+        .chain([(0, 1, 2), (1, 0, 2), (2, 0, 1)].map(|(a, b, c)| MinMax(a, b, c)))
+        .map(|c| leaf(One, &[Planes(c)]))
+        .collect();
+    v.extend([
+        leaf(Max2, &[Planes(Max2), Planes(One)]), // pairing 0 0 1
+        leaf(Min2, &[Planes(One), Planes(Min2)]), // 0 1 1
+        leaf(Max2, &[Inside, Planes(MinMax(2, 0, 1))]), // 1 1 1
+        leaf(MaxMin(1, 0, 2), &[Planes(One), Planes(One), Planes(One)]), // 0 1 2
+        leaf(Min3, &[Planes(One), Outside, Planes(Max2)]), // 0 2 2
+    ]);
+    v
+}
+
 fn combine_name(c: Combine) -> String {
     match c {
         Combine::One => "0".into(),
@@ -325,7 +377,7 @@ fn tree_lines(t: &CellTree, depth: usize, out: &mut String, seen: &mut Reached) 
 fn lines(sheets: &[AsplSheet], seen: &mut Reached) -> String {
     let mut out = String::new();
     for s in sheets {
-        writeln!(out, "SHEET {}", s.levels.len()).expect("string");
+        writeln!(out, "SHEET {} {}", s.levels.len(), hex(&s.digest)).expect("string");
         for (li, lv) in s.levels.iter().enumerate() {
             for b in lv {
                 let at = (0..512).filter(|c| b.mask[c / 32] >> (c % 32) & 1 == 1);
@@ -345,16 +397,20 @@ fn written(sheets: &[AsplSheet]) -> Vec<u8> {
     b
 }
 
-/// The script's standard output on `bytes`.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().fold(String::new(), |mut s, b| {
+        write!(s, "{b:02x}").expect("string");
+        s
+    })
+}
+
+/// The script's standard output on `bytes`, which it must find under this crate's identifier for the form.
 fn second_reader(mode: &str, name: &str, bytes: &[u8]) -> String {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let file =
         PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("second_reader_{name}.aspl"));
     std::fs::write(&file, bytes).expect("write the file");
-    let id: String = bytes[8..40].iter().fold(String::new(), |mut s, b| {
-        write!(s, "{b:02x}").expect("string");
-        s
-    });
+    let id = hex(&Provenance::sdf().slot_for(StoredForm::PlaneRecords));
     let script = root.join("tests/oracles/aspl_count.py");
     let run = |python: &str| {
         Command::new(python)
@@ -422,9 +478,16 @@ fn a_reader_written_from_the_format_text_finds_the_same_records() {
     ));
     sheets.push(placed(vec![(2, 511, past_the_rim())]));
     sheets.push(placed(deep));
+    let rims = leaves_with_rims();
+    sheets.push(placed(
+        (0..).zip(rims).map(|(c, t)| (9, 3 * c, t)).collect(),
+    ));
     let mut seen = Reached::default();
     let want = lines(&sheets, &mut seen);
-    let got = second_reader("records", "records", &written(&sheets));
+    let bytes = written(&sheets);
+    let read = AsplFile::from_bytes(&bytes).expect("the crate reads its own file");
+    assert!(read.sheets == sheets, "the crate reads back other sheets");
+    let got = second_reader("records", "records", &bytes);
     let first = want.lines().zip(got.lines()).position(|(a, b)| a != b);
     if let Some(i) = first {
         let (w, g) = (want.lines().nth(i), got.lines().nth(i));
@@ -441,7 +504,7 @@ fn a_reader_written_from_the_format_text_finds_the_same_records() {
     );
     let wanted = [
         "0", "1", "2", "3", "4", "5:012", "5:102", "5:201", "6:012", "6:102", "6:201", "I", "O",
-        "P0",
+        "P0", "P1", "P2", "P3", "P4", "P5:012", "P5:102", "P5:201", "P6:012", "P6:102", "P6:201",
     ];
     let missing: Vec<_> = wanted
         .iter()
@@ -449,6 +512,24 @@ fn a_reader_written_from_the_format_text_finds_the_same_records() {
         .collect();
     assert!(missing.is_empty(), "no scene reaches {missing:?}");
     assert_eq!(seen.depth, D_MAX as usize, "deepest leaf");
+    // the counts of the same file
+    let n = |c: char| {
+        want.lines()
+            .filter(|l| l.starts_with(c) && !l.starts_with("SHEET"))
+            .count()
+    };
+    let count = second_reader("count", "count", &bytes);
+    let words: Vec<&str> = count.split_whitespace().collect();
+    let field = |name: &str| -> usize {
+        let at = words.iter().position(|w| *w == name).expect("field");
+        words[at + 1].parse().expect("a number")
+    };
+    assert_eq!(field("sheets"), sheets.len());
+    assert_eq!(field("cells"), n('C'));
+    assert_eq!(field("splits"), n('S'));
+    assert_eq!(field("leaves"), n('L'));
+    assert_eq!(field("file_B"), bytes.len());
+    assert_eq!(44 + field("index_B") + field("stream_B"), bytes.len());
 }
 
 /// A file of one cell whose leaf is under `n` splits of one child each. The crate's writer does not go past [`D_MAX`], so
@@ -512,20 +593,52 @@ fn both_readers_refuse_the_same_damaged_files() {
     let sheets = [
         sheet_records("corner", &corner()),
         placed(vec![(2, 0, past_the_rim()), (2, 40, layers_to_depth(1))]),
+        placed(
+            (0..)
+                .zip(leaves_with_rims())
+                .map(|(c, t)| (0, c, t))
+                .collect(),
+        ),
     ];
     let (read, refused) = same_verdicts("verdicts", &written(&sheets));
     println!("second reader: {read} damaged copies read, {refused} refused");
     assert!(read > 0 && refused > 0, "one verdict only");
 }
 
-// A split below D_MAX is refused by both. No single-bit flip of a written file makes one, so the files are built; each
-// gets one byte more, which makes the file itself the last truncation.
+/// Both readers take (`read`) or refuse `b` itself, and agree on its damaged copies. One byte more makes the file itself
+/// the last truncation.
+fn same_verdict_on_file(name: &str, mut b: Vec<u8>, read: bool) {
+    assert_eq!(AsplFile::from_bytes(&b).is_ok(), read, "{name}");
+    b.push(0);
+    same_verdicts(name, &b);
+}
+
+// A split below D_MAX is refused by both. No single-bit flip of a written file makes one, so the files are built.
 #[test]
 fn both_readers_refuse_a_split_below_the_deepest_level() {
     for (splits, read) in [(D_MAX, true), (D_MAX + 1, false)] {
-        let mut b = leaf_under_splits(splits);
-        assert_eq!(AsplFile::from_bytes(&b).is_ok(), read, "{splits} splits");
-        b.push(0);
-        same_verdicts(&format!("splits_{splits}"), &b);
+        same_verdict_on_file(&format!("splits_{splits}"), leaf_under_splits(splits), read);
+    }
+}
+
+// Pairing bytes out of order are refused by both. A single-bit flip also changes how many rim planes a surface plane
+// has, which another check refuses, so the files are built: the same bytes in another order.
+#[test]
+fn both_readers_refuse_pairing_bytes_out_of_order() {
+    let sides = [
+        RimSide::Planes(Combine::Max2),
+        RimSide::Planes(Combine::One),
+    ];
+    let b = written(&[placed(vec![(2, 0, leaf(Combine::Max2, &sides))])]);
+    let at = b.len() - 3;
+    assert_eq!(b[at..], [0, 0, 1], "the file ends with the pairing bytes");
+    for (pairing, read) in [([0, 0, 1], true), ([0, 1, 0], false), ([1, 0, 0], false)] {
+        let mut b = b.clone();
+        b[at..].copy_from_slice(&pairing);
+        same_verdict_on_file(
+            &format!("pairing_{pairing:?}").replace([' ', '[', ']', ','], ""),
+            b,
+            read,
+        );
     }
 }
