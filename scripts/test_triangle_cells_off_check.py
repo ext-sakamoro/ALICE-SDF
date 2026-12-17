@@ -8,8 +8,10 @@ writes it with `--color always` (`\\x1b[32mok\\x1b(B\\x1b[m`, the charset select
 from __future__ import annotations
 
 import os
+import re
 import sys
 import unittest
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import triangle_cells_off_check as tc  # noqa: E402
@@ -67,6 +69,17 @@ class Check(unittest.TestCase):
     def test_a_missing_or_doubled_digest_line_fails(self) -> None:
         self.assertTrue(tc.check(run(), run(flag="false", lines=0)))
         self.assertTrue(tc.check(run(lines=2), run(flag="false")))
+
+    def test_ci_and_the_lane_script_run_the_same_two_commands(self) -> None:
+        root = Path(__file__).resolve().parent.parent
+        lane = (root / "scripts/triangle_cells_off_lane.sh").read_text(encoding="utf-8")
+        tests = re.search(r"^tests=\((.*)\)$", lane, re.M)
+        self.assertIsNotNone(tests)
+        lane = lane.replace('"${tests[@]}"', tests.group(1))
+        ci = (root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        into = re.compile(r'^\s*(cargo test .*\| tee "\$out/(?:on|off)\.log")$', re.M)
+        self.assertEqual(len(into.findall(lane)), 2)
+        self.assertEqual(into.findall(ci), into.findall(lane))
 
 
 if __name__ == "__main__":
