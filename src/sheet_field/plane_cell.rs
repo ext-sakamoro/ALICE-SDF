@@ -380,6 +380,22 @@ fn oct_canonical(qx: u16, qy: u16) -> (u16, u16) {
 /// centre along the normal.
 #[must_use]
 pub fn quantise(p: &Plane, c: DVec3, h: f64) -> Option<([u16; 3], Plane)> {
+    let (code, e) = nearest_code(p, c, h)?;
+    // NaN e or h reads as outside, as the negated comparison did
+    if !matches!(
+        e.abs().partial_cmp(&h),
+        Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
+    ) {
+        return None;
+    }
+    Some((code, dequantise(code, c, h)))
+}
+
+/// The code of [`quantise`] without its range, and the plane's offset from the centre along the coded normal.
+///
+/// The offset code is clamped to its two ends. The range is a rule for the plane a record is made from; a plane read
+/// back from an end code has its offset at `h`, which worked out again can round to just over `h`.
+pub(crate) fn nearest_code(p: &Plane, c: DVec3, h: f64) -> Option<([u16; 3], f64)> {
     let (ex, ey) = oct_enc(p.n);
     let gx = f64::midpoint(ex, 1.0) * OCT_MAX;
     let gy = f64::midpoint(ey, 1.0) * OCT_MAX;
@@ -398,17 +414,10 @@ pub fn quantise(p: &Plane, c: DVec3, h: f64) -> Option<([u16; 3], Plane)> {
     let nq = oct_dec(qx, qy);
     let foot = c - p.n * p.eval(c);
     let e = nq.dot(foot - c);
-    // NaN e or h reads as outside, as the negated comparison did
-    if !matches!(
-        e.abs().partial_cmp(&h),
-        Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
-    ) {
-        return None;
-    }
     let qd = (f64::midpoint(e / h, 1.0) * OFF_MAX)
         .round()
         .clamp(0.0, OFF_MAX) as u16;
-    Some(([qx, qy, qd], dequantise([qx, qy, qd], c, h)))
+    Some(([qx, qy, qd], e))
 }
 
 /// The plane a stored code reads back as in the cell of centre `c` and size `h`: the same expressions [`quantise`]
