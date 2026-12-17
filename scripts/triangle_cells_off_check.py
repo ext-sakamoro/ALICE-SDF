@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Compare the record-march run with the `triangle-cells` feature on and off (design R5, the 1b done criterion).
+"""Compare the record-march run with the `triangle-cells` feature on and off.
 
 scripts/triangle_cells_off_lane.sh runs the plane-record tests twice, with the default features and with the triangle
 path compiled out, and hands both logs here. The test `record_march_hits_digest_for_the_feature_off_comparison` prints
 
-    R5 digest <sha256> rays <N> hits <H> triangle-cells <true|false>
+    record march digest <sha256> rays <N> hits <H> triangle-cells <true|false>
 
 over every ray's outcome on the record scenes. The check fails when
 
 - either log shows 0 passed tests or any failed test (an empty run compares nothing),
-- either log has no R5 line, or more than one,
+- either log has no digest line, or more than one,
 - the on log's line does not say `triangle-cells true` or the off log's does not say `triangle-cells false` (an off run
   that silently built the default features compares the triangle build with itself),
 - the digest, the ray count or the hit count differ between the two runs.
@@ -29,7 +29,7 @@ import ansi  # scripts/ansi.py: CSI, character-set selectors and OSC
 # scripts/cargo_output_parser_check.py (its tests must carry a coloured sample).
 CARGO_OUTPUT_PARSER = True
 
-R5 = re.compile(r"^R5 digest ([0-9a-f]{64}) rays ([0-9]+) hits ([0-9]+) triangle-cells (true|false)$", re.M)
+DIGEST = re.compile(r"^record march digest ([0-9a-f]{64}) rays ([0-9]+) hits ([0-9]+) triangle-cells (true|false)$", re.M)
 OK = re.compile(r"test result: ok\. ([0-9]+) passed; ([0-9]+) failed")
 FAILED = re.compile(r"test result: FAILED\.")
 
@@ -42,9 +42,9 @@ def read_run(text: str, name: str) -> tuple[tuple[str, str, str], str] | str:
     passed = sum(int(m.group(1)) for m in OK.finditer(text))
     if passed == 0:
         return f"{name}: 0 tests passed (the run compares nothing)"
-    lines = R5.findall(text)
+    lines = DIGEST.findall(text)
     if len(lines) != 1:
-        return f"{name}: {len(lines)} R5 digest lines (want 1)"
+        return f"{name}: {len(lines)} digest lines (want 1)"
     digest, rays, hits, flag = lines[0]
     return (digest, rays, hits), flag
 
@@ -76,7 +76,7 @@ def main(argv: list[str]) -> int:
         print(f"::error::triangle-cells off lane: {e}")
     if errors:
         return 1
-    line = R5.search(ansi.strip(on_text))
+    line = DIGEST.search(ansi.strip(on_text))
     assert line is not None
     print(f"triangle-cells off lane: the same record march with and without the triangle path ({line.group(0)[:90]})")
     return 0

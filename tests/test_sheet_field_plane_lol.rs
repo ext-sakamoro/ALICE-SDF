@@ -18,7 +18,7 @@ use std::fmt::Write as _;
 use alice_sdf::sheet_field::build::{level_from_fn, sheet};
 use alice_sdf::sheet_field::kink::KinkSheet;
 use alice_sdf::sheet_field::kink_build::SheetGeom;
-use alice_sdf::sheet_field::plane_cell::{build_cell, Built, Combine, RimSide};
+use alice_sdf::sheet_field::plane_cell::{build_cell_counted, Built, Combine, RimSide, D_MAX};
 use alice_sdf::sheet_field::plane_file::{
     sheet_cells, sheet_faces, write_aspl, AsplFile, AsplSheet, SheetCell,
 };
@@ -257,7 +257,7 @@ fn with_doubled_plane(cells: &mut [SheetCell]) -> (usize, usize, usize) {
 /// `cells` with up to 4 more: boxes no face crosses whose build is a record with a surface plane on rim side Outside
 /// (the rim plane lies past the box's offset range). The sheet's own cover reaches only cells within that range, so
 /// side Outside is in no scene's file otherwise; the law evaluates a record whatever cell holds it, and each added
-/// record is the builder's own output for its box (`build_cell` with the sheet's rim segments, as `sheet_cells` builds
+/// record is the builder's own output for its box (`build_cell_counted` with the sheet's rim segments, as `sheet_cells` builds
 /// a rim-cover cell).
 fn with_outside_cover(geom: &SheetGeom, sh: &Sheet, cells: Vec<SheetCell>) -> Vec<SheetCell> {
     let (faces, segs) = sheet_faces(geom).expect("faces");
@@ -289,7 +289,7 @@ fn with_outside_cover(geom: &SheetGeom, sh: &Sheet, cells: Vec<SheetCell>) -> Ve
             if crossed {
                 continue;
             }
-            let built = build_cell(&[], &segs, lo, hi, 0);
+            let built = build_cell_counted(&[], &segs, lo, hi, 0, D_MAX).0;
             if matches!(&built, Built::Record(r) if r.rim_combine.contains(&RimSide::Outside)) {
                 out.push(SheetCell {
                     level: 0,
@@ -564,7 +564,7 @@ fn plane_record_scenes_for_the_lol_evaluator() {
     // the output, any other fails the test
     for e in &refused {
         if e.starts_with("apex4:") {
-            println!("lol scene FAIL-known, excluded pending the 1a builder: {e}");
+            println!("lol scene FAIL-known, excluded (the builder refuses it): {e}");
         } else {
             panic!("lol scene not written: {e}");
         }
@@ -592,7 +592,7 @@ fn plane_record_scenes_for_the_lol_evaluator() {
     println!("lol scenes: {total} points written: {}", dir.is_some());
 }
 
-// Ruling 12 of the record march: an empty box reads s = +bd on either side of the solid, so where it meets a record leaf
+// An empty box reads s = +bd on either side of the solid, so where it meets a record leaf
 // with s < 0 the march bisects a sign change to the face and refuses it. The count of those refusals is the rule's cost,
 // printed per scene over a fixed ray bundle (rays from 26 directions around the scene's mesh, 4 offsets each); the
 // march must stay decided on every ray
@@ -840,7 +840,7 @@ impl RecordIndex {
     }
 
     /// Every accepted root of the record `s` along `o + d t` for `t` in `[ta, tb]`, stepped by `dt` at the f32 points
-    /// the march samples: a sign change between two record-leaf samples whose midpoint accepts (ruling 12: a sample
+    /// the march samples: a sign change between two record-leaf samples whose midpoint accepts (a sample
     /// in an empty box, or outside every record cell, breaks the chain).
     fn roots(&self, o: Vec3, d: Vec3, ta: f64, tb: f64, dt: f64) -> Vec<f64> {
         let at = |t: f64| (o + d * t as f32).as_dvec3();
@@ -1037,7 +1037,6 @@ fn the_cell_walk_clear_means_no_accepted_record_root_in_its_span() {
 #[test]
 fn the_first_root_at_a_record_record_face_is_the_nearer_cells() {
     use alice_sdf::sheet_field::plane_cell::position_bound;
-    use alice_sdf::sheet_field::plane_cell::EPS_SEAM;
     use alice_sdf::sheet_field::plane_march::EvalSource;
     let (mut judged, mut excluded) = (0usize, 0usize);
     let mut max_dev = 0.0f64;
@@ -1047,6 +1046,7 @@ fn the_first_root_at_a_record_record_face_is_the_nearer_cells() {
         let file = AsplFile::from_bytes(&sc.bytes).unwrap_or_else(|e| panic!("{}", e.message()));
         attach_planes(&file, std::slice::from_mut(&mut sh), 0).expect("attach");
         let probe = sh.clone();
+        let records = RecordIndex::new(&sc);
         let field = SheetField::new(vec![sh], ValidRule::CellV1);
         let lv = &probe.levels[0];
         let h = lv.h;
@@ -1175,13 +1175,11 @@ fn the_first_root_at_a_record_record_face_is_the_nearer_cells() {
                                                     ));
                                                     continue;
                                                 };
-                                                // that zero is a crossing the record accepts only where its d_b is
-                                                // within EPS_SEAM (the record's acceptance at its own point); past
-                                                // the rim the march rightly refuses it, and the case is not judged
-                                                let db_z = probe
-                                                    .sample(o + d * t_z as f32, ValidRule::CellV1)
-                                                    .db;
-                                                if f64::from(db_z) > EPS_SEAM {
+                                                // that zero is a crossing only where the record accepts it at its own
+                                                // point; past the rim's band the march rightly refuses it, and the
+                                                // case is not judged
+                                                let z = (o + d * t_z as f32).as_dvec3();
+                                                if records.at(z).is_none_or(|r| !r.2) {
                                                     excluded += 1;
                                                     continue;
                                                 }
