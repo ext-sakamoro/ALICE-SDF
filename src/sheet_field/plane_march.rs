@@ -95,7 +95,7 @@ pub fn take_empty_face_refusals() -> usize {
 
 /// The march's accept paths that bisect a sign change of `g` between two step ends.
 ///
-/// Counted per path by [`count_bracket_accept`] and read by [`take_bracket_accepts`]: the reference fixed-step march,
+/// Counted per path and read by [`take_bracket_accepts`]: the reference fixed-step march,
 /// a fixed-floor sub-step, the cell walk's sign-change fallback, and a plain (not floor) step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BracketPath {
@@ -194,7 +194,6 @@ pub struct RecordMarchCost {
 /// This thread's [`RecordMarchCost`] since the last call (or since the separate `take_*` counters were read), and
 /// reset every counter in it.
 #[must_use]
-// ALLOW-UNWIRED: wiring debt plane-record-march-cost, oracle tests/test_sheet_field_plane_lol.rs::empty_box_face_refusals_are_counted_per_scene
 pub fn take_record_march_cost() -> RecordMarchCost {
     let (walks, exact_samples) = take_root_work();
     RecordMarchCost {
@@ -231,8 +230,8 @@ pub fn take_bracket_accepts() -> [usize; 4] {
     BRACKET_ACCEPTS.with(|c| c.replace([0; 4]))
 }
 
-/// This thread's brackets refused on a reach-clamp zero (see [`count_reach_zero_refusal`]) since the last call, and
-/// reset the count.
+/// This thread's brackets refused since the last call because the record leaf's `s` kept its sign
+/// across them (the zero was the reach clamp's, at the leaf's box face), and reset the count.
 #[must_use]
 pub fn take_reach_zero_refusals() -> usize {
     REACH_ZERO_REFUSALS.with(|c| c.replace(0))
@@ -424,7 +423,6 @@ impl PlaneSheet {
 /// # Errors
 /// The file has fewer sheets than asked; a sheet already holds kink cells (records and triangles are never mixed in a
 /// sheet); a sheet's records were built on another level index.
-// ALLOW-UNWIRED: wiring debt plane-record-attach, oracle tests/test_sheet_field_plane_march.rs::attach_refuses_mixed_foreign_and_short_files
 pub fn attach_planes(file: &AsplFile, sheets: &mut [Sheet], first: usize) -> Result<(), String> {
     if first + sheets.len() > file.sheets.len() {
         return Err(format!(

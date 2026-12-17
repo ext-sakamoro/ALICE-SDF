@@ -1,5 +1,5 @@
 # scripts/api_boundary.py (ALICE-Law G7): every boundary item with its decision
-features = "aaa,all-shaders,asdf,asp,blinkscript,cli,codec,destruction,ffi,font,gi,glsl,godot,gpu,gpu-mesh,gpu-slot-guard,hlsl,test-hooks,image,jit,msl,openvdb,physics,python,rust,sdf-cache,svo,svo-gpu,terrain,texture-fit,unity,unreal,volume"
+features = "aaa,all-shaders,asdf,asp,blinkscript,cli,codec,destruction,ffi,font,gi,glsl,godot,gpu,gpu-mesh,gpu-slot-guard,hlsl,test-hooks,image,jit,msl,openvdb,physics,python,rust,sdf-cache,svo,svo-gpu,terrain,texture-fit,triangle-cells,unity,unreal,volume"
 bindings = ["pyo3"]
 targets = [{ target = "wasm32-unknown-unknown", features = "wasm" }]
 # compiled only on one OS (rustdoc documents the host it runs on): checked there, skipped elsewhere
@@ -195,9 +195,11 @@ parser_crates = ["naga", "wgpu", "image", "alice-codec", "libasp", "vdb-rs"]
 "fn::sheet_field::stream::march_streamed" = "handshake: sheet_field_writers_store_the_identifier"
 "fn::sheet_field::stream::march_streamed_kink" = "handshake: sheet_field_writers_store_the_identifier"
 
-# 3 local
+# 5 local
 "fn::CellTree::from_bytes" = "local: decodes one record tree from the bytes of a plane-record file whose identifier AsplFile::from_bytes has already checked; it carries no identifier of its own"
 "fn::AsplError::message" = "local: formats this crate's own plane-record error as text; reads no stored form"
+"fn::PlaneSheet::from_file_sheet" = "local: builds the march's record cells from a sheet of a plane-record file whose identifier AsplFile::from_bytes has already checked; reads no stored bytes"
+"fn::sheet_field::plane_march::attach_planes" = "local: gives the sheets of an already checked AsplFile to the sheets of a field, after the level index check; reads no stored bytes"
 "fn::sheet_field::plane_file::level_index_digest" = "local: hashes a sheet's own level index (lo, h, brick counts and index) for the file's index check; reads no stored form"
 
 # 1 handshake
