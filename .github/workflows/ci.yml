@@ -289,7 +289,13 @@ jobs:
       - name: Test (record march with triangle-cells off, compared)
         if: matrix.os == 'ubuntu-latest'
         shell: bash
-        run: scripts/triangle_cells_off_lane.sh
+        run: |
+          out="${CARGO_TARGET_DIR:-target}/triangle-cells-off"
+          mkdir -p "$out"
+          cargo test --no-fail-fast --test test_sheet_field_plane_march --test test_sheet_field_plane_golden -- --nocapture 2>&1 | tee "$out/on.log"
+          cargo test --no-fail-fast --no-default-features --features cli,asdf,test-hooks --test test_sheet_field_plane_march --test test_sheet_field_plane_golden -- --nocapture 2>&1 | tee "$out/off.log"
+          python3 scripts/test_triangle_cells_off_check.py
+          python3 scripts/triangle_cells_off_check.py "$out/on.log" "$out/off.log"
 
       # the plane-record law (docs/law/plane_record.lol) evaluated from its text on the march's scenes, bit for bit,
       # and every wrong clause of the evaluator red (scripts/plane_record_lol_gate.sh)
@@ -1325,7 +1331,7 @@ jobs:
         env:
           RUSTFLAGS: "-Dwarnings"
 
-      # the record march's lane without the triangle-cells feature (scripts/triangle_cells_off_lane.sh runs its tests);
+      # the record march's lane without the triangle-cells feature (the test job runs its tests);
       # code under cfg(not(feature = "triangle-cells")) is compiled only here
       - name: Clippy strict (triangle-cells off, all targets)
         run: cargo clippy --all-targets --no-default-features --features cli,asdf,test-hooks
