@@ -17,7 +17,7 @@
 //! # Hex form (earlier `alice-det-math` generations in [`SDF_SEMANTICS_BY_DET_MATH`])
 //!
 //! ```text
-//! 443238e4a561285522719dad6a7cec11e988f39406108593c375cd5762cb133d
+//! 4b1613ec3b413a5cc5b6e1ab10d95683a5c60a3eae61964025e21c83ac33c62a
 //! ```
 //!
 //! # Fold
@@ -67,7 +67,7 @@ pub const MUL_ADD_RULE: &str = "alice-sdf: Real::mul_add is a * b + c with two r
 pub const SDF_SEMANTICS_PINS: &[(&str, [u8; 32])] = &[
     (
         "golden tests/test_det_golden.rs GOLDEN",
-        hex32("dac26797b8e948882ae85036ba6dcd0c8596d50d61907915af9e917b3bc4cf7f"),
+        hex32("0ad48b326cedf50ac5422a90ad586692307d8f060a839d05fee60da5af81f838"),
     ),
     (
         "tag max / min rule",
@@ -335,18 +335,21 @@ pub const SDF_SEMANTICS_BY_DET_MATH: &[([u8; 32], [u8; 32])] = &[
 
 /// The identifier of what alice-sdf computes, in this build
 ///
-/// Hex: `443238e4a561285522719dad6a7cec11e988f39406108593c375cd5762cb133d`, the fold of
+/// Hex: `4b1613ec3b413a5cc5b6e1ab10d95683a5c60a3eae61964025e21c83ac33c62a`, the fold of
 /// [`SDF_SEMANTICS_PINS`] and [`DET_MATH_PINS`]. The same value in every build, whatever cargo
 /// features are enabled.
 pub const SDF_SEMANTICS_ID: [u8; 32] =
-    hex32("443238e4a561285522719dad6a7cec11e988f39406108593c375cd5762cb133d");
+    hex32("4b1613ec3b413a5cc5b6e1ab10d95683a5c60a3eae61964025e21c83ac33c62a");
 
 /// Earlier identifiers whose distances this build still computes to the same bits, newest first
 ///
-/// None: the repeat_finite fix (a finite repetition clamps its cell index to ±floor(count/2), so
-/// an odd count draws whole copies only) moved the three repeat_finite golden rows, which every
-/// earlier build holds. `d7389231…` (after the cell repetition), `db7ff4a4…` (after the bell
-/// pull) and `dca9b092…` (after the heightmap face blend) read as a mismatch;
+/// None: the smooth section stack's far hull (the field far from the stack is lifted to the
+/// distance to the hull's boxes less r₀; the zero set and the near field are unchanged) moved the
+/// smooth_section_stack golden row, which every earlier build holds, so `443238e4…` (after the
+/// repeat_finite fix) reads as a mismatch. The repeat_finite fix (a finite repetition clamps its
+/// cell index to ±floor(count/2), so an odd count draws whole copies only) moved the three
+/// repeat_finite golden rows before that: `d7389231…` (after the cell repetition), `db7ff4a4…`
+/// (after the bell pull) and `dca9b092…` (after the heightmap face blend) read as a mismatch;
 /// `tests/sdf_semantics_id.rs` folds each from this build's table with the added rows removed and
 /// the moved rows back at their old hashes, so those rows are the only ones that moved. Older ones
 /// were already refused: the heightmap displacement blends the faces within 1/16 of the dominant

@@ -993,6 +993,6 @@ const GOLDEN: &[(&str, &str)] = &[
     ),
     (
         "smooth_section_stack",
-        "6a55c1a969935742641734035df5eb9d74b5d10905276b2197ab355fc7a1c3fe",
+        "d194de846d4ac6de1b2d0c5aa582b4c7ed0d9425c6141dd0c00138741fdab27c",
     ),
 ];

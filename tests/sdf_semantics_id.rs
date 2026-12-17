@@ -16,8 +16,8 @@ use sha2::{Digest, Sha256};
 
 const GOLDEN_SOURCE: &str = include_str!("test_det_golden.rs");
 // each alice-det-math function the crate calls folded as its own entry; no earlier identifier is
-// reproduced (the repeat_finite fix moved three golden rows, see `ROWS_MOVED_AFTER_D7389231`)
-const RECORDED_HEX: &str = "443238e4a561285522719dad6a7cec11e988f39406108593c375cd5762cb133d";
+// reproduced (the stack's far hull moved a golden row, see `ROWS_MOVED_AFTER_443238E4`)
+const RECORDED_HEX: &str = "4b1613ec3b413a5cc5b6e1ab10d95683a5c60a3eae61964025e21c83ac33c62a";
 
 /// The alice-det-math entry of the generations that folded it whole: its 0.5.2 at 2d01c63f
 /// identifier
@@ -95,13 +95,35 @@ const ROWS_MOVED_AFTER_D7389231: &[(&str, &str)] = &[
     ),
 ];
 
+/// The golden rows whose bits moved after `443238e4…`, with the hash they had then: the smooth
+/// section stack's far field is lifted to the distance to its hull's boxes less r₀ (the zero set and
+/// the near field are unchanged), so the grid points far from the stack read other values. Every
+/// earlier identifier saw this row with the old hash; `golden_before` puts it back for every earlier
+/// build
+const ROWS_MOVED_AFTER_443238E4: &[(&str, &str)] = &[(
+    "smooth_section_stack",
+    "6a55c1a969935742641734035df5eb9d74b5d10905276b2197ab355fc7a1c3fe",
+)];
+
 /// The golden table digest of an earlier build: without the rows named in `added` (each must be a
 /// row of the table) and with each row in `moved` back at the hash it had then (each must be a row
 /// whose hash now differs)
 fn golden_before(added: &[&[&str]], moved: &[(&str, &str)]) -> [u8; 32] {
+    // every earlier build is before the repeat_finite fix and the stack's far hull
+    let all_moved: Vec<(&str, &str)> = ROWS_MOVED_AFTER_D7389231
+        .iter()
+        .chain(ROWS_MOVED_AFTER_443238E4)
+        .chain(moved)
+        .copied()
+        .collect();
+    golden_with(added, &all_moved)
+}
+
+/// The golden table digest without the rows named in `added` and with each row in `moved` back at
+/// the hash it had then
+fn golden_with(added: &[&[&str]], moved: &[(&str, &str)]) -> [u8; 32] {
     let mut rows = golden_rows();
-    // every earlier build is before the repeat_finite fix
-    for (name, then) in ROWS_MOVED_AFTER_D7389231.iter().chain(moved) {
+    for (name, then) in moved {
         let row = rows
             .iter_mut()
             .find(|(n, _)| n == name)
@@ -297,13 +319,14 @@ fn check_reads_this_identifier_and_refuses_the_earlier_ones() {
         check_sdf_semantics(&SDF_SEMANTICS_ID),
         SemanticsCheck::Verified
     );
-    // the repeat_finite fix moved three golden rows, which every earlier build holds, so no
-    // earlier identifier names this build's bits
+    // the stack's far hull moved a golden row, which every earlier build holds, so no earlier
+    // identifier names this build's bits
     assert!(PREVIOUS_SDF_SEMANTICS_IDS.is_empty());
     // the identifiers earlier releases stamped (6e98f0be with alice-det-math 0.5.2 at 39507d1b,
     // 151079595 with 0.5.1 by 7.0.0, the det-math identifiers 6.0 / 6.1 exposed) are refused
     let mut refused = 0;
     for earlier in [
+        ID_443238E4,
         ID_D7389231,
         ID_DB7FF4A4,
         ID_DCA9B092,
@@ -326,7 +349,7 @@ fn check_reads_this_identifier_and_refuses_the_earlier_ones() {
         );
         refused += 1;
     }
-    assert_eq!(refused, 12);
+    assert_eq!(refused, 13);
     assert_eq!(check_sdf_semantics(&[0u8; 32]), SemanticsCheck::Mismatch);
 }
 
@@ -403,6 +426,7 @@ fn the_6e98f0be_identifier_is_rejected_because_exactly_these_windows_moved() {
             match ROWS_MOVED_AFTER_D2D2F0DF
                 .iter()
                 .chain(ROWS_MOVED_AFTER_D7389231)
+                .chain(ROWS_MOVED_AFTER_443238E4)
                 .find(|(m, _)| *m == n)
             {
                 Some((_, then)) => (n, (*then).to_owned()),
@@ -453,6 +477,33 @@ fn the_6e98f0be_identifier_is_rejected_because_exactly_these_windows_moved() {
 /// The oracle that shows this build reproduces what an earlier identifier stamped:
 /// `(identifier, test file, test function)`; every identifier in `PREVIOUS_SDF_SEMANTICS_IDS` has one
 const PREVIOUS_ORACLES: &[(&str, &str, &str)] = &[];
+
+const ID_443238E4: &str = "443238e4a561285522719dad6a7cec11e988f39406108593c375cd5762cb133d";
+
+/// `443238e4…` (after the repeat_finite fix, before the stack's far hull) is refused, and the reason
+/// is exactly the smooth_section_stack row: the table with `ROWS_MOVED_AFTER_443238E4` back at its
+/// old hash is that build's golden pin, which folds with this build's rule and det-math entries to
+/// it. Any other moved row, or a moved row not listed, fails here
+#[test]
+fn the_443238e4_identifier_is_refused_because_exactly_the_stack_row_moved() {
+    let golden = golden_with(&[], ROWS_MOVED_AFTER_443238E4);
+    let entries: Vec<(String, [u8; 32])> = all_entries()
+        .into_iter()
+        .map(|(n, d)| {
+            if n.starts_with("golden ") {
+                (n, golden)
+            } else {
+                (n, d)
+            }
+        })
+        .collect();
+    assert_eq!(hex(&fold_owned(&entries)), ID_443238E4);
+    assert_eq!(
+        check_sdf_semantics(&unhex(ID_443238E4)),
+        SemanticsCheck::Mismatch
+    );
+    assert_eq!(ROWS_MOVED_AFTER_443238E4.len(), 1);
+}
 
 const ID_D7389231: &str = "d7389231c17a0dade9a46c5610ed9911ab97b725dfdbc0d8b9d33c3e2113974c";
 

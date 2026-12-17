@@ -10,7 +10,7 @@
 //! crate version. The header's semantics identifier (bytes 16..48) is the one thing that follows the
 //! build: `scripts/restamp_asdf_fixtures.py` re-stamps it when `SDF_SEMANTICS_ID` moves (refusing a
 //! header that holds anything but the previous identifier) and `--verify-against` checks that the
-//! body bytes stayed the ones bincode wrote (the repeat_finite fix re-stamped d7389231… to 443238e4…).
+//! body bytes stayed the ones bincode wrote (the stack's far hull re-stamped 443238e4… to 4b1613ec…).
 //!
 //! Author: Moroya Sakamoto
 
