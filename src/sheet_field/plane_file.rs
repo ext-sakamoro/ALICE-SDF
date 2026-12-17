@@ -1,8 +1,8 @@
 //! The plane-record sidecar (ASPL): the build's certified plane records on disk, read back bit for bit.
 //!
 //! A record cell holds a tree (design §2): a split node lists the children that hold surface, a leaf holds the
-//! cell's planes as the build quantised them ([`quantise`]), its combine, and per surface plane where its
-//! `d_b` comes from. The file holds only planes, no triangle and no rim segment, so a field read from it carries no
+//! cell's planes as the build quantised them ([`quantise`](super::plane_cell::quantise)), its combine, and per surface
+//! plane where its `d_b` comes from. The file holds only planes, no triangle and no rim segment, so a field read from it carries no
 //! triangle data by construction (the ASKC sidecar is a separate file).
 //!
 //! On disk (little-endian):
@@ -44,8 +44,8 @@ use sha2::{Digest, Sha256};
 
 use super::kink_build::{brick_cell, cell_box, record_cells, SheetGeom};
 use super::plane_cell::{
-    cell_centre_size, child_box, dequantise, oct_code_is_canonical, quantise, Built, Combine, Face,
-    NearCounts, Plane, PlaneRecord, RimPlane, RimSeg, RimSide, D_MAX, MAX_PLANES, MAX_RIMS,
+    cell_centre_size, child_box, dequantise, nearest_code, oct_code_is_canonical, Built, Combine,
+    Face, NearCounts, Plane, PlaneRecord, RimPlane, RimSeg, RimSide, D_MAX, MAX_PLANES, MAX_RIMS,
 };
 use super::{Sheet, BRICK};
 use crate::compiled::real::LawMinMax;
@@ -206,12 +206,13 @@ fn rim_side_of_byte(b: u8, k: usize) -> Result<RimSide, AsplError> {
     }
 }
 
-/// The stored code of `p` in the cell `lo`..`hi`: its code from [`quantise`], refused when the code does not read
-/// back as exactly `p` (a record plane is the read-back plane of its own code, so this holds for every built record).
+/// The stored code of `p` in the cell `lo`..`hi`: its nearest code, refused when the code does not read back as exactly
+/// `p`. A record plane is the read-back plane of its own code, so every built record has one; the range `quantise`
+/// asks of the plane a record is made from is not asked again (see [`nearest_code`]).
 fn code_of(p: &Plane, lo: DVec3, hi: DVec3) -> Result<[u16; 3], AsplError> {
     let (c, h) = cell_centre_size(lo, hi);
-    let Some((code, _)) = quantise(p, c, h) else {
-        return err("a plane outside the cell's offset range");
+    let Some((code, _)) = nearest_code(p, c, h) else {
+        return err(format!("plane {p:?} has no code"));
     };
     let back = dequantise(code, c, h);
     let bits = |q: &Plane| [q.n.x, q.n.y, q.n.z, q.d].map(f64::to_bits);
@@ -1036,7 +1037,7 @@ mod tests {
     use super::super::plane_cell::tests::{
         box_on_floor, chain_profiles, fold, grid, layer, quad_to, LAYER_CELL,
     };
-    use super::super::plane_cell::{build_cell, Face, RimSeg};
+    use super::super::plane_cell::{build_cell, quantise, Face, RimSeg};
     use super::*;
 
     // a face past a cell's wall by less than m + pb reaches the build, whole; one farther does not. The cells are 0.25
@@ -1607,6 +1608,49 @@ mod tests {
                     "{name}: refused for another reason: {e} (want {want})"
                 ),
             }
+        }
+    }
+
+    // every code a record plane can have is found again from the plane it reads back as, the two end offsets included:
+    // at an end the plane's offset worked out again can round to just over h, where `quantise` (its range is for the
+    // plane a record is made from) refuses it
+    #[test]
+    fn a_read_back_plane_gives_its_own_code_at_both_ends_of_the_offset_range() {
+        let (mut seen, mut past) = (0u32, 0u32);
+        for i in 0..40u32 {
+            let at = f64::from(i);
+            let h = [0.5, 0.25, 0.031_25][i as usize % 3];
+            let lo = DVec3::new(0.5 * at - 7.0, 3.0 - 0.25 * at, 40.0 + at) * h;
+            let (lo, hi) = (lo, lo + DVec3::splat(h));
+            let (c, size) = cell_centre_size(lo, hi);
+            for (x, y) in (1..40u16).flat_map(|a| (1..40u16).map(move |b| (a * 101, b * 97))) {
+                assert!(oct_code_is_canonical(x, y));
+                for off in [0, 1, 32_767, 65_534, 65_535] {
+                    let p = dequantise([x, y, off], c, size);
+                    seen += 1;
+                    past += u32::from(quantise(&p, c, size).is_none());
+                    let code = code_of(&p, lo, hi);
+                    assert_eq!(code, Ok([x, y, off]), "cell {lo} size {h}");
+                }
+            }
+        }
+        assert_eq!(seen, 40 * 39 * 39 * 5);
+        assert!(
+            past > 0,
+            "no plane here rounds to past the range: nothing tested"
+        );
+        // a plane no code reads back as is still refused: past the end by one step, one bit off, not a number
+        let (lo, hi) = (DVec3::ZERO, DVec3::ONE);
+        let (c, h) = cell_centre_size(lo, hi);
+        let end = dequantise([2000, 1000, 65_535], c, h);
+        for d in [
+            end.d + h / 65_535.0,
+            end.d.next_up(),
+            f64::NAN,
+            f64::INFINITY,
+        ] {
+            let e = code_of(&Plane { n: end.n, d }, lo, hi).expect_err("a foreign plane");
+            assert!(e.message().contains("read-back"), "{d}: {e}");
         }
     }
 
