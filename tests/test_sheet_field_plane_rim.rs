@@ -1,10 +1,11 @@
-//! Rim planes in the plane record (design rev 4 §2 / §3, rulings 1, 2, 10): d_b as a combine of rim planes paired with
-//! the surface plane they bound, the acceptance (|s| <= tau_s and d_b <= EPS_SEAM), the certificate with the rim (no
+//! Rim planes in the plane record: d_b as a combine of rim planes paired with
+//! the surface plane they bound, the acceptance (|s| <= tau_s and d_b <= band(h)), the certificate with the rim (no
 //! skip of the extra-zero-set check), the extension plane of a rim-cover cell that no face crosses, and the quantised
 //! planes with the position bound.
 //!
 //! Oracles are closed forms: on a flat sheet the in-plane signed distance to a straight rim line is `x - x_rim`, a
-//! convex outline corner is the max of the two line distances and a reflex one the min.
+//! convex outline corner is the distance to the corner past it and else the max of the two line distances, and a reflex
+//! one the min.
 
 use alice_sdf::sheet_field::plane_cell::{
     build_cell_counted, margin, position_bound, quantise, Built, Combine, Face, Plane, PlaneRecord,
@@ -274,8 +275,8 @@ fn a_rim_cover_cell_without_faces_holds_the_extension_and_refuses_it() {
     );
 }
 
-// oracle: quantisation moves a plane by at most sqrt(3) h * 7.7e-4 + h / 2^15 anywhere in the cell (design §2 bound 3),
-// and position_bound(0.25) is the 3.4e-4 mm the design states (by hand: 0.433 * 7.7e-4 + 0.25 / 32768)
+// oracle: quantisation moves a plane by at most sqrt(3) h * 7.7e-4 + h / 2^15 anywhere in the cell,
+// and position_bound(0.25) is 3.4e-4 mm (by hand: 0.433 * 7.7e-4 + 0.25 / 32768)
 #[test]
 fn quantised_planes_stay_within_the_position_bound() {
     let h = 0.25;

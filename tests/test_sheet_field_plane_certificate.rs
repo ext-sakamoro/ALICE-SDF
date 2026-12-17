@@ -1,4 +1,4 @@
-//! The plane record certificate as design §2 states it (rev 4, ruling A 2026-12-12): per-vertex inequalities with margin
+//! The plane record certificate: per-vertex inequalities with margin
 //! m = margin(h) = min(EPS_SEAM / 4, 5.5e-3 h) against every other plane (and the sheet outline against the paired rim
 //! planes), the accepted zero set contained within m of its facet group (not an area match), and exact side tests.
 //! In the 0.25 cell used here m = min(2.5e-3, 1.375e-3) = 1.375e-3.

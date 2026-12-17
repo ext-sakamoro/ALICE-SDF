@@ -1,4 +1,4 @@
-//! The ASPL plane record sidecar on a built field (rev 7 (A) of its design): every record cell's box comes from the
+//! The ASPL plane record sidecar on a built field: every record cell's box comes from the
 //! level index by one production function (`kink_build::cell_box`, `lo = L + g * H`, `hi = lo + H`), the file is
 //! written by `write_aspl` under the crate's identifier, read back, placed on the same level index
 //! (`AsplSheet::cell_boxes`) and compared with what was built (`plane_file::same_records`). The scene's level has a lower

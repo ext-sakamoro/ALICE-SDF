@@ -22,7 +22,7 @@
 //!    same way neither (no edge, so a step stays a chain); a slab or gap thinner than m(h) is split, and
 //!    refused at once when it is thinner than the finest cell's margin all over the cell.
 //!    Beside a third plane such a pair is the third edge (a plate meeting a wall: `min(b, max(a, c))`).
-//! 5. Certificate (design §2), with margin m = `margin(h)` ([`margin`]) and the quantisation bound pb ([`position_bound`]):
+//! 5. Certificate, with margin m = `margin(h)` ([`margin`]) and the quantisation bound pb ([`position_bound`]):
 //!    (grouping) every vertex of a group's facets is within m + pb of its plane; (coverage) each facet lies where the
 //!    combine selects its group, within m; (outline) each facet lies on the inner side of its group's rim planes,
 //!    within m; (no extra zero set) a part of a plane's zero set that the record accepts in the box lies over the
@@ -269,7 +269,7 @@ pub struct PlaneRecord {
 /// Where a surface plane's d_b comes from in a record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RimSide {
-    /// No rim reaches it in the cell: d_b is the certified inside value [`D_B_INSIDE`] (design §3).
+    /// No rim reaches it in the cell: d_b is the certified inside value [`D_B_INSIDE`].
     Inside,
     /// The rim line is past the whole cell on the outside (a rim-cover cell beyond the rim whose rim plane lies outside
     /// the cell's offset range, every cell corner over `EPS_SEAM` from it): d_b is the certified outside value
@@ -279,7 +279,7 @@ pub enum RimSide {
     Planes(Combine),
 }
 
-/// d_b of a record plane with no rim plane: the certified "inside" constant (design §3, `<= -EPS_SEAM`).
+/// d_b of a record plane with no rim plane: the certified "inside" constant (`<= -EPS_SEAM`).
 pub const D_B_INSIDE: f64 = -EPS_SEAM;
 /// d_b of a record plane whose rim lies past the whole cell: the certified "outside" constant (`> EPS_SEAM`).
 pub const D_B_OUTSIDE: f64 = 2.0 * EPS_SEAM;
@@ -310,12 +310,12 @@ pub struct RimSeg {
     pub inner: DVec3,
 }
 
-/// The largest angle (rad) between a unit normal and its octahedral 2 x 12-bit code read back (design §2, bound 3).
+/// The largest angle (rad) between a unit normal and its octahedral 2 x 12-bit code read back.
 pub const NORMAL_ANGLE_ERR: f64 = 7.7e-4;
 const OCT_MAX: f64 = 4095.0;
 const OFF_MAX: f64 = 65535.0;
 
-/// How far quantisation can move a plane anywhere in a cell of size `h` (design rev 4 §2, bound 3):
+/// How far quantisation can move a plane anywhere in a cell of size `h`:
 /// `diag(cell) * angle_err + h / 2^15`.
 #[must_use]
 pub fn position_bound(h: f64) -> f64 {
@@ -612,7 +612,7 @@ impl PlaneRecord {
         }
     }
 
-    /// The acceptance of a crossing at `x` in this record's cell of edge `h` (design §3): `|s| <= tau_s` and
+    /// The acceptance of a crossing at `x` in this record's cell of edge `h`: `|s| <= tau_s` and
     /// `d_b <= band(h)` ([`band`]).
     #[must_use]
     pub fn accepts(&self, x: DVec3, tau_s: f64, h: f64) -> bool {
@@ -753,7 +753,7 @@ fn exact_sum_sign(terms: &[f64]) -> std::cmp::Ordering {
         .map_or(std::cmp::Ordering::Equal, |v| v.total_cmp(&0.0))
 }
 
-/// The side of `x` against `p`: the sign of the exact `n . x - d` over the f64 values (design §2: the side tests of the
+/// The side of `x` against `p`: the sign of the exact `n . x - d` over the f64 values (the side tests of the
 /// clipping are exact, so no tolerance term enters the bound from them).
 #[must_use]
 pub fn side_exact(p: &Plane, x: DVec3) -> std::cmp::Ordering {
@@ -2341,7 +2341,7 @@ fn not_near_sheet(
     rest
 }
 
-/// Certificate of a record (design §2 as written, on the quantised planes; margin `m` = [`box_margin`]):
+/// Certificate of a record (on the quantised planes; margin `m` = [`box_margin`]):
 /// - grouping: every facet vertex of group `i` is within `m` plus the position bound of plane `i`;
 /// - coverage: per facet polygon of group `i`, one term of the combine's selection of plane `i` holds at all its
 ///   vertices with margin `m` (linear inequalities on a convex polygon: then they hold on the whole polygon), and the
@@ -2924,7 +2924,7 @@ fn build_into(
     }
     let attempt = if polys.is_empty() {
         // a rim-cover cell no face crosses (a cell handed to the build, depth 0): the extension of the nearest rim segment's face past the rim, cut by that
-        // segment's rim plane (design §2: s and d_b both from planes, never an interpolated s with a plane d_b)
+        // segment's rim plane (s and d_b both from planes, never an interpolated s with a plane d_b)
         let c = 0.5 * (lo + hi);
         let Some(r) = rim_segs
             .iter()
@@ -3044,7 +3044,7 @@ fn build_into(
 pub(crate) mod tests {
     use super::*;
 
-    /// The tolerance of a closed form on a record: the planes are quantised (design §2, bound 3), twice for safety.
+    /// The tolerance of a closed form on a record: the planes are quantised ([`position_bound`]), twice for safety.
     const QB: f64 = 2.0 * 3.4e-4;
 
     pub fn quad(a: DVec3, b: DVec3, c: DVec3, d: DVec3) -> [Face; 2] {
@@ -3895,7 +3895,7 @@ pub(crate) mod tests {
         (same, nc)
     }
 
-    // the three scenes of the near-ordering note (item 18), every number derived by hand and checked by a vertex
+    // three near-ordering scenes, every number derived by hand and checked by a vertex
     // enumeration outside the crate. Scene 1: c = -m/2, g_max 0.8 m: 0<1<2 holds nowhere (empty), 1<0<2 (B0 0.8 m) and
     // 1<2<0 (B0 m/2) resolve: one function. Scene 2: c = 0.1 m, g_max 0.8 m: 0<1<2 is a sliver with B0 0.8 m, in
     // (m/2, m - r_pick], resolved; 1<0<2 and 1<2<0 are empty: one function. Scene 3: c = 0.1 m, g_max 3 m: 0<1<2 has

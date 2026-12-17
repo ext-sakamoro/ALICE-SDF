@@ -1,4 +1,4 @@
-//! aspl_build <field.ashf> <geom.asgm> <out.aspl> [eps]: the plane records of every sheet of a field (design: the s
+//! aspl_build <field.ashf> <geom.asgm> <out.aspl> [eps]: the plane records of every sheet of a field (the s
 //! cells and the d_b cells around the rim, `kink_build::record_cells`, each built in its box from the level index by
 //! `plane_file::sheet_cells`), written as an ASPL sidecar under this crate's semantics identifier. The file is then
 //! read back onto the field's level index (`AsplSheet::cell_boxes`) and every record compared with what was built

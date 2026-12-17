@@ -71,7 +71,7 @@ impl Tally {
                 self.records += 1;
                 self.planes += r.planes.len() as u64;
                 self.by_planes[r.planes.len()] += 1;
-                // design §2 Bytes: 5 per plane (surface and rim), 1 combine byte for the surface planes, 1 per surface
+                // bytes of a record: 5 per plane (surface and rim), 1 combine byte for the surface planes, 1 per surface
                 // plane that carries rim planes (its rim combine); a rim corner (2 surface + 2 rim planes) is 22
                 let rim_combines = (0..r.planes.len())
                     .filter(|&i| r.rim_combine_of(i).is_some())

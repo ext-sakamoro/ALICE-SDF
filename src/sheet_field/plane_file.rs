@@ -1,6 +1,6 @@
 //! The plane-record sidecar (ASPL): the build's certified plane records on disk, read back bit for bit.
 //!
-//! A record cell holds a tree (design §2): a split node lists the children that hold surface, a leaf holds the
+//! A record cell holds a tree: a split node lists the children that hold surface, a leaf holds the
 //! cell's planes as the build quantised them ([`quantise`](super::plane_cell::quantise)), its combine, and per surface
 //! plane where its `d_b` comes from. The file holds only planes, no triangle and no rim segment, so a field read from it carries no
 //! triangle data by construction (the ASKC sidecar is a separate file).

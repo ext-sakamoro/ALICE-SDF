@@ -1108,7 +1108,7 @@ fn accepts_within_on_the_strip() {
         .is_err());
 }
 
-/// Where the strip's zero at (1, 0) comes from (item 47 of the plan): the field's `g` along z is the trilinear of the
+/// Where the strip's zero at (1, 0) comes from: the field's `g` along z is the trilinear of the
 /// stored node values, so its zero is predicted from the stored bytes alone (`offset + q * scale` per node, then
 /// the trilinear in f64, here bilinear in x, y and then linear in z inside the node interval holding the zero).
 /// The same prediction from the exact node values `s(node)` (the sheet evaluator, before quantisation) gives the
