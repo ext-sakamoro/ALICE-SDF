@@ -451,14 +451,14 @@ pub fn child_box(lo: DVec3, hi: DVec3, k: usize) -> (DVec3, DVec3) {
     (DVec3::new(x.0, y.0, z.0), DVec3::new(x.1, y.1, z.1))
 }
 
-/// The sides of the tangent polygon the certificate walks around a convex rim corner ([`band_terms`]).
+/// The sides of the tangent polygon the certificate walks around a convex rim corner (`band_terms`).
 ///
 /// The polygon reaches at most `w / cos(pi / (2 RIM_CORNER_SIDES))` (1.0196 w) past the corner, against the round band's `w`.
 pub const RIM_CORNER_SIDES: u32 = 8;
 
 /// The smallest `|n_i x n_j|` at which two rim planes are rounded at their corner.
 ///
-/// Read by [`rim_pair`] and [`rim_corner_tangents`]. `|n_i x n_j|` of two unit normals is computed to within about `4 eps` (absolute), so at
+/// Read by `rim_pair` and `rim_corner_tangents`. `|n_i x n_j|` of two unit normals is computed to within about `4 eps` (absolute), so at
 /// `2^-24` its relative error is at most `2^-26` and `d_b` past the corner is good to about `2^-27` relative. Below it
 /// (the planes within `6e-8` rad of parallel or of opposite) `d_b` is the sharp `max` and the certificate walks the
 /// sharp corner, which covers it.
