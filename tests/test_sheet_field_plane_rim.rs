@@ -121,7 +121,9 @@ fn corner_sheet(convex: bool) -> (Vec<Face>, Vec<RimSeg>) {
     (f, rim)
 }
 
-// oracle: a convex outline corner is max(x - 0.1, y - 0.1), a reflex one min(x - 0.1, y - 0.1)
+// oracle: at the convex corner the sheet is the quadrant x <= 0.1, y <= 0.1. Outside it d_b is the distance to its
+// nearest point (min(x, 0.1), min(y, 0.1)), inside it max(x - 0.1, y - 0.1). At the reflex corner d_b is
+// min(x - 0.1, y - 0.1)
 #[test]
 fn outline_corners_combine_by_convexity() {
     let qb = position_bound(0.25);
@@ -140,7 +142,14 @@ fn outline_corners_combine_by_convexity() {
         ] {
             let p = DVec3::new(x, y, 0.0);
             let (a, c) = (x - 0.1, y - 0.1);
-            let w = if convex { a.max(c) } else { a.min(c) };
+            let nearest = DVec3::new(x.min(0.1), y.min(0.1), 0.0);
+            let w = if !convex {
+                a.min(c)
+            } else if nearest == p {
+                a.max(c)
+            } else {
+                (p - nearest).length()
+            };
             assert!(
                 (r.d_b(p) - w).abs() <= 2.0 * qb,
                 "convex {convex} d_b({x}, {y}) = {} want {w}",
