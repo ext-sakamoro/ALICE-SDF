@@ -933,6 +933,35 @@ fn a_record_crossing_past_the_rim_within_the_band_is_accepted_where_the_db_step_
             "{past} past the rim is a hit"
         );
     }
+    // the edge of the band: rays every 0.05 band from the rim to twice the band hit exactly where d_b is within it. The
+    // width is the number worked out by hand above, not a call of `band`
+    const W: f64 = 1.2407e-3;
+    // rays judged with a hit and with a miss, and those of each within a tenth of the band from its edge
+    let (mut hits, mut misses, mut near_in, mut near_out) = (0, 0, 0, 0);
+    for i in 1..=40 {
+        let past = (0.05 * W * f64::from(i)) as f32;
+        let db = f64::from(sh.sample(Vec3::new(-past, 0.5, 0.0), ValidRule::CellV1).db);
+        if (db - W).abs() < 1e-6 {
+            continue;
+        }
+        let r = field
+            .march_decided(Vec3::new(-past, 0.5, 0.4), d, 0.8)
+            .expect("decided");
+        let hit = matches!(r, MarchResult::Hit(_));
+        assert_eq!(hit, db < W, "{past} past the rim, d_b {db}: {r:?}");
+        if hit {
+            hits += 1;
+            near_in += usize::from(db >= 0.9 * W);
+        } else {
+            misses += 1;
+            near_out += usize::from(db <= 1.1 * W);
+        }
+    }
+    println!("band edge: {hits} hits ({near_in} within a tenth of the edge), {misses} misses ({near_out})");
+    assert!(
+        near_in > 0 && near_out > 0,
+        "no ray next to the band's edge: {near_in} inside, {near_out} outside"
+    );
 }
 
 // on the walk an empty-face sign change is refused and the leaf's own root is searched from the face: the
