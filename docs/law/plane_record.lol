@@ -8,10 +8,12 @@
 # (a + b + c = (a + b) + c; no fused multiply-add). sqrt is the correctly rounded square root.
 # law_max(a, b): the larger; when a == b (so +0 and -0) the bitwise AND of the two; a NaN operand gives the other one.
 # law_min(a, b): the smaller; when a == b the bitwise OR of the two; a NaN operand gives the other one.
-# dot(u, v) = u.x * v.x + u.y * v.y + u.z * v.z.  normalize(v) = v * (1 / sqrt(dot(v, v))), per component.
+# dot(u, v) = u.x * v.x + u.y * v.y + u.z * v.z.  length(v) = sqrt(dot(v, v)).
+# cross(u, v) = (u.y * v.z - v.y * u.z, u.z * v.x - v.z * u.x, u.x * v.y - v.x * u.y).  normalize(v) = v * (1 / sqrt(dot(v, v))), per component.
 
 plane_record {
-  constants { EPS_SEAM 0.01; D_B_INSIDE -EPS_SEAM; D_B_OUTSIDE 2 * EPS_SEAM; OCT_MAX 4095; OFF_MAX 65535; D_MAX 6; BRICK 8 }
+  constants { EPS_SEAM 0.01; D_B_INSIDE -EPS_SEAM; D_B_OUTSIDE 2 * EPS_SEAM; OCT_MAX 4095; OFF_MAX 65535; D_MAX 6; BRICK 8
+              MARGIN_K 5.5e-3; NORMAL_ANGLE_ERR 7.7e-4; RIM_PAIR_SIN_MIN 1 / 16777216 }
 
   input level_index per sheet per level {      # the field's level index (stored with the field, not in ASPL)
     lo  f32 x 3; h f32; nb u32 x 3             # level corner, cell size, bricks per axis
@@ -68,7 +70,23 @@ plane_record {
     s = combine(surface planes) at x
     j = the selected surface plane at x; side = rim-combine byte j bits 0-1
     d_b = D_B_INSIDE when side 0; D_B_OUTSIDE when side 1;
-          when side 2: combine code (byte j bits 2-6) over the rim planes paired with j, in file order, at x
+          when side 2: rim combine (byte j bits 2-6) over the rim planes paired with j, in file order, at x
+  }
+
+  rim combine code (the bits of `combine code`) over values p0..p2 of planes with normals n0..n2 {   # convex corners are round
+    pair(i, j): c = dot(ni, nj); w = length(cross(ni, nj))
+      when w >= RIM_PAIR_SIN_MIN and pj - c * pi > 0 and pi - c * pj > 0 (x is past the corner line of the two planes):
+        the distance to that line = sqrt(num / w2), w2 = w * w
+          c >= 0: num = (pi - pj) * (pi - pj) + 2 * (w2 / (1 + c)) * pi * pj
+          c < 0:  num = (pi + pj) * (pi + pj) - 2 * (w2 / (1 - c)) * pi * pj
+      otherwise law_max(pi, pj)
+    0: p0                       1: pair(0, 1)                      2: law_min(p0, p1)
+    3: law_max(law_max(pair(0, 1), pair(0, 2)), pair(1, 2))        4: law_min(law_min(p0, p1), p2)
+    5: law_min(pair(a, b), pair(a, c))                             6: law_min(pa, pair(b, c))
+  }
+
+  band(h) {                                    # how far past its rim, in d_b, a record of a box with longest edge h accepts
+    law_min(MARGIN_K * h, EPS_SEAM / 4) - (sqrt(3) * h * NORMAL_ANGLE_ERR + h / 32768)
   }
 
   value(cell, p) {                             # p: binary64 point
@@ -78,8 +96,9 @@ plane_record {
     bd = law_max(law_min(law_min(law_min(a.x, a.y), a.z), law_min(law_min(b.x, b.y), b.z)), 0), a = x - lo, b = hi - x,
          lo..hi the box the descent ends in
     record leaf:  s, d_b as the leaf value at x; reach = law_min(|s|, bd); leaf = true
-    empty box:    s = bd; d_b = D_B_OUTSIDE; reach = bd; leaf = false   # never accepts: d_b > EPS_SEAM
-    accepts a crossing at x when |s| <= tau_s and d_b <= EPS_SEAM, record leaf only (an empty box never accepts);
+    empty box:    s = bd; d_b = D_B_OUTSIDE; reach = bd; leaf = false   # never accepts
+    accepts a crossing at x when |s| <= tau_s and d_b <= band(h), h the longest edge of the leaf box lo..hi (as in
+      `plane`), record leaf only (an empty box never accepts);
       tau_s = JUMP_S: the march reads records with tau_s bound to JUMP_S, the f32 0.02 as binary64 (0.0199999995529651...)
   }
 }
