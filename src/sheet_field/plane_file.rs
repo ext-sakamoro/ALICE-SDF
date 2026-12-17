@@ -1085,7 +1085,7 @@ mod tests {
         .expect("level");
         let sh = sheet(vec![lv]).expect("sheet");
         let seen = std::sync::Mutex::new((0usize, 0usize));
-        let (cells, _) = gather_cells(&geom, &sh, 0.01, &|f, r, lo, hi| {
+        let (cells, _) = gather_cells(&geom, &sh, &|f, r, lo, hi| {
             if lo.x == 0.0 && lo.y <= 0.0 && hi.y >= 0.0 && lo.z <= 0.02 && hi.z >= 0.02 {
                 let has = |k: usize| f.iter().any(|g| g.v == faces[n0 + k].v);
                 let mut s = seen.lock().expect("lock");

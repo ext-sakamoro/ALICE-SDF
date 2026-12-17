@@ -1,4 +1,4 @@
-//! Step 1c: the record march (ASPL) against the kink-cell march (ASKC) and against the mesh, on synthetic scenes.
+//! The record march (ASPL) against the kink-cell march (ASKC) and against the mesh, on synthetic scenes.
 //!
 //! Truth is the mesh itself, computed here apart from the field and its builders: the first ray-triangle intersection
 //! (f64, Moller-Trumbore) and the distance from a hit point to the nearest triangle (f64, closest point on a triangle).
@@ -18,13 +18,14 @@
 //!   s cells puts hits beyond `EPS_SEAM` from the mesh (the scene shows the defect), the records put none.
 //! - the hole class (grazing rays onto a strip near its rim): ASKC with exact `d_b` cells and interpolated `s` misses
 //!   rays the mesh hits (the scene shows the defect), the records miss none.
-//! - the error side: rays aimed at face A's plane 0.002 to 0.03 past its rim miss the mesh; record hits there are
-//!   counted (some within `EPS_SEAM` of the rim, so the acceptance is exercised) and none lies beyond `EPS_SEAM`.
+//! - the error side: rays aimed at face A's plane 0.0004 to 0.03 past its rim miss the mesh; record hits there are
+//!   counted (some within the accepted band of the rim, so the acceptance is exercised) and none lies farther than
+//!   `margin(H) + position_bound(H)` from the mesh.
 
 use alice_sdf::sheet_field::build::{level_from_fn, sheet};
 use alice_sdf::sheet_field::kink::{KinkFile, KinkSheet};
 use alice_sdf::sheet_field::kink_build::{kink_sheet, write_askc, SheetGeom};
-use alice_sdf::sheet_field::plane_cell::{position_bound, EPS_SEAM};
+use alice_sdf::sheet_field::plane_cell::{margin, position_bound, EPS_SEAM};
 use alice_sdf::sheet_field::plane_file::{sheet_cells, write_aspl, AsplFile, AsplSheet};
 use alice_sdf::sheet_field::plane_march::{attach_planes, take_record_march_cost, EvalSource};
 use alice_sdf::sheet_field::{MarchResult, RootMode, Sheet, SheetField, ValidRule};
@@ -504,15 +505,16 @@ fn grazing_rays_near_the_rim_leave_no_hole_with_records() {
 }
 
 // the error side: rays aimed at face A's plane just past its rim (y = 1 + delta), which miss the mesh. A record hit
-// there is accepted only within EPS_SEAM of the rim (d_b <= EPS_SEAM), so none may lie beyond EPS_SEAM from the mesh;
-// the deltas at or below 0.005 show the acceptance is live, those at 0.015 and above must be refused.
+// there is accepted only for d_b <= band(h), so it lies at most margin(h) past the rim in the plane and position_bound(h)
+// off it: none may lie farther than their sum at h = H (2.06e-3; both grow with h, so a split leaf is nearer) from the
+// mesh. The delta 0.0004 (below band(h) - position_bound(h) = 8.3e-4 at H) shows the acceptance is live.
 fn past_rim_rays(up: f32, lift: f32) -> Vec<(Vec3, Vec3, f32, f64)> {
     let mut out = Vec::new();
     for ang in [2.0f64, 5.0, 15.0] {
         let b = ang.to_radians();
         let d = Vec3::new(0.0, dcos(b) as f32, -up * dsin(b) as f32);
         for i in 1..12 {
-            for delta in [0.002f64, 0.005, 0.015, 0.02, 0.03] {
+            for delta in [0.0004f64, 0.002, 0.005, 0.015, 0.02, 0.03] {
                 let q = DVec3::new(0.25 * f64::from(i), 1.0 + delta, f64::from(lift));
                 out.push(((q - d.as_dvec3() * 0.5).as_vec3(), d, 1.0, delta));
             }
@@ -522,7 +524,8 @@ fn past_rim_rays(up: f32, lift: f32) -> Vec<(Vec3, Vec3, f32, f64)> {
 }
 
 #[test]
-fn record_hits_past_the_rim_stay_within_eps_seam() {
+fn record_hits_past_the_rim_stay_within_the_margin() {
+    let bound = margin(f64::from(H)) + position_bound(f64::from(H));
     let (mut judged, mut near_hits, mut far) = (0usize, 0usize, 0usize);
     let mut rows = Vec::new();
     let _ = take_record_march_cost();
@@ -538,8 +541,8 @@ fn record_hits_past_the_rim_stay_within_eps_seam() {
             j += 1;
             if let Some(t) = march(&rec, o, d, tmax) {
                 let dist = mesh_distance(&mesh, (o + d * t).as_dvec3());
-                nh += usize::from(delta <= 0.005);
-                fh += usize::from(dist > EPS_SEAM);
+                nh += usize::from(delta <= 0.0004);
+                fh += usize::from(dist > bound);
             }
         }
         rows.push((name, j, nh, fh));
@@ -547,16 +550,16 @@ fn record_hits_past_the_rim_stay_within_eps_seam() {
         near_hits += nh;
         far += fh;
     }
-    println!("error side (scene, rays missing the mesh, hits with delta <= 0.005, hits beyond EPS_SEAM): {rows:?}");
-    println!("error side: {judged} rays judged, {near_hits} near-rim hits, {far} beyond EPS_SEAM");
+    println!("error side (scene, rays missing the mesh, hits with delta <= 0.0004, hits beyond {bound:.2e}): {rows:?}");
+    println!("error side: {judged} rays judged, {near_hits} near-rim hits, {far} beyond the bound");
     assert!(judged > 0, "no ray past the rim was judged");
     assert!(
         near_hits > 0,
-        "no hit within EPS_SEAM past the rim: the acceptance is not exercised"
+        "no hit within the band past the rim: the acceptance is not exercised"
     );
     assert_eq!(
         far, 0,
-        "record hits past the rim beyond EPS_SEAM from the mesh"
+        "record hits past the rim beyond margin + position_bound from the mesh"
     );
     let cost = take_record_march_cost();
     // the walk fallback across a record / non-record face: its skip reads the side the f32 crossing rounds to, so it
