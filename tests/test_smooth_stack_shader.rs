@@ -167,6 +167,60 @@ mod gpu {
         }
     }
 
+    /// Far from the stack the far hull decides the value (the distance to the hull's boxes less r0,
+    /// above the L-divided near field); the shader emits the same boxes and formula. Points in a ±2.5
+    /// box, the counted ones are those whose CPU value is that hull term (the boxes from `hull()`, the
+    /// box distance written out here); at least 1000 of them, so the far branch is what is compared.
+    /// Tolerance 1e-5 · (1 + |cpu|): rounding of a few square roots and sums at distances up to ~4
+    #[test]
+    fn the_wgsl_far_hull_gives_the_cpu_value() {
+        let node = split_stack();
+        let SdfNode::SmoothSectionStack(st) = &node else {
+            panic!("split_stack is a smooth section stack")
+        };
+        let (_, r0, _) = st.shader_params();
+        let boxes = st.hull().to_vec();
+        assert!(!boxes.is_empty(), "the stack has hull boxes");
+        let hull_term = |p: Vec3| {
+            let mut best = f32::INFINITY;
+            for b in &boxes {
+                let q = Vec3::new(
+                    (p.x - b[0]).abs() - b[1],
+                    (p.y - b[2]).abs() - b[3],
+                    (p.z - b[4]).abs() - b[5],
+                );
+                let d = q.max(Vec3::ZERO).length() + q.x.max(q.y).max(q.z).min(0.0);
+                best = best.min(d);
+            }
+            best - r0
+        };
+        let pts: Vec<Vec3> = points(8192).into_iter().map(|p| p * (2.5 / 0.8)).collect();
+        let gpu = match GpuEvaluator::new(&node) {
+            Ok(g) => g,
+            Err(e) => return no_gpu(&e),
+        };
+        let got = gpu_batches::eval_in_batches(&gpu, &pts).expect("gpu eval");
+        let (mut decided, mut worst, mut at) = (0usize, 0.0f32, Vec3::ZERO);
+        for (p, g) in pts.iter().zip(&got) {
+            let cpu = eval(&node, *p);
+            if (cpu - hull_term(*p)).abs() > 1e-6 * (1.0 + cpu.abs()) {
+                continue;
+            }
+            decided += 1;
+            let e = (g - cpu).abs() / (1.0 + cpu.abs());
+            if e > worst {
+                worst = e;
+                at = *p;
+            }
+        }
+        eprintln!(
+            "far hull: WGSL max |gpu - cpu| / (1 + |cpu|) = {worst:.3e} over {decided} hull-decided points of {}",
+            pts.len()
+        );
+        assert!(decided >= 1000, "only {decided} points where the hull decides");
+        assert!(worst <= 1e-5, "far hull WGSL/CPU drift {worst:.3e} at {at:?}");
+    }
+
     #[cfg(feature = "glsl")]
     #[test]
     fn the_glsl_stack_gives_the_cpu_value() {
