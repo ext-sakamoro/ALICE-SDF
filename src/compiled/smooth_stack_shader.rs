@@ -9,7 +9,7 @@
 //!
 //! The data is one module-scope float array (`flatten`): a head `[n, lmax, r0, eps]`, the levels,
 //! the knots, per level the offset of its descriptor, then per level `[count, (m, offset) × count]`
-//! and the control points `(x, z)` of every loop.
+//! and the control points `(x, z)` of every loop, then the far hull's `n − 3` boxes `[cx, hx, cy, hy, cz, hz]`.
 
 use crate::compiled::loft_shader::{closed_curve_shader, render_template};
 use crate::compiled::transpiler_common::lit;
@@ -42,6 +42,10 @@ pub(crate) fn flatten(st: &SmoothSectionStack) -> Vec<f32> {
     }
     for (i, d) in descs.into_iter().enumerate() {
         out[desc_at + i] = d as f32;
+    }
+    // the far hull: one box per interpolated interval, `[cx, hx, cy, hy, cz, hz]`, at the end of the block
+    for b in st.hull() {
+        out.extend_from_slice(b);
     }
     out
 }
@@ -98,6 +102,11 @@ fn template(name: &str, arr: &str, flat: &[f32]) -> String {
         &format!("{name}_sk"),
     );
     let nm3 = n - 3;
+    // the far hull's boxes: the last 6 (n − 3) floats; the reads `hb + 6k + c` (k < n − 3)
+    let hb = flat.len() - 6 * nm3;
+    let hlast = hb + 6 * (nm3 - 1);
+    let hr = |c: usize| format!("{} + 6 * k + {c} @ {}..{}", hb, hb + c, hlast + c);
+    let (h0, h1, h2, h3, h4, h5) = (hr(0), hr(1), hr(2), hr(3), hr(4), hr(5));
     // the search for the span: `i == k` at the read of iteration `k`, so the read ranges over
     // lv + 2 ..= lv + nm3, both from the loop's own bounds. At the smallest stack (4 levels) the loop
     // has no iteration, its range is empty, and neither is emitted: `i` stays 1
@@ -163,7 +172,15 @@ fn {name}(p: V3) -> F {{
     if (abs(f) > {r0} * l) {{ d2 = sign(f) * ({r0} + (abs(f) - {r0} * l) / {lfar}); }}
     var dw: F = max({y1} - p.y, p.y - {yl});
     var ow: V2 = V2(max(d2, 0.0), max(dw, 0.0));
-    return min(max(d2, dw), 0.0) + length(ow);
+    var hd: F = 3.0e38;
+    for (var k: I = 0; k < {nm3}; k++) {{
+        var qx: F = abs(p.x - {arr}[{h0}]) - {arr}[{h1}];
+        var qy: F = abs(p.y - {arr}[{h2}]) - {arr}[{h3}];
+        var qz: F = abs(p.z - {arr}[{h4}]) - {arr}[{h5}];
+        var bd: F = length(V3(max(qx, 0.0), max(qy, 0.0), max(qz, 0.0))) + min(max(max(qx, qy), qz), 0.0);
+        hd = min(hd, bd);
+    }}
+    return max(min(max(d2, dw), 0.0) + length(ow), hd - {r0});
 }}
 "
     )
