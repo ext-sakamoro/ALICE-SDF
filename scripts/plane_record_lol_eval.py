@@ -12,7 +12,8 @@ of combine kinds and rim sides in the files (every one of the 7 combine kinds an
 least one split).
 
 --mutant NAME evaluates a wrong clause (no_clamp, lower_child, plain_minmax, select_last, no_bd_term, rim_any_plane,
-centre_lo, accept_tau_double, accept_any_db): the gate script runs each and expects a failure. Two clauses are reached only by a tie (plain_minmax: a max
+centre_lo, accept_tau_double, accept_any_db, accept_eps_seam, band_of_cell, sharp_corner): the gate script runs each
+and expects a failure. Two clauses are reached only by a tie (plain_minmax: a max
 or min of +0 and -0; select_last: two planes at one value); the census prints how many ties the points met, and the
 gate requires those two mutants to fail only when their tie count is not 0 (it prints them as unreached otherwise).
 
@@ -34,6 +35,9 @@ D_B_INSIDE = -EPS_SEAM
 D_B_OUTSIDE = 2.0 * EPS_SEAM
 OCT_MAX = 4095.0
 OFF_MAX = 65535.0
+MARGIN_K = 5.5e-3
+NORMAL_ANGLE_ERR = 7.7e-4
+RIM_PAIR_SIN_MIN = 1.0 / 16777216.0
 D_MAX = 6
 BRICK = 8
 MUTANTS = (
@@ -46,8 +50,13 @@ MUTANTS = (
     "centre_lo",
     "accept_tau_double",
     "accept_any_db",
+    "accept_eps_seam",
+    "band_of_cell",
+    "sharp_corner",
 )
 MUTANT = ""
+# convex pairs evaluated past their corner line
+ROUND = [0]
 # ties the law resolves by a rule a plain comparison would not: max/min of +0 and -0, and two planes at one value
 TIES = {"signed zero": 0, "plane": 0}
 # the mutant whose clause only a tie reaches
@@ -94,6 +103,10 @@ def law_min(a: float, b: float) -> float:
 
 def dot(u, v) -> float:
     return u[0] * v[0] + u[1] * v[1] + u[2] * v[2]
+
+
+def cross(u, v):
+    return (u[1] * v[2] - v[1] * u[2], u[2] * v[0] - v[2] * u[0], u[0] * v[1] - v[0] * u[1])
 
 
 def normalize(v):
@@ -194,13 +207,23 @@ def canonical(qx: int, qy: int):
     return qx, qy
 
 
+def edge(lo, hi) -> float:
+    return law_max(law_max(hi[0] - lo[0], hi[1] - lo[1]), hi[2] - lo[2])
+
+
+def band(h: float) -> float:
+    if MUTANT == "accept_eps_seam":
+        return EPS_SEAM
+    return law_min(MARGIN_K * h, EPS_SEAM / 4.0) - (math.sqrt(3.0) * h * NORMAL_ANGLE_ERR + h / 32768.0)
+
+
 def plane(code, lo, hi):
     qx, qy, qd = code
     if MUTANT == "centre_lo":
         c = lo
     else:
         c = tuple(0.5 * (lo[a] + hi[a]) for a in range(3))
-    h = law_max(law_max(hi[0] - lo[0], hi[1] - lo[1]), hi[2] - lo[2])
+    h = edge(lo, hi)
     qx, qy = canonical(qx, qy)
     x = qx / OCT_MAX * 2.0 - 1.0
     y = qy / OCT_MAX * 2.0 - 1.0
@@ -235,6 +258,35 @@ def combine(code: int, p) -> float:
     if kind == 5:
         return law_max(p[a], law_min(p[b], p[c]))
     return law_min(p[a], law_max(p[b], p[c]))
+
+
+def rim_combine(code: int, p, n) -> float:
+    """The combine of rim planes: as `combine`, with every convex pair round past its corner line."""
+    kind, a, b, c = combine_parts(code)
+
+    def pair(i: int, j: int) -> float:
+        cs, w = dot(n[i], n[j]), math.sqrt(dot(cross(n[i], n[j]), cross(n[i], n[j])))
+        if not (w >= RIM_PAIR_SIN_MIN and p[j] - cs * p[i] > 0.0 and p[i] - cs * p[j] > 0.0):
+            return law_max(p[i], p[j])
+        ROUND[0] += 1
+        if MUTANT == "sharp_corner":
+            return law_max(p[i], p[j])
+        w2 = w * w
+        if cs >= 0.0:
+            num = (p[i] - p[j]) * (p[i] - p[j]) + 2.0 * (w2 / (1.0 + cs)) * p[i] * p[j]
+        else:
+            num = (p[i] + p[j]) * (p[i] + p[j]) - 2.0 * (w2 / (1.0 - cs)) * p[i] * p[j]
+        return math.sqrt(num / w2)
+
+    if kind == 1:
+        return pair(0, 1)
+    if kind == 3:
+        return law_max(law_max(pair(0, 1), pair(0, 2)), pair(1, 2))
+    if kind == 5:
+        return law_min(pair(a, b), pair(a, c))
+    if kind == 6:
+        return law_min(p[a], pair(b, c))
+    return combine(code, p)
 
 
 def arg(ks, p, larger: bool) -> int:
@@ -310,7 +362,7 @@ def leaf_value(leaf, x):
         return s, D_B_OUTSIDE, tag
     own = [pl for sp, pl in rims if MUTANT == "rim_any_plane" or sp == j]
     q = [dot(n, x) - d for n, d in own]
-    return s, combine(rc[j] >> 2 & 31, q), tag
+    return s, rim_combine(rc[j] >> 2 & 31, q, [n for n, _ in own]), tag
 
 
 def value(tree, lo, hi, pt):
@@ -318,6 +370,7 @@ def value(tree, lo, hi, pt):
         x = pt
     else:
         x = tuple(law_min(law_max(pt[a], lo[a]), hi[a]) for a in range(3))
+    cell_h = edge(lo, hi)
     node = tree
     while node is not None and node[0] == "split":
         mid = tuple(0.5 * (lo[a] + hi[a]) for a in range(3))
@@ -332,20 +385,20 @@ def value(tree, lo, hi, pt):
     b = tuple(hi[i] - x[i] for i in range(3))
     bd = law_max(law_min(law_min(law_min(a[0], a[1]), a[2]), law_min(law_min(b[0], b[1]), b[2])), 0.0)
     if node is None:
-        return bd, D_B_OUTSIDE, bd, 0, None
+        return bd, D_B_OUTSIDE, bd, 0, None, 0.0
     s, db, tag = leaf_value(node, x)
     reach = abs(s) if MUTANT == "no_bd_term" else law_min(abs(s), bd)
-    return s, db, reach, 1, tag
+    return s, db, reach, 1, tag, cell_h if MUTANT == "band_of_cell" else edge(lo, hi)
 
 
 def accepts(got) -> int:
-    """The acceptance of a crossing at the point: a record leaf with |s| <= tau_s and d_b <= EPS_SEAM; never in an
-    empty box."""
-    s, db, _, leaf, _ = got
+    """The acceptance of a crossing at the point: a record leaf with |s| <= tau_s and d_b <= band(h), h the leaf box's
+    longest edge; never in an empty box."""
+    s, db, _, leaf, _, h = got
     if not leaf:
         return 0
     tau = 2.0 * TAU_S if MUTANT == "accept_tau_double" else TAU_S
-    if abs(s) <= tau and (MUTANT == "accept_any_db" or db <= EPS_SEAM):
+    if abs(s) <= tau and (MUTANT == "accept_any_db" or db <= band(h)):
         return 1
     got_leaf_refused[0] += 1
     return 0
@@ -439,6 +492,7 @@ def main(argv: list[str]) -> int:
     psides = " ".join(f"{s}:{census['point side', s]}" for s in range(3))
     print(f"lol eval census: records by combine kind {kinds}; by rim side {sides}; splits {census['splits']}")
     print(f"lol eval census: acceptance {total_accepted[0]} points accept, {total_refused[0]} leaf points refuse")
+    print(f"lol eval census: convex rim pairs past their corner line {ROUND[0]}")
     print(f"lol eval census: ties signed zero {TIES['signed zero']} plane {TIES['plane']}")
     print(f"lol eval census: points by combine kind {pkinds}; by selected plane's rim side {psides}")
     if not errors:
@@ -446,6 +500,8 @@ def main(argv: list[str]) -> int:
             errors.append("the acceptance is not exercised both ways (accepting and refusing leaf points)")
         errors += [f"combine kind {k}: no point evaluated in it" for k in range(7) if census["point kind", k] == 0]
         errors += [f"rim side {s}: no point evaluated in it" for s in range(3) if census["point side", s] == 0]
+        if ROUND[0] == 0:
+            errors.append("no point past a convex rim corner")
         if census["splits"] == 0:
             errors.append("no split in any record cell")
     for e in errors:

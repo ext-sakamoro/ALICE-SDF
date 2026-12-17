@@ -283,7 +283,7 @@ jobs:
             python3 scripts/libtest_count.py "counted-$name.log" --min "${spec#*:}" --what "$name"
           done
 
-      # the record march with the triangle path compiled out (plane records, design R5): the plane-record tests with the
+      # the record march with the triangle path compiled out (plane records): the plane-record tests with the
       # default features and with triangle-cells off give the same digest of the hits; 0 passed tests, an off run that
       # built the feature, or a different digest fail (scripts/triangle_cells_off_check.py)
       - name: Test (record march with triangle-cells off, compared)

@@ -1,5 +1,4 @@
-//! The ASPL bytes of the 1a fold scenes are the same on every target (design item 9 of the plane record sidecar note:
-//! the stored offset is the nearest code, computed with IEEE basic operations only, so x86 and arm write the same file).
+//! The ASPL bytes of the fold scenes are the same on every target (the stored offset is the nearest code, computed with IEEE basic operations only, so x86 and arm write the same file).
 //!
 //! Each scene is built on a level whose corner and cell size are not powers of 2, its record cells are written with
 //! `write_aspl`, and the SHA-256 of the file is compared with the value written below. The values were first taken on

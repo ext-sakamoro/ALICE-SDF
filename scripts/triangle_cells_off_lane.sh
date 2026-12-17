@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# The record march with the triangle path compiled out (design R5 of the plane records, the 1b done criterion):
+# The record march with the triangle path compiled out:
 # the plane-record tests run with the default features and again with `triangle-cells` off, and
-# scripts/triangle_cells_off_check.py compares the two runs (0 passed tests, a failed test, a missing R5 line,
+# scripts/triangle_cells_off_check.py compares the two runs (0 passed tests, a failed test, a missing digest line,
 # an off run that built the feature, or a different digest of the hits fail). Called by preflight.sh; ci.yml writes the same two
 # runs in its step, so that the CI coverage check can read them (test_triangle_cells_off_check.py compares the two).
 # Scope: the plane-record tests only (plane_march, plane_golden); the other sheet_field tests attach kink cells,
