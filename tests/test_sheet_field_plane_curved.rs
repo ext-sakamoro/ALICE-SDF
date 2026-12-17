@@ -8,7 +8,9 @@
 //! the margin), or it splits toward `D_MAX`. The scenes are cylinder and sphere patches (with their rim) over radii
 //! that span `κh²/8` from below `position_bound(h)` to above `0.01`; per scene and per cover the test counts the
 //! flagged cells, the records by plane count, the splits, the deepest split, the error leaves, the record bytes and the
-//! build time. The gate: no error leaf on either cover, every ASKC s cell also an S1 s cell, cells built on both.
+//! build time. The gate: every error leaf on either cover is the named refusal of an apex (a record holds at most
+//! `MAX_PLANES` planes, so 4 or more faces meeting at a mesh vertex have none) at or within one leaf edge of a mesh
+//! vertex, no error for any other reason, every ASKC s cell also an S1 s cell, cells built on both.
 
 // the build time is measured with the wall clock (reported only, never compared)
 #![allow(clippy::disallowed_methods)]
@@ -19,7 +21,7 @@ use alice_sdf::sheet_field::build::{level_from_fn, sheet};
 use alice_sdf::sheet_field::kink::KinkSheet;
 use alice_sdf::sheet_field::kink_build::{record_s_cell_boxes, s_cell_boxes, SheetGeom};
 use alice_sdf::sheet_field::plane_cell::{
-    build_cell_counted, child_box, position_bound, Built, Face, RimSeg, D_MAX,
+    build_cell_counted, child_box, position_bound, Built, Face, RimSeg, D_MAX, MAX_PLANES,
 };
 use alice_sdf::sheet_field::plane_file::sheet_faces;
 use glam::{DVec3, Vec3};
@@ -105,7 +107,37 @@ struct Tally {
     deepest: u32,
     errors: usize,
     bytes: usize,
-    reasons: Vec<String>,
+    error_leaves: Vec<ErrorLeaf>,
+}
+
+/// One error leaf: its box and the builder's reason.
+#[derive(Clone, Debug)]
+struct ErrorLeaf {
+    lo: DVec3,
+    hi: DVec3,
+    reason: String,
+}
+
+impl ErrorLeaf {
+    /// The distance from the box to the nearest mesh vertex, in leaf edges (0: the box holds one).
+    fn vertex_distance(&self, verts: &[DVec3]) -> f64 {
+        verts
+            .iter()
+            .map(|v| (*v - v.clamp(self.lo, self.hi)).length())
+            .fold(f64::INFINITY, f64::min)
+            / (self.hi - self.lo).max_element()
+    }
+
+    /// Whether this is the one refusal a smooth mesh may leave: "apex: k planes" with k over `MAX_PLANES`, at or
+    /// within one leaf edge of a mesh vertex.
+    fn is_apex_at_a_vertex(&self, verts: &[DVec3]) -> bool {
+        let planes = self
+            .reason
+            .strip_prefix("apex: ")
+            .and_then(|r| r.strip_suffix(" planes"))
+            .and_then(|k| k.parse::<usize>().ok());
+        planes.is_some_and(|k| k > MAX_PLANES) && self.vertex_distance(verts) <= 1.0
+    }
 }
 
 impl Tally {
@@ -133,9 +165,11 @@ impl Tally {
             Built::Error(e) => {
                 self.errors += 1;
                 self.deepest = self.deepest.max(depth);
-                if self.reasons.len() < 4 {
-                    self.reasons.push(e.clone());
-                }
+                self.error_leaves.push(ErrorLeaf {
+                    lo,
+                    hi,
+                    reason: e.clone(),
+                });
             }
         }
     }
@@ -233,16 +267,21 @@ fn measure(kind: &str, r: f64, mesh: &Mesh) -> (usize, (Tally, BoxKeys), (Tally,
         t1.cells, t1.records, &t1.by_planes[1..], t1.splits, t1.deepest, t1.errors, t1.bytes, dt1,
         t0.cells, t0.records, &t0.by_planes[1..], t0.splits, t0.deepest, t0.errors, t0.bytes, dt0,
     );
-    for e in t1.reasons.iter().chain(&t0.reasons) {
-        println!("  error leaf ({kind} R {r}): {e}");
+    for e in t1.error_leaves.iter().chain(&t0.error_leaves) {
+        println!(
+            "  error leaf ({kind} R {r}): {}, nearest mesh vertex {:.3} leaf edges away",
+            e.reason,
+            e.vertex_distance(v)
+        );
     }
     (surface, (t1, box_keys(&b1)), (t0, box_keys(&b0)))
 }
 
-/// The sweep: per scene, S1 builds no error leaf and covers every cell the ASKC cover does (the sets, not only the
-/// counts), S1 flags cells the ASKC cover leaves out where only S1 can (R >= 20, below), and cells are built.
+/// The sweep: per scene, every error leaf is an apex refusal at a mesh vertex, S1 covers every cell the ASKC cover does
+/// (the sets, not only the counts), S1 flags cells the ASKC cover leaves out where only S1 can (R >= 20, below), and
+/// cells are built.
 fn sweep(scenes: &[(&str, f64, Mesh)]) {
-    let mut errors = 0usize;
+    let mut other = Vec::new();
     let mut compared = [0usize; 2];
     let mut rows = Vec::new();
     for (kind, r, mesh) in scenes {
@@ -270,7 +309,11 @@ fn sweep(scenes: &[(&str, f64, Mesh)]) {
                 k0.len()
             );
         }
-        errors += t1.errors + t0.errors;
+        for e in t1.error_leaves.iter().chain(&t0.error_leaves) {
+            if !e.is_apex_at_a_vertex(&mesh.0) {
+                other.push(format!("{kind} R {r}: {}", e.reason));
+            }
+        }
         compared[0] += t1.cells;
         compared[1] += t0.cells;
         rows.push((kind.to_string(), *r, surface, t1.cells, t0.cells));
@@ -280,7 +323,38 @@ fn sweep(scenes: &[(&str, f64, Mesh)]) {
         compared[0] > 0 && compared[1] > 0,
         "no cell built on a cover: {compared:?}"
     );
-    assert_eq!(errors, 0, "error leaves on the curved patches");
+    assert!(
+        other.is_empty(),
+        "{} error leaves are not apex refusals at a mesh vertex: {other:?}",
+        other.len()
+    );
+}
+
+// the rule of the sweep refuses every other error: another reason at a vertex, an apex no record limit explains, and an
+// apex refusal away from every vertex
+#[test]
+fn only_an_apex_refusal_at_a_mesh_vertex_is_allowed() {
+    let verts = [DVec3::new(0.5, 0.5, 0.5)];
+    let leaf = |x: f64, reason: &str| ErrorLeaf {
+        lo: DVec3::new(x, 0.0, 0.0),
+        hi: DVec3::new(x + 1.0, 1.0, 1.0),
+        reason: reason.to_string(),
+    };
+    for (x, reason, allowed) in [
+        (0.0, "apex: 4 planes", true),
+        (1.25, "apex: 5 planes", true),
+        (1.75, "apex: 4 planes", false),
+        (0.0, "apex: 3 planes", false),
+        (0.0, "apex", false),
+        (0.0, "coverage: a facet is outside its plane's part", false),
+        (0.0, "extra zero set: plane 0", false),
+    ] {
+        assert_eq!(
+            leaf(x, reason).is_apex_at_a_vertex(&verts),
+            allowed,
+            "{reason} at x {x}"
+        );
+    }
 }
 
 // short patches (a 1.2 long cylinder, caps at most 0.6 wide) at three radii: kh^2/8 above eps, between pb(h) and
@@ -296,7 +370,7 @@ fn records_on_curved_patches_against_the_askc_cover() {
 }
 
 // the full sweep (3 long cylinders and caps up to 1.8 wide at six radii, about 12 minutes in release); its last
-// result is recorded with the plane record design. The sphere R 0.2 cap is the known defect below
+// result is recorded with the plane record design.
 #[test]
 #[ignore = "measurement: the full curved sweep, about 12 minutes in release (run with --ignored --nocapture)"]
 fn records_on_curved_patches_full_sweep() {
@@ -309,10 +383,8 @@ fn records_on_curved_patches_full_sweep() {
     sweep(&scenes);
 }
 
-// a sphere cap narrower than one cell (R 0.2 at h 0.3, kh about 1.5): the record builder leaves error leaves at
-// D_MAX ("extra zero set: plane 0 accepts a piece up to ~2.9e-3 from its facets") under both covers alike
+// a sphere cap narrower than one cell (R 0.2 at h 0.3, kh about 1.5): apex refusals at its mesh vertices only
 #[test]
-#[ignore = "known defect: PLANE-BUILD-CURVED-CAP: a sphere cap of radius 0.2 in cells of 0.3 leaves 2 error leaves at D_MAX under both covers (one plane per leaf cannot certify the cap); the fix is in the record builder"]
-fn a_cap_narrower_than_a_cell_builds_without_error_leaves() {
+fn a_cap_narrower_than_a_cell_leaves_only_apex_refusals() {
     sweep(&[("sphere", 0.2, sphere(0.2, 0.9))]);
 }
