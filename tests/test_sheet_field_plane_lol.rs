@@ -149,8 +149,8 @@ fn apex() -> Mesh {
 /// Five strips folded up and down along x, the four creases inside one level cell: more planes than one record holds, so
 /// the cell splits, and the rim at the strips' ends runs through the split leaves.
 fn zigzag() -> Mesh {
-    let xs = [0.0, 0.23, 0.30, 0.38, 0.45, 0.7];
-    let z = |i: usize| if i.is_multiple_of(2) { 0.29 } else { 0.31 };
+    let xs = [0.6, 0.83, 0.90, 0.98, 1.05, 1.3];
+    let z = |i: usize| if i.is_multiple_of(2) { 0.59 } else { 0.61 };
     let qs: Vec<[DVec3; 4]> = (0..xs.len() - 1)
         .map(|i| {
             let (a, b) = ((xs[i], z(i)), (xs[i + 1], z(i + 1)));
