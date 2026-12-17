@@ -1,6 +1,6 @@
 //! The ASPL plane record sidecar against a second reader. `tests/oracles/aspl_count.py` shares no code with the crate
-//! and is written from the format text, except for what that text names without defining (its docstring lists them). The crate builds records on synthetic scenes and writes them; the script reads the
-//! file, and every sheet, cell, split and leaf it finds must be the one the crate held in memory. The two must also
+//! and is written from the format text. The crate builds records on synthetic scenes and writes them; the script reads
+//! the file, and every sheet, cell, split and leaf it finds must be the one the crate held in memory. The two must also
 //! agree on which damaged copies of a file are refused. Plane values are not compared here: the codes are.
 
 use std::collections::BTreeSet;
