@@ -1,4 +1,4 @@
-//! The accepted band past a rim (design note item 55): `band(h) = m(h) - pb(h)`, the certificate walking exactly that
+//! The accepted band past a rim: `band(h) = m(h) - pb(h)`, the certificate walking exactly that
 //! band, the refusal of a record cell at or above `h*` (where the band stops bridging two quantised rims).
 //!
 //! Oracles are closed forms from the constants (`m(h) = min(MARGIN_K h, EPS_SEAM / 4)`, `pb(h) = (sqrt3 7.7e-4 +
