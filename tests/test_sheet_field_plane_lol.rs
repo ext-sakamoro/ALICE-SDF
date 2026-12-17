@@ -18,7 +18,9 @@ use std::fmt::Write as _;
 use alice_sdf::sheet_field::build::{level_from_fn, sheet};
 use alice_sdf::sheet_field::kink::KinkSheet;
 use alice_sdf::sheet_field::kink_build::SheetGeom;
-use alice_sdf::sheet_field::plane_cell::{build_cell_counted, Built, Combine, RimSide, D_MAX};
+use alice_sdf::sheet_field::plane_cell::{
+    band, build_cell_counted, child_box, Built, Combine, RimSide, D_MAX,
+};
 use alice_sdf::sheet_field::plane_file::{
     sheet_cells, sheet_faces, write_aspl, AsplFile, AsplSheet, SheetCell,
 };
@@ -142,6 +144,25 @@ fn apex() -> Mesh {
     let f = vec![[0, 1, 4], [1, 2, 4], [2, 3, 4], [3, 0, 4]];
     let rim = vec![[0, 1], [1, 2], [2, 3], [3, 0]];
     (v, f, rim)
+}
+
+/// Five strips folded up and down along x, the four creases inside one level cell: more planes than one record holds, so
+/// the cell splits, and the rim at the strips' ends runs through the split leaves.
+fn zigzag() -> Mesh {
+    let xs = [0.0, 0.23, 0.30, 0.38, 0.45, 0.7];
+    let z = |i: usize| if i.is_multiple_of(2) { 0.29 } else { 0.31 };
+    let qs: Vec<[DVec3; 4]> = (0..xs.len() - 1)
+        .map(|i| {
+            let (a, b) = ((xs[i], z(i)), (xs[i + 1], z(i + 1)));
+            [
+                p(a.0, 0.05, a.1),
+                p(b.0, 0.05, b.1),
+                p(b.0, 1.15, b.1),
+                p(a.0, 1.15, a.1),
+            ]
+        })
+        .collect();
+    quads(&qs, false)
 }
 
 /// Where the ray `o + d t` enters the sheet's first level box (`t >= 0`, 1e-4 inside), or `None` when it misses it.
@@ -347,6 +368,7 @@ fn scenes() -> (Vec<Scene>, Vec<String>) {
     meshes.push(("corner_mixed".into(), mixed(false), base));
     meshes.push(("corner_mixed_mirror".into(), mixed(true), base));
     meshes.push(("apex4".into(), apex(), base));
+    meshes.push(("zigzag5".into(), zigzag(), base));
     // a finer level, and rim-cover cells past the rim's offset range (rim side Outside)
     meshes.push((
         "fold60_h01".into(),
@@ -400,6 +422,57 @@ fn keys(stored: &AsplSheet) -> Vec<(usize, usize, usize)> {
                 out.push((li, br.brick as usize, c));
             }
         }
+    }
+    out
+}
+
+/// Points on the surface of a split leaf's record and past its rim by more than the leaf's band and less than its cell's,
+/// at most 4 per leaf: a crossing there is refused, and accepted by a rule that takes the cell's edge for the leaf's.
+/// Returns (cell ordinal, point).
+fn between_bands(sc: &Scene) -> Vec<(usize, DVec3)> {
+    fn walk(b: &Built, lo: DVec3, hi: DVec3, cell_h: f64, out: &mut Vec<DVec3>) {
+        match b {
+            Built::Split(kids) => {
+                for (k, kid) in kids.iter().enumerate() {
+                    let (clo, chi) = child_box(lo, hi, k);
+                    walk(kid, clo, chi, cell_h, out);
+                }
+            }
+            Built::Record(rec) => {
+                let (inner, outer) = (band((hi - lo).max_element()), band(cell_h));
+                if inner >= outer {
+                    return;
+                }
+                let past = inner.midpoint(outer);
+                for rim in rec.rims.iter().take(4) {
+                    let (sp, rp) = (&rec.planes[usize::from(rim.surface)], &rim.plane);
+                    // the two planes meet at right angles: two moves land on both
+                    let mut x = 0.5 * (lo + hi);
+                    x -= sp.n * sp.eval(x);
+                    x += rp.n * (past - rp.eval(x));
+                    let d = rec.d_b(x);
+                    let inside = x.cmpgt(lo).all() && x.cmplt(hi).all();
+                    if inside && rec.s(x).abs() < 0.5 * f64::from(JUMP_S) && d > inner && d < outer
+                    {
+                        out.push(x);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    let boxes = sc.stored.cell_boxes(&sc.sheet).expect("boxes");
+    for (k, (lo, hi, t)) in boxes.into_iter().enumerate() {
+        let mut xs = Vec::new();
+        walk(
+            &t.to_built(lo, hi),
+            lo,
+            hi,
+            (hi - lo).max_element(),
+            &mut xs,
+        );
+        out.extend(xs.into_iter().map(|x| (k, x)));
     }
     out
 }
@@ -506,6 +579,20 @@ fn points(sc: &Scene, seed: u64) -> (Vec<(usize, DVec3, [f64; 3], u8)>, [usize; 
             ));
         }
     }
+    for (k, x) in between_bands(sc) {
+        let (l, b, c) = ks[k];
+        let v = ps.value_at(l, b, c, x).expect("a stored cell answers");
+        let acc = ps
+            .accepts_at(l, b, c, x, f64::from(JUMP_S))
+            .expect("a stored cell answers");
+        assert!(
+            v.leaf && !acc,
+            "{}: {x:?} past the leaf's band is accepted",
+            sc.name
+        );
+        leaf += 1;
+        out.push((k, x, [v.s, v.db, v.reach], 1));
+    }
     (out, [leaf, clamped, on_mid])
 }
 
@@ -558,13 +645,13 @@ fn plane_record_scenes_for_the_lol_evaluator() {
     if let Some(d) = &dir {
         std::fs::create_dir_all(d).expect("dir");
     }
-    let mut total = 0;
+    let (mut total, mut between) = (0, 0);
     let (scenes, refused) = scenes();
     // a scene whose build holds a cell it could not certify cannot be written; the known one is named and stays in
     // the output, any other fails the test
     for e in &refused {
         if e.starts_with("apex4:") {
-            println!("lol scene FAIL-known, excluded pending the 1a builder: {e}");
+            println!("lol scene FAIL-known, excluded (the builder refuses it): {e}");
         } else {
             panic!("lol scene not written: {e}");
         }
@@ -588,11 +675,17 @@ fn plane_record_scenes_for_the_lol_evaluator() {
                 .expect("write json");
         }
         total += pts.len();
+        between += between_bands(sc).len();
     }
+    assert!(
+        between > 0,
+        "no point between a split leaf's band and its cell's"
+    );
+    println!("lol scenes: {between} points between a split leaf's band and its cell's");
     println!("lol scenes: {total} points written: {}", dir.is_some());
 }
 
-// Ruling 12 of the record march: an empty box reads s = +bd on either side of the solid, so where it meets a record leaf
+// An empty box reads s = +bd on either side of the solid, so where it meets a record leaf
 // with s < 0 the march bisects a sign change to the face and refuses it. The count of those refusals is the rule's cost,
 // printed per scene over a fixed ray bundle (rays from 26 directions around the scene's mesh, 4 offsets each); the
 // march must stay decided on every ray
@@ -780,6 +873,8 @@ fn empty_box_face_refusals_are_counted_per_scene() {
 /// The record cells of a scene, found from a point by their level grid (finest level first, as the march looks them up).
 struct RecordIndex {
     ps: PlaneSheet,
+    /// Per record cell: its box and its decoded tree.
+    trees: Vec<(DVec3, DVec3, Built)>,
     keys: Vec<(usize, usize, usize)>,
     grid: std::collections::HashMap<(usize, [i64; 3]), usize>,
     levels: Vec<(DVec3, f64)>,
@@ -814,12 +909,46 @@ impl RecordIndex {
             "{}: two record cells on one grid cell",
             sc.name
         );
+        let trees = boxes
+            .into_iter()
+            .map(|(lo, hi, t)| (lo, hi, t.to_built(lo, hi)))
+            .collect();
         Self {
             ps,
+            trees,
             keys,
             grid,
             levels,
         }
+    }
+
+    /// Whether the record rule holds at `p`, read from the decoded record and not through the march's own acceptance:
+    /// `|s| <= JUMP_S` and `d_b <= band(h)`, `h` the edge of the leaf's box.
+    fn within_band(&self, p: DVec3) -> bool {
+        for (li, (llo, h)) in self.levels.iter().enumerate() {
+            let i = ((p - *llo) / *h).floor();
+            let Some(&k) = self.grid.get(&(li, [i.x as i64, i.y as i64, i.z as i64])) else {
+                continue;
+            };
+            let (mut lo, mut hi, ref tree) = self.trees[k];
+            let mut node = tree;
+            loop {
+                match node {
+                    Built::Split(kids) => {
+                        let up = p.cmpge(0.5 * (lo + hi));
+                        let c = usize::from(up.x) << 2 | usize::from(up.y) << 1 | usize::from(up.z);
+                        (lo, hi) = child_box(lo, hi, c);
+                        node = &kids[c];
+                    }
+                    Built::Record(r) => {
+                        return r.s(p).abs() <= f64::from(JUMP_S)
+                            && r.d_b(p) <= band((hi - lo).max_element());
+                    }
+                    _ => return false,
+                }
+            }
+        }
+        false
     }
 
     /// (s, in a record leaf, accepted) at `p`, when a record cell holds it.
@@ -840,7 +969,7 @@ impl RecordIndex {
     }
 
     /// Every accepted root of the record `s` along `o + d t` for `t` in `[ta, tb]`, stepped by `dt` at the f32 points
-    /// the march samples: a sign change between two record-leaf samples whose midpoint accepts (ruling 12: a sample
+    /// the march samples: a sign change between two record-leaf samples whose midpoint accepts (a sample
     /// in an empty box, or outside every record cell, breaks the chain).
     fn roots(&self, o: Vec3, d: Vec3, ta: f64, tb: f64, dt: f64) -> Vec<f64> {
         let at = |t: f64| (o + d * t as f32).as_dvec3();
@@ -1037,7 +1166,6 @@ fn the_cell_walk_clear_means_no_accepted_record_root_in_its_span() {
 #[test]
 fn the_first_root_at_a_record_record_face_is_the_nearer_cells() {
     use alice_sdf::sheet_field::plane_cell::position_bound;
-    use alice_sdf::sheet_field::plane_cell::EPS_SEAM;
     use alice_sdf::sheet_field::plane_march::EvalSource;
     let (mut judged, mut excluded) = (0usize, 0usize);
     let mut max_dev = 0.0f64;
@@ -1047,6 +1175,7 @@ fn the_first_root_at_a_record_record_face_is_the_nearer_cells() {
         let file = AsplFile::from_bytes(&sc.bytes).unwrap_or_else(|e| panic!("{}", e.message()));
         attach_planes(&file, std::slice::from_mut(&mut sh), 0).expect("attach");
         let probe = sh.clone();
+        let records = RecordIndex::new(&sc);
         let field = SheetField::new(vec![sh], ValidRule::CellV1);
         let lv = &probe.levels[0];
         let h = lv.h;
@@ -1175,13 +1304,12 @@ fn the_first_root_at_a_record_record_face_is_the_nearer_cells() {
                                                     ));
                                                     continue;
                                                 };
-                                                // that zero is a crossing the record accepts only where its d_b is
-                                                // within EPS_SEAM (the record's acceptance at its own point); past
-                                                // the rim the march rightly refuses it, and the case is not judged
-                                                let db_z = probe
-                                                    .sample(o + d * t_z as f32, ValidRule::CellV1)
-                                                    .db;
-                                                if f64::from(db_z) > EPS_SEAM {
+                                                // that zero is a crossing only where the record rule holds at its own
+                                                // point; past the rim's band the march rightly refuses it, and the
+                                                // case is not judged (the rule is read from the decoded record, so a
+                                                // march that refuses too much fails here)
+                                                let z = (o + d * t_z as f32).as_dvec3();
+                                                if !records.within_band(z) {
                                                     excluded += 1;
                                                     continue;
                                                 }

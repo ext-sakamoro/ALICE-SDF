@@ -25,7 +25,7 @@ D2 = "b" * 64
 
 def run(digest: str = D1, flag: str = "true", passed: int = 7, failed: bool = False, lines: int = 1) -> str:
     out = "running 7 tests\n"
-    out += "".join(f"R5 digest {digest} rays 432 hits 210 triangle-cells {flag}\n" for _ in range(lines))
+    out += "".join(f"record march digest {digest} rays 432 hits 210 triangle-cells {flag}\n" for _ in range(lines))
     out += "test record_march_hits_digest_for_the_feature_off_comparison ... ok\n"
     if failed:
         out += "test result: FAILED. 6 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.0s\n"

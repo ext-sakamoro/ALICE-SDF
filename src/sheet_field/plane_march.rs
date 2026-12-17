@@ -1,7 +1,7 @@
 //! The march's reader of the plane records (ASPL): in a record cell, `s` and `d_b` are the record's, not the trilinear
 //! interpolation and not the triangles of the ASKC sidecar.
 //!
-//! Rules (fixed in the design note before the code, items 11-14 of the record march addendum):
+//! Rules:
 //! - Leaf pick: the f64 point is first clamped into the record cell's box, then the tree is descended; at a split node
 //!   the child is chosen per axis by `x >= m` (`m` the box's midpoint as [`child_box`] computes it), so a point on a
 //!   split plane goes to the upper child.
@@ -32,7 +32,7 @@ use crate::compiled::real::LawMinMax;
 
 /// Where a sample's `s` and `d_b` came from.
 ///
-/// Diagnostic only (ruling 14(ii) of the record march): the march never branches on it and nothing counts a mismatch
+/// Diagnostic only: the march never branches on it and nothing counts a mismatch
 /// between the tag and the source that was read; tests read it to see which path answered a sample.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EvalSource {
@@ -73,7 +73,7 @@ pub struct PlaneSheet {
 }
 
 thread_local! {
-    /// Bisected sign changes refused where one side lay in an empty box of a record cell (ruling 12: the cost report).
+    /// Bisected sign changes refused where one side lay in an empty box of a record cell (read by the cost report).
     static EMPTY_FACE_REFUSALS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -164,8 +164,8 @@ pub fn take_root_work() -> (usize, usize) {
 
 /// The record march's cost report.
 ///
-/// What this thread's marches refused, accepted and searched since the last [`take_record_march_cost`] (ruling 12:
-/// the refusals belong to the cost a run reports).
+/// What this thread's marches refused, accepted and searched since the last [`take_record_march_cost`]
+/// (the refusals belong to the cost a run reports).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RecordMarchCost {
     /// Bisected sign changes refused with one end in an empty box of a record cell.

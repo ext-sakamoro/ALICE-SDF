@@ -227,7 +227,7 @@ impl Sheet {
                     }
                 }
                 let tm = l.midpoint(r) as f32;
-                // ruling 12: a sign change whose bracket touches an empty box of a record cell is the empty box's
+                // a sign change whose bracket touches an empty box of a record cell is the empty box's
                 // +bd against a leaf's s, never a crossing; it is refused and the search goes on from the far end
                 // of the bracket with that end's sign (the leaf's own root is then found inside the leaf)
                 let empty = |t: f64| {
@@ -354,7 +354,7 @@ impl Sheet {
                         && sp.abs() <= f64::from(JUMP_S)
                         && s_in.abs() <= f64::from(JUMP_S)
                     {
-                        // ruling 12: refused when either side is an empty box of a record cell; the walk then
+                        // refused when either side is an empty box of a record cell; the walk then
                         // searches this cell from its entry with the entry's own sign (exact_cell_root below)
                         if empty_in(kp, o + d * tp as f32) || empty_in(key, p) {
                             super::plane_march::count_empty_face_refusal();
