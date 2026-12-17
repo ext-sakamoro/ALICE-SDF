@@ -30,6 +30,23 @@
 //!   `f · L'/L²` term within `|f| ≤ r₀ L(y)`. Beyond it the field continues with slope `1/((1 + 2ε) L_max)`
 //!   (a continuous clamp), so the output is 1-Lipschitz everywhere.
 //!
+//! # The far hull
+//!
+//! - On `[y_i, y_{i+1}]` the weights sum to 1, so `f = d_i + Σ_k w_k (d_k − d_i)`. Outside every loop the
+//!   signed distances are the distances to the curves, and those differ by at most the curves' Hausdorff
+//!   distance, so `|d_k − d_i| ≤ H_i` (the bound of level i against the other three) and
+//!   `f ≥ d_i − S_i H_i`. A loop lies in the box of its control points (uniform cubic B-spline), so outside
+//!   that box widened by `S_i H_i` (plus a margin) `f > 0`: the surface is strictly inside the box
+//!   `[y_i, y_{i+1}] ×` (widened box). Past the end levels the field is positive, so the union of these boxes
+//!   holds the whole surface.
+//! - Along y each box overlaps its neighbours by half their interval, so a point inside the body on a level
+//!   is inside two boxes, not on a face.
+//! - The output is `max(field, d_box − r₀)` with `d_box` the signed distance to the union of the boxes
+//!   (exact outside, negative inside). Both are 1-Lipschitz lower bounds of the distance, the max keeps
+//!   the sign (inside the boxes `d_box − r₀ < −r₀ < 0`), within `r₀` of the boxes the field is unchanged
+//!   (the near field: where `−r₀ < f ≤ r₀ / ((1 + 2ε) L_max)` the field wins), and far from the stack the
+//!   value is the box distance less `r₀` instead of the distance divided by the largest bound.
+//!
 //! Author: Moroya Sakamoto
 
 use super::loft::closed_curve_distance;
@@ -41,6 +58,8 @@ use serde::{Deserialize, Serialize};
 pub const SMOOTH_STACK_HAUSDORFF_SAMPLES: usize = 32;
 /// Samples of the interval parameter when bounding the interpolation weights
 const WEIGHT_SAMPLES: usize = 400;
+/// The far hull's relative and absolute margin past `S·H`, so the surface is strictly inside its boxes
+const HULL_MARGIN: f32 = 1e-3;
 
 /// A stack of closed spline sections along local Y
 ///
@@ -61,6 +80,10 @@ pub struct SmoothSectionStack {
     /// The near-field radius r₀ and the knot slope limit ε
     r0: f32,
     eps: f32,
+    /// The far hull: per interpolated interval `[y_i, y_{i+1}]` a box `[cx, hx, cy, hy, cz, hz]` (centre and
+    /// half size) that holds the surface strictly inside (see the module doc); recomputed on load
+    #[serde(skip)]
+    hull: Vec<[f32; 6]>,
 }
 
 /// The stored form of a [`SmoothSectionStack`], checked on load
@@ -298,11 +321,13 @@ impl SmoothSectionStack {
             .collect();
         // per-interval bounds on [y_i, y_{i+1}], i = 1 .. n−3
         let mut li = vec![0.0f32; n - 1];
+        let mut si = vec![0.0f32; n - 1];
         for i in 1..n - 2 {
             let mut worst = 0.0f32;
             for k in 0..=WEIGHT_SAMPLES {
                 let (w, wd) = hermite(&levels, i, k as f32 / WEIGHT_SAMPLES as f32);
                 let s: f32 = w.iter().map(|x| x.abs()).sum();
+                si[i] = si[i].law_max(s);
                 let (c0, c1, c2) = (-wd[0], -(wd[0] + wd[1]), -(wd[0] + wd[1] + wd[2]));
                 let a = c0.abs() * hs[i - 1] + c1.abs() * hs[i] + c2.abs() * hs[i + 1];
                 worst = worst.law_max((s * s + a * a).sqrt());
@@ -324,6 +349,34 @@ impl SmoothSectionStack {
                 }
             }
         }
+        // the far hull: on [y_i, y_{i+1}] the field is f = d_i + Σ_k w_k (d_k − d_i) (the weights sum to 1),
+        // and outside every loop |d_k − d_i| ≤ H_i, the Hausdorff bound between level i and the other three
+        // levels of the interval (the distance to a loop's curve is 1-Lipschitz in the curve, and outside all
+        // loops the signed distances are the unsigned ones), so f ≥ d_i − S_i H_i with S_i = max_t Σ|w_k|.
+        // Each loop is a uniform cubic B-spline and lies in the box of its control points, so outside that box
+        // widened by S_i H_i (and a margin) f > 0: the surface is strictly inside the box
+        let mut hull = Vec::with_capacity(n - 3);
+        for i in 1..n - 2 {
+            let h = hs[i - 1]
+                .law_max(hs[i])
+                .law_max(levels_hausdorff_bound(&loops[i], &loops[i + 2]));
+            let (mut lo, mut hi) = (Vec2::splat(f32::INFINITY), Vec2::splat(f32::NEG_INFINITY));
+            for lp in &loops[i] {
+                for q in lp {
+                    lo = lo.min(*q);
+                    hi = hi.max(*q);
+                }
+            }
+            let half = (hi - lo) * 0.5;
+            let w = si[i] * h * (1.0 + HULL_MARGIN) + HULL_MARGIN * (1.0 + half.max_element());
+            let c = (lo + hi) * 0.5;
+            // along y the box overlaps its neighbours by half their interval: a box holds its own interval's
+            // surface, and a point inside the body on the level between two intervals is inside both boxes,
+            // not on a face (where the box distance would be 0)
+            let (ya, yb) = (levels[i], levels[i + 1]);
+            let ext = 0.5 * (levels[i] - levels[i - 1]).law_max(levels[i + 2] - levels[i + 1]) + w;
+            hull.push([c.x, half.x + w, 0.5 * (ya + yb), 0.5 * (yb - ya) + ext, c.y, half.y + w]);
+        }
         Ok(Self {
             levels,
             loops,
@@ -331,6 +384,7 @@ impl SmoothSectionStack {
             lmax,
             r0,
             eps,
+            hull,
         })
     }
 
@@ -350,6 +404,28 @@ impl SmoothSectionStack {
     #[must_use]
     pub const fn lipschitz(&self) -> f32 {
         self.lmax
+    }
+
+    /// The far hull's boxes, one per interpolated interval: `[cx, hx, cy, hy, cz, hz]` (centre and half size)
+    #[must_use]
+    pub fn hull(&self) -> &[[f32; 6]] {
+        &self.hull
+    }
+
+    /// The signed distance to the union of the hull's boxes (exact outside, negative inside)
+    fn hull_distance(&self, p: Vec3) -> f32 {
+        let mut best = f32::INFINITY;
+        for b in &self.hull {
+            let q = Vec3::new(
+                (p.x - b[0]).abs() - b[1],
+                (p.y - b[2]).abs() - b[3],
+                (p.z - b[4]).abs() - b[5],
+            );
+            let o = Vec3::new(q.x.law_max(0.0), q.y.law_max(0.0), q.z.law_max(0.0));
+            let d = o.length() + q.x.law_max(q.y).law_max(q.z).law_min(0.0);
+            best = best.law_min(d);
+        }
+        best
     }
 
     /// The interpolated, unnormalized field and the bound at height `y` (clamped to the interpolated range)
@@ -387,7 +463,11 @@ impl SmoothSectionStack {
         // past the end levels: an extrusion with the distance past the end plane
         let dw = (self.levels[1] - p.y).law_max(p.y - self.levels[n - 2]);
         let o = Vec2::new(d2.law_max(0.0), dw.law_max(0.0));
-        d2.law_max(dw).law_min(0.0) + o.length()
+        // the far hull lifts the field to the distance to the hull's boxes less r0 where that is larger:
+        // both are 1-Lipschitz lower bounds of the distance, the boxes hold the surface strictly inside (so
+        // inside them the hull is below −r0 and the sign is the field's), and within r0 of the boxes the
+        // field is kept as it is
+        (d2.law_max(dw).law_min(0.0) + o.length()).law_max(self.hull_distance(p) - self.r0)
     }
 }
 
@@ -660,4 +740,150 @@ mod tests {
             assert_eq!(a.eval(p).to_bits(), b.eval(p).to_bits());
         }
     }
+
+    // the field before the far hull (the near field, the continuous clamp and the end extrusion of `eval`),
+    // written out here from `raw` so the hull's oracles compare against it
+    fn field_without_hull(st: &SmoothSectionStack, p: Vec3) -> f32 {
+        let n = st.levels.len();
+        let (f, l) = st.raw(p.y, Vec2::new(p.x, p.z));
+        let lfar = st.lmax * (1.0 + 2.0 * st.eps);
+        let d2 = if f.abs() <= st.r0 * l {
+            f / l
+        } else {
+            f.signum() * (st.r0 + (f.abs() - st.r0 * l) / lfar)
+        };
+        let dw = (st.levels[1] - p.y).max(p.y - st.levels[n - 2]);
+        d2.max(dw).min(0.0) + Vec2::new(d2.max(0.0), dw.max(0.0)).length()
+    }
+
+    // a stack whose Hermite overshoots its loops: the outer levels are small, so the negative weights of
+    // the inner intervals pull the field below 0 just outside the radius-1 loops (the surface leaves the
+    // loops' boxes, by more than r₀ = 0.02, so the hull needs its S·H widening), and one short interval with
+    // a large Hausdorff distance gives a large bound
+    fn overshooting_stack() -> SmoothSectionStack {
+        let c = |r: f32| vec![circle(r, Vec2::ZERO, 24)];
+        let rs = [0.1f32, 1.0, 1.0, 1.0, 0.35, 1.0, 1.0, 0.1];
+        let ys = vec![0.0, 0.5, 1.0, 1.5, 1.55, 2.0, 2.5, 3.0];
+        SmoothSectionStack::new(ys, rs.iter().map(|&r| c(r)).collect(), 0.02, 0.1).unwrap()
+    }
+
+    // oracle (property, the zero set): the far hull keeps the sign of the field without the hull at every
+    // point (the overshoot just outside the loops, the deep interior, on the levels between intervals,
+    // past the ends) and its value near the surface, where −r₀ < f ≤ r₀ / ((1 + 2ε) L_max) (inside the
+    // hull is below −r₀; outside the field is at least the distance over (1 + 2ε) L_max and the hull at most
+    // the distance less r₀); deep inside it may lift the value toward −r₀, never to 0. Mutants: an unsigned hull (0 inside the boxes) lifts the interior to 0;
+    // boxes not widened by S·H cut the overshoot off
+    #[test]
+    fn the_far_hull_keeps_the_zero_set() {
+        let one = vec![circle(1.0, Vec2::ZERO, 16)];
+        let two = vec![
+            circle(0.45, Vec2::new(-0.55, 0.0), 16),
+            circle(0.45, Vec2::new(0.55, 0.0), 16),
+        ];
+        let split = SmoothSectionStack::new(
+            vec![0.0, 0.5, 1.0, 1.5, 2.0, 2.5],
+            vec![one.clone(), one.clone(), one, two.clone(), two.clone(), two],
+            0.3,
+            0.1,
+        )
+        .unwrap();
+        let (mut compared, mut inside, mut overshoot) = (0usize, 0usize, 0usize);
+        for st in [&split, &overshooting_stack()] {
+            let mut seed = 11u64;
+            for k in 0..40000 {
+                // half the points near the radius-1 wall, where the overshoot is
+                let p = if k % 2 == 0 {
+                    let a = lcg(&mut seed) * std::f32::consts::TAU;
+                    let r = 0.9 + lcg(&mut seed) * 0.3;
+                    Vec3::new(r * a.cos(), lcg(&mut seed) * 3.4 - 0.2, r * a.sin())
+                } else {
+                    Vec3::new(
+                        lcg(&mut seed) * 6.0 - 3.0,
+                        lcg(&mut seed) * 4.0 - 0.5,
+                        lcg(&mut seed) * 6.0 - 3.0,
+                    )
+                };
+                let want = field_without_hull(st, p);
+                let got = st.eval(p);
+                if want.abs() > 1e-6 {
+                    assert_eq!(got < 0.0, want < 0.0, "sign at {p}: got {got} want {want}");
+                    compared += 1;
+                }
+                let lfar = st.lipschitz() * (1.0 + 2.0 * st.eps);
+                if want > -st.r0 && want <= st.r0 / lfar {
+                    assert_eq!(got.to_bits(), want.to_bits(), "value changed at {p}: got {got} want {want}");
+                }
+                if want < -0.05 {
+                    inside += 1;
+                }
+                if want < 0.0 && Vec2::new(p.x, p.z).length() > 1.01 {
+                    overshoot += 1;
+                }
+            }
+        }
+        println!("signs compared {compared}, deep interior {inside}, overshoot past the loops {overshoot}");
+        assert!(compared > 70000 && inside > 200, "too few points: {compared} / {inside}");
+        assert!(overshoot > 20, "the scene has no overshoot past the loops ({overshoot})");
+    }
+
+    // oracle (bound): far from the stack the field is at least the distance to the box of all control
+    // points of the interpolated levels, widened by 1.5 on every side, which holds the hull's boxes
+    // widened by r₀: in x, z by S·H + r₀ (S ≤ 1.25 from the weights, H ≤ 0.65 the largest Hausdorff distance
+    // between levels of one interval, r₀ = 0.02: < 0.84), in y by the overlap of half the largest interval
+    // plus that (< 1.1). The far value no longer divides by the stack's largest bound. Red before the hull (the far value is the distance
+    // divided by (1 + 2ε) lmax)
+    #[test]
+    fn far_from_the_stack_the_field_is_at_least_the_box_distance() {
+        let st = overshooting_stack();
+        let n = st.levels.len();
+        let (mut lo, mut hi) = (Vec2::splat(f32::INFINITY), Vec2::splat(f32::NEG_INFINITY));
+        for lv in &st.loops[1..n - 1] {
+            for lp in lv {
+                for q in lp {
+                    lo = lo.min(*q);
+                    hi = hi.max(*q);
+                }
+            }
+        }
+        let w = 1.5f32;
+        let (blo, bhi) = (
+            Vec3::new(lo.x - w, st.levels[1] - w, lo.y - w),
+            Vec3::new(hi.x + w, st.levels[n - 2] + w, hi.y + w),
+        );
+        let mut seed = 5u64;
+        let mut compared = 0;
+        for _ in 0..4000 {
+            let dir = Vec3::new(lcg(&mut seed) - 0.5, lcg(&mut seed) - 0.5, lcg(&mut seed) - 0.5).normalize();
+            let p = Vec3::new(0.0, 1.5, 0.0) + dir * (4.0 + lcg(&mut seed) * 6.0);
+            let qd = (p - (blo + bhi) * 0.5).abs() - (bhi - blo) * 0.5;
+            let bd = qd.max(Vec3::ZERO).length() + qd.max_element().min(0.0);
+            if bd > 0.5 {
+                assert!(st.eval(p) >= bd - 1e-4, "at {p}: field {} < box distance {bd}", st.eval(p));
+                compared += 1;
+            }
+        }
+        println!("far points compared {compared}, lmax {}", st.lipschitz());
+        assert!(compared > 1000, "only {compared} far points");
+        assert!(st.lipschitz() > 3.0, "the scene's bound is not large ({})", st.lipschitz());
+    }
+
+    // oracle (property): 1-Lipschitz near and far on the overshooting stack, with steps that cross the
+    // hull's box borders (the far hull is a max of two 1-Lipschitz fields)
+    #[test]
+    fn the_overshooting_stack_is_one_lipschitz_across_the_hull() {
+        let st = overshooting_stack();
+        let mut seed = 9u64;
+        let mut worst = 0.0f32;
+        for _ in 0..40000 {
+            let p = Vec3::new(
+                lcg(&mut seed) * 8.0 - 4.0,
+                lcg(&mut seed) * 5.0 - 1.0,
+                lcg(&mut seed) * 8.0 - 4.0,
+            );
+            let dv = Vec3::new(lcg(&mut seed) - 0.5, lcg(&mut seed) - 0.5, lcg(&mut seed) - 0.5).normalize() * 1e-2;
+            worst = worst.max((st.eval(p + dv) - st.eval(p)).abs() / 1e-2);
+        }
+        assert!(worst <= 1.0 + 1e-3, "Lipschitz ratio {worst}");
+    }
+
 }
