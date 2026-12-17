@@ -558,10 +558,10 @@ impl Sheet {
 
     /// The march's acceptance of a sign change of `g` bisected to `[pa, pb]` with midpoint `pm`. In a record cell a
     /// crossing is a zero of the record's `s`, never of the reach-clamped `g` (`sign(s) min(|s|, bd)` goes to zero at
-    /// every leaf box face): refused (and counted) when either end lies in an empty box (ruling 12: the empty box's
+    /// every leaf box face): refused (and counted) when either end lies in an empty box (the empty box's
     /// `+bd` against a leaf's `s` is no crossing), and when both ends lie in record leaves whose `s` keeps its sign
     /// across the bracket (a leaf's face, or a split plane between two leaves of one sign); otherwise
-    /// [`Self::crossing_inside`] at the midpoint. The empty-box refusal is ruling 12's literal; in the march no bracket
+    /// [`Self::crossing_inside`] at the midpoint. In the march no bracket
     /// with an end in an empty box reaches it (in record cells a clear walk skips the `g`-bisection fallback, and the
     /// walk and the cell search refuse the empty box's face themselves; measured: the mutant accepting an empty end
     /// is red only in the direct test), so its own test calls it directly ([`Self::bracket_crossing_inside_hook`]).
@@ -698,7 +698,7 @@ impl Sheet {
     }
 
     fn crossing_inside(&self, p: Vec3, rule: ValidRule) -> bool {
-        // in a record cell the record's own acceptance (|s| <= tau_s, d_b <= EPS_SEAM; tau_s is the march's JUMP_S):
+        // in a record cell the record's own acceptance (|s| <= tau_s, d_b <= band(h); tau_s is the march's JUMP_S):
         // the level's d_b step belongs to the trilinear nodes, not to the record
         if let Some(ps) = &self.planes {
             if let Some(ok) = self.lookup(p, 0).and_then(|c| {
@@ -840,7 +840,7 @@ impl Sheet {
         let mut source = plane_march::EvalSource::Interp;
         // in a plane-record cell s and d_b are the record's, and the step bound is the record's reach (the distance
         // to the leaf's own zero set, at most the distance to the leaf box's boundary): no validity mask, no
-        // interpolation ([`plane_march`]); attributes stay trilinear until the attribute maps (design step 6)
+        // interpolation ([`plane_march`]); attributes stay trilinear until the attribute maps
         let record = self
             .planes
             .as_ref()

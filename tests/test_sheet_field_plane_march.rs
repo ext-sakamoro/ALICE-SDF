@@ -1,25 +1,26 @@
-//! The CPU march reading plane records (ASPL) in place of triangles: design addendum items 11-14 (record march).
+//! The CPU march reading plane records (ASPL) in place of triangles.
 //!
 //! Each scene is a fold of two strips built on a level whose corner and cell size are not powers of 2; its record cells
 //! are written with `write_aspl`, read back with `AsplFile::from_bytes` and attached with `attach_planes`. The field then
 //! holds no kink sheet: every `s` / `d_b` in a record cell is the record's.
 //!
 //! Oracles (each states where its expected value comes from):
-//! - leaf pick (item 11): the value at a point equals the value of the leaf found by a brute-force search over every
+//! - leaf pick: the value at a point equals the value of the leaf found by a brute-force search over every
 //!   leaf box of the decoded tree (half-open boxes, the root's upper faces closed), at the point clamped into the cell
 //!   box; points on cell faces, on every split plane, inside, and just outside the cell box.
-//! - empty boxes (item 12): inside a box no face crosses, `d_b` is the outside constant and the march accepts nothing.
-//! - step bound (item 13): on the rim scene at 45 degrees and the concave (min) fold, the march's first hit equals the
+//! - empty boxes: inside a box no face crosses, `d_b` is the outside constant and the march accepts nothing.
+//! - step bound: on the rim scene at 45 degrees and the concave (min) fold, the march's first hit equals the
 //!   first accepted crossing found by stepping the ray at 1e-4 cell sizes over the decoded leaves (independent of the
 //!   march's steps and bounds).
-//! - provenance (item 14): the tag of every sample in a record cell is `Record`; attach refuses a sheet holding kink
+//! - provenance: the tag of every sample in a record cell is `Record`; attach refuses a sheet holding kink
 //!   cells, records built on another level index, and a file with fewer sheets.
 
 use alice_sdf::sheet_field::build::{level_from_fn, sheet};
 use alice_sdf::sheet_field::kink::{KinkFile, KinkSheet};
 use alice_sdf::sheet_field::kink_build::{kink_sheet, write_askc, SheetGeom};
 use alice_sdf::sheet_field::plane_cell::{
-    build_cell, child_box, Built, Face, PlaneRecord, D_B_OUTSIDE, EPS_SEAM,
+    band, build_cell_counted, cell_centre_size, child_box, Built, Face, PlaneRecord, D_B_OUTSIDE,
+    D_MAX, EPS_SEAM,
 };
 use alice_sdf::sheet_field::plane_file::{sheet_cells, write_aspl, AsplFile, AsplSheet};
 use alice_sdf::sheet_field::plane_march::{
@@ -317,7 +318,7 @@ fn tree_value_on_a_split_tree_is_the_brute_force_leaf() {
     .map(|v| v + t);
     let faces: Vec<Face> = (0..4).map(|i| Face::new(t, c[i], c[(i + 1) % 4])).collect();
     let (lo, hi) = (DVec3::splat(-0.05), DVec3::splat(0.05));
-    let tree = build_cell(&faces, &[], lo, hi, 0);
+    let tree = build_cell_counted(&faces, &[], lo, hi, 0, D_MAX).0;
     let st = tree.stats();
     assert!(st.errors == 0 && st.depth >= 1, "{st:?}");
     let mut all = Vec::new();
@@ -422,7 +423,7 @@ fn samples_in_record_cells_are_tagged_record_and_empty_boxes_never_accept() {
 }
 
 /// The first accepted crossing along the ray from stepping it at `dt`: a sign change of `s` between two samples, taken
-/// at the midpoint when the midpoint's leaf accepts it (|s| <= JUMP_S, d_b <= EPS_SEAM). Record cells are read from the
+/// at the midpoint when the midpoint's leaf accepts it (|s| <= JUMP_S, d_b <= band(h), h the leaf box's edge). Record cells are read from the
 /// decoded leaves by brute force; elsewhere from the sheet's own sample (the trilinear field).
 fn reference_first_accept(
     sc: &Scene,
@@ -442,7 +443,7 @@ fn reference_first_accept(
         })
         .collect();
     // (s, whether a crossing there is accepted, whether x is in an empty box): a record leaf by its record (|s| <=
-    // JUMP_S, d_b <= EPS_SEAM), an empty box never, elsewhere the march's acceptance of the trilinear sample (unmasked,
+    // JUMP_S, d_b <= band(h)), an empty box never, elsewhere the march's acceptance of the trilinear sample (unmasked,
     // |s| <= JUMP_S, d_b <= step / 2)
     let value = |t: f64| -> (f64, bool, bool) {
         let x = o.as_dvec3() + d.as_dvec3() * t;
@@ -450,14 +451,11 @@ fn reference_first_accept(
             if x.cmpge(*lo).all() && x.cmplt(*hi).all() {
                 let (blo, bhi, rec) = brute_leaf(all, x, *hi);
                 return match rec {
-                    // the record's acceptance (design §3, PlaneRecord::accepts): |s| <= tau_s, d_b <= EPS_SEAM
+                    // the record's acceptance (PlaneRecord::accepts): |s| <= tau_s, d_b <= band(h)
                     Some(r) => {
                         let s = r.s(x);
-                        (
-                            s,
-                            s.abs() <= f64::from(JUMP_S) && r.d_b(x) <= EPS_SEAM,
-                            false,
-                        )
+                        let w = band(cell_centre_size(blo, bhi).1);
+                        (s, s.abs() <= f64::from(JUMP_S) && r.d_b(x) <= w, false)
                     }
                     None => ((x - blo).min(bhi - x).min_element(), false, true),
                 };
@@ -472,7 +470,7 @@ fn reference_first_accept(
     for i in 1..=n {
         let t = i as f64 * dt;
         let (cur, _, cur_empty) = value(t);
-        // ruling 12: a sign change with either step end in an empty box is the empty box's +bd against a leaf's s,
+        // a sign change with either step end in an empty box is the empty box's +bd against a leaf's s,
         // never a crossing (refused wherever the midpoint falls)
         if (prev < 0.0) != (cur < 0.0) && !prev_empty && !cur_empty && value(t - 0.5 * dt).1 {
             return Some(t - 0.5 * dt);
@@ -629,7 +627,7 @@ fn attach_refused_on_the_second_sheet_leaves_the_first_unchanged() {
     assert!(pair[1].planes.is_none());
 }
 
-// R5 (design note 1b): the record run with the triangle path compiled out must give the same hits as the run with it
+// The record run with the triangle path compiled out must give the same hits as the run with it
 // compiled in. Both builds print this digest over every ray's (scene, outcome, t bits, sheet); the job that runs the
 // two builds compares the two lines (a hit count of 0 fails here, so an empty digest cannot match)
 #[test]
@@ -670,7 +668,7 @@ fn record_march_hits_digest_for_the_feature_off_comparison() {
         s
     });
     println!(
-        "R5 digest {hex} rays {rays} hits {hits} triangle-cells {}",
+        "record march digest {hex} rays {rays} hits {hits} triangle-cells {}",
         cfg!(feature = "triangle-cells")
     );
 }
@@ -783,7 +781,7 @@ fn march_against_reference(sc: &Scene, rays: &[(Vec3, Vec3, f32)], label: &str) 
     (rays.len(), hits)
 }
 
-// ruling 13 (the step is min(|s|, bd), a lower bound of the distance to the leaf's zero set): rays that cross the
+// the step is min(|s|, bd), a lower bound of the distance to the leaf's zero set: rays that cross the
 // fold's crease a short way past its line pass through the thin wedge between the two faces, so their first hit is
 // followed within a small fraction of a cell by a second crossing. A step larger than |s| (sqrt(s^2 + bd^2), say) jumps
 // both crossings and the sign it sees at the far end is the sign it left: the hit is lost. The reference steps at
@@ -832,7 +830,7 @@ fn grazing_rays_through_the_crease_wedge_keep_their_first_hit() {
     );
 }
 
-// ruling 12 (an empty box reads s = +bd and never accepts): rays along the axes through points in the empty boxes of
+// an empty box reads s = +bd and never accepts: rays along the axes through points in the empty boxes of
 // the concave fold's split records cross an empty box's face into a record leaf where s < 0; the march bisects that
 // sign change and refuses it (counted), and its first hit agrees with the reference, which never accepts in an empty
 // box. An empty box that read s < 0 or accepted would hit at the face
@@ -890,55 +888,55 @@ fn rays_across_empty_box_faces_refuse_the_spurious_crossing() {
     );
 }
 
-// a record crossing is accepted by the record (design §3, PlaneRecord::accepts: |s| <= tau_s, d_b <= EPS_SEAM), not by
-// the level's trilinear d_b step: in a brick whose d_b row is constant (step 0) a ray 0.005 past the rim of the fold's
-// face z = 0 (d_b = 0.005 <= EPS_SEAM) hits that face at z = 0, and a ray 0.03 past it (d_b > EPS_SEAM) misses. A
-// march that accepted a record crossing by d_b <= step / 2 would refuse the first (0.005 > 0)
+// a record crossing is accepted by the record (PlaneRecord::accepts: |s| <= tau_s, d_b <= band(h)), not by
+// the level's trilinear d_b step: in a brick whose d_b row is constant (step 0) a ray 0.0004 past the rim of the fold's
+// face z = 0 hits that face at z = 0, and rays 0.005 and 0.03 past it miss: band(h) = 1.24e-3 at h = 0.3 (by hand:
+// 1.65e-3 - 4.09e-4) and at most EPS_SEAM / 4 at any h. A march that accepted a record crossing by d_b <= step / 2
+// would refuse the first (0.0004 > 0), one that accepted it by d_b <= EPS_SEAM would take the second
 #[test]
-fn a_record_crossing_past_the_rim_within_eps_seam_is_accepted_where_the_db_step_is_zero() {
+fn a_record_crossing_past_the_rim_within_the_band_is_accepted_where_the_db_step_is_zero() {
     let sc = scene_db(60.0, Some(-1.0));
     let sh = with_planes(&sc);
     let field = SheetField::new(vec![sh.clone()], ValidRule::CellV1);
     let d = Vec3::new(0.0, 0.0, -1.0);
-    let o = Vec3::new(-0.005, 0.5, 0.4);
-    let at = Vec3::new(-0.005, 0.5, 0.0);
+    let o = Vec3::new(-0.0004, 0.5, 0.4);
+    let at = Vec3::new(-0.0004, 0.5, 0.0);
     let smp = sh.sample(at, ValidRule::CellV1);
     assert_eq!(smp.source, EvalSource::Record);
     assert_eq!(smp.db_step, 0.0, "the brick's d_b step");
     assert!(
-        smp.db > 0.0 && f64::from(smp.db) <= EPS_SEAM,
+        smp.db > 0.0 && f64::from(smp.db) <= band(f64::from(H)),
         "d_b at the crossing {}",
         smp.db
     );
     let hit = match field.march_decided(o, d, 0.8).expect("decided") {
         MarchResult::Hit(h) => h.t,
-        other => panic!("0.005 past the rim: {other:?}"),
+        other => panic!("0.0004 past the rim: {other:?}"),
     };
     // oracle: the face z = 0, 0.4 below the origin (the record's plane, quantised: within 2^-12 of a cell)
     assert!((hit - 0.4).abs() <= H / 4096.0, "hit at t {hit}");
-    let far = Vec3::new(-0.03, 0.5, 0.4);
-    let smp = sh.sample(Vec3::new(-0.03, 0.5, 0.0), ValidRule::CellV1);
-    assert_eq!(smp.source, EvalSource::Record);
-    assert!(
-        f64::from(smp.db) > EPS_SEAM,
-        "d_b 0.03 past the rim {}",
-        smp.db
-    );
-    assert!(
-        matches!(
-            field.march_decided(far, d, 0.8).expect("decided"),
-            MarchResult::Miss
-        ),
-        "0.03 past the rim must miss"
-    );
-    println!(
-        "record march rim seam: hit at t {hit} 0.005 past the rim (d_b step 0), miss 0.03 past"
-    );
+    for past in [0.005f32, 0.03] {
+        let far = Vec3::new(-past, 0.5, 0.4);
+        let smp = sh.sample(Vec3::new(-past, 0.5, 0.0), ValidRule::CellV1);
+        assert_eq!(smp.source, EvalSource::Record);
+        assert!(
+            f64::from(smp.db) > EPS_SEAM / 4.0,
+            "d_b {past} past the rim {}",
+            smp.db
+        );
+        assert!(
+            matches!(
+                field.march_decided(far, d, 0.8).expect("decided"),
+                MarchResult::Miss
+            ),
+            "{past} past the rim is a hit"
+        );
+    }
 }
 
-// ruling 12 on the walk (an empty-face sign change is refused and the leaf's own root is searched from the face): the
+// on the walk an empty-face sign change is refused and the leaf's own root is searched from the face: the
 // concave fold's ray that runs 3e-8 beside an empty box's face (x = -0.0005, a depth-3 split plane) and enters a record
-// leaf where s = -0.0166 (|s| <= tau_s, d_b <= EPS_SEAM, so the record alone would accept there) must hit the face
+// leaf where s = -0.0166 (|s| <= tau_s, d_b <= band(h), so the record alone would accept there) must hit the face
 // z = y at the stepped reference's t, from every start along it: a walk that accepted at the empty face hits early
 // (t 0.4125), one that stopped after the refusal misses
 #[test]
@@ -971,7 +969,7 @@ fn the_ray_beside_an_empty_box_hits_the_leaf_root_from_every_start() {
     println!("record march beside an empty box: reference {want}, march {got:?}, spread over starts {spread:e}");
 }
 
-// the leaf's own root a hair past the empty box's face (ruling 12, restart): the same ray as above moved along y so the
+// the leaf's own root a hair past the empty box's face: the same ray as above moved along y so the
 // face z = y crosses 0.001..0.006 past the empty/leaf face z = -0.707, inside one floor step and one cell; a walk
 // that stops after refusing the empty face's sign change loses that root
 #[test]
@@ -1009,7 +1007,7 @@ fn the_leaf_root_just_past_an_empty_face_is_found_after_the_refusal() {
     );
 }
 
-// the empty-box refusal of a bisected bracket (ruling 12's literal), called directly: in the march no bracket with an
+// the empty-box refusal of a bisected bracket, called directly: in the march no bracket with an
 // end in an empty box reaches it (record cells skip the g-bisection fallback after a clear walk, and the walk and the
 // cell search refuse the empty box's face themselves; the mutant accepting an empty end is red only here), so only this
 // test reaches it. The fold -135 scene, x = -0.0005: z < -0.707 is an empty box beside the face x = -0.0005,
@@ -1127,7 +1125,7 @@ fn plain_sheet_march_digest() {
 // exact_cell_root's and the walk's contract: Clear means no accepted root in the span. On the fold -135 scene the
 // record leaf z >= -0.707 (its own root at z = y = -0.704) starts a cell whose neighbour below holds the empty box. The
 // walk reaches that cell with its start rounded a hair before the face, so exact_cell_root's first sample is the empty
-// box (+bd) against the leaf's s < 0: the bracket is refused (ruling 12) and the search goes on to the root. The walk
+// box (+bd) against the leaf's s < 0: the bracket is refused and the search goes on to the root. The walk
 // over the same face refuses it by its face rule and then searches the cell. Both answer Root, never Clear.
 #[test]
 fn a_cell_span_with_an_empty_face_and_then_a_root_returns_the_root() {
@@ -1216,8 +1214,8 @@ fn a_cell_span_with_an_empty_face_and_then_a_root_returns_the_root() {
 // the walk's face rule, crossing a face in - direction (the half-open cell lookup gives a face point to the cell on its
 // + side, so a ray leaving a cell through its lower face reads the cell it leaves there, and the values before and
 // after the face come from two cells): fold -135, -Z rays from the leaf below its root (z = y = -0.6835) into the empty
-// box under z = -0.707. The sign change at the face is the empty box's +bd against the leaf's s < 0, refused (ruling
-// 12); the walk is clear, as the stepped reference.
+// box under z = -0.707. The sign change at the face is the empty box's +bd against the leaf's s < 0, refused;
+// the walk is clear, as the stepped reference.
 #[test]
 fn a_walk_from_the_leaf_into_the_empty_box_refuses_the_face() {
     let sc = scene(-135.0);

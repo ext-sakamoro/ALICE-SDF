@@ -60,7 +60,7 @@ path = "src/bin/main.rs"
 default = ["cli", "asdf", "triangle-cells"]
 # the evaluation of the ASKC triangle cells (s and d_b from the sidecar's triangles and rim segments) in the CPU march;
 # on until the plane records replace every triangle cell. Off, a field with kink cells is refused at validation and the
-# march holds no triangle evaluation: the plane-record run must give the same hits (design R5)
+# march holds no triangle evaluation: the plane-record run must give the same hits
 triangle-cells = []
 cli = ["dep:clap", "asdf"]
 # binary .asdf bodies (save_asdf / load_asdf, io::save / io::load on a `.asdf` path, the ASP

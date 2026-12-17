@@ -19,7 +19,7 @@ use alice_sdf::sheet_field::build::{level_from_fn, sheet};
 use alice_sdf::sheet_field::kink::KinkSheet;
 use alice_sdf::sheet_field::kink_build::{record_s_cell_boxes, s_cell_boxes, SheetGeom};
 use alice_sdf::sheet_field::plane_cell::{
-    build_cell_to, child_box, position_bound, Built, Face, RimSeg, D_MAX,
+    build_cell_counted, child_box, position_bound, Built, Face, RimSeg, D_MAX,
 };
 use alice_sdf::sheet_field::plane_file::sheet_faces;
 use glam::{DVec3, Vec3};
@@ -162,7 +162,12 @@ fn build_boxes(boxes: &[(DVec3, f64)], faces: &[Face], segs: &[RimSeg]) -> (Tall
             .copied()
             .collect();
         t.cells += 1;
-        t.walk(&build_cell_to(&near, &rs, lo, hi, 0, D_MAX), lo, hi, 0);
+        t.walk(
+            &build_cell_counted(&near, &rs, lo, hi, 0, D_MAX).0,
+            lo,
+            hi,
+            0,
+        );
     }
     (t, t0.elapsed().as_secs_f64())
 }
