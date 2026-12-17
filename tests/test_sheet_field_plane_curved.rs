@@ -286,7 +286,7 @@ fn build_boxes(
 type BoxKey = ([u64; 3], u64);
 type BoxKeys = std::collections::BTreeSet<BoxKey>;
 
-fn box_key((lo, h): &(DVec3, f64)) -> BoxKey {
+const fn box_key((lo, h): &(DVec3, f64)) -> BoxKey {
     (
         [lo.x.to_bits(), lo.y.to_bits(), lo.z.to_bits()],
         h.to_bits(),
