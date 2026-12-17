@@ -16,7 +16,8 @@
 //!    elements at the shared edge lie on (the edge rule: elements of the group elsewhere in the cell do not count).
 //!    With 3 planes and 3 edges, all convex -> `max3`, all concave -> `min3`, one concave pair (b, c) ->
 //!    `max(a, min(b, c))`, one convex pair (b, c) -> `min(a, max(b, c))`; with a chain of 2 edges a-b, b-c (a step, or
-//!    a and c meeting outside the region) `op_ab(a, op_bc(b, c))`, or `max3` / `min3` when the two ops agree. Fewer
+//!    a and c meeting outside the region) `max3` / `min3` when the two ops agree, and else both `op_ab(a, op_bc(b, c))`
+//!    and `op_bc(op_ab(a, b), c)`, of which the certificate chooses. Fewer
 //!    edges, or elements on both sides of an edge -> split. A pair whose edge line misses the cell (parallel, or fitted
 //!    almost parallel) is read by its whole faces: a slab's two faces are convex, a gap's concave, two faces facing the
 //!    same way neither (no edge, so a step stays a chain); a slab or gap thinner than m(h) is split, and
@@ -1407,22 +1408,28 @@ const REFUSED: &str = "refused: ";
 ///   faces with a crossing plane are 3 edges, a plate meeting a wall `min(b, max(a, c))`);
 /// - 3 planes with 2 edges, a chain a-b, b-c (a and c do not meet in the cell: same-facing parallel planes, as a step,
 ///   or meeting outside
-///   the region): `op_ab(a, op_bc(b, c))` when the two ops differ, `max3` / `min3` when they agree (exact only if a
-///   and c do not meet inside the region, which the certificate checks);
-/// - fewer edges -> None (the cell is split).
+///   the region): `max3` / `min3` when the two ops agree (exact only if a and c do not meet inside the region, which
+///   the certificate checks). When they differ, both `op_ab(a, op_bc(b, c))` and `op_bc(op_ab(a, b), c)`
+///   ([`other_association`]): the edges do not say which end of the chain goes on past the other, and which of the two
+///   holds may not depend on how the planes are numbered, so the certificate chooses ([`CellSheet::record`]);
+/// - fewer edges -> empty (the cell is split).
 ///
 /// Err: the first pair that is [`Unread`].
 fn combine_by_edges(
     planes: &[Plane],
     elems: &[Vec<Vec<DVec3>>],
     read: EdgeRead,
-) -> Result<Option<Combine>, (usize, usize)> {
+) -> Result<Vec<Combine>, (usize, usize)> {
     let mut sides = Vec::new();
     for &(i, j) in plane_pairs(planes.len()) {
         let side = edge_convexity(&planes[i], &elems[i], &planes[j], &elems[j], read);
         sides.push(side.map_err(|Unread| (i, j))?);
     }
-    Ok(combine_of_sides(planes.len(), &sides))
+    let mut out: Vec<Combine> = combine_of_sides(planes.len(), &sides).into_iter().collect();
+    if let [a, b, c] = sides[..] {
+        out.extend(other_association([a, b, c]));
+    }
+    Ok(out)
 }
 
 /// The pairs of `n` planes in the order [`combine_of_sides`] reads them (of 3: the pair without plane 0, 1, 2).
@@ -1527,6 +1534,17 @@ fn unread_layers(
 /// lists.
 fn three_from_edges(e: [Option<bool>; 3]) -> Option<Combine> {
     three_from_edges_any_order(e).map(canonical)
+}
+
+/// The other association `op_bc(op_ab(a, b), c)` of a chain a-b, b-c of one convex and one concave edge, of which
+/// [`three_from_edges`] gives `op_ab(a, op_bc(b, c))`. None for any other edges: with equal ops the two are one combine.
+fn other_association(e: [Option<bool>; 3]) -> Option<Combine> {
+    match three_from_edges_any_order(e)? {
+        Combine::MaxMin(a, b, c) if e.contains(&None) => Some(Combine::MinMax(c, a, b)),
+        Combine::MinMax(a, b, c) if e.contains(&None) => Some(Combine::MaxMin(c, a, b)),
+        _ => None,
+    }
+    .map(canonical)
 }
 
 /// The stored operand order of a combine: the pair `(b, c)` of a two-level combine ascending (`law_min` / `law_max`
@@ -2532,8 +2550,10 @@ fn rim_lines(segs: &[(Vec<DVec3>, DVec3)], n: DVec3, m: f64) -> Vec<(Vec<DVec3>,
 /// The quantised record of surface planes `planes` (with their facets and normal sides) and the rim segments `rims`
 /// (already clipped: two points each, with the face normal and inner point), or why it cannot be made.
 ///
-/// More than one when an outline corner is [`Unread`]: one per reading ([`outline_combines`]), for the certificate to
-/// choose from. `h_min` is the edge of the finest cell the build makes ([`unread_layers`]).
+/// More than one when the surface planes are a chain with two associations ([`combine_by_edges`]) or an outline corner
+/// is [`Unread`] (one per reading, [`outline_combines`]), for the certificate to choose from: every reading of the
+/// outline with the first combine, then every one with the second. `h_min` is the edge of the finest cell the build
+/// makes ([`unread_layers`]).
 fn make_records(
     planes: &[Plane],
     facets: &[Vec<Vec<DVec3>>],
@@ -2553,7 +2573,7 @@ fn make_records(
         )
         .into());
     }
-    let combine = combine_by_edges(
+    let combines = combine_by_edges(
         planes,
         facets,
         EdgeRead {
@@ -2571,8 +2591,10 @@ fn make_records(
             h,
             h_min,
         ))
-    })?
-    .ok_or(NO_SINGLE_SIDE)?;
+    })?;
+    if combines.is_empty() {
+        return Err(NO_SINGLE_SIDE.into());
+    }
     let q: Vec<Plane> = planes
         .iter()
         .map(|p| quantise(p, c, h).map(|x| x.1))
@@ -2657,13 +2679,16 @@ fn make_records(
         )
         .into());
     }
-    Ok(readings
-        .into_iter()
-        .map(|rim_combine| PlaneRecord {
-            planes: q.clone(),
-            combine,
-            rims: out_rims.clone(),
-            rim_combine,
+    Ok(combines
+        .iter()
+        .flat_map(|&combine| {
+            let (q, out_rims) = (&q, &out_rims);
+            readings.iter().map(move |rim_combine| PlaneRecord {
+                planes: q.clone(),
+                combine,
+                rims: out_rims.clone(),
+                rim_combine: rim_combine.clone(),
+            })
         })
         .collect())
 }
@@ -2786,20 +2811,26 @@ impl Unmade {
     }
 }
 
-/// The one of the `readings` of a cell's outline that `certifies`. None or several do: the cell splits, as its
-/// children read the corner with a smaller margin.
+/// The first of the records `readings` of a cell that `certifies`, when all that do read its outline the same way. None
+/// do, or they read it differently: the cell splits, as its children read the corner with a smaller margin.
+///
+/// Two that differ only in the surface combine (a chain's associations) are told apart by [`certifying_functions`].
 fn only_reading(
     mut readings: Vec<PlaneRecord>,
     certifies: impl Fn(&PlaneRecord) -> bool,
 ) -> Result<PlaneRecord, Unmade> {
     let n = readings.len();
     readings.retain(certifies);
-    match (readings.pop(), readings.len()) {
-        (Some(rec), 0) => Ok(rec),
-        (rec, left) => Err(Unmade::Outline(format!(
+    let one_outline = readings
+        .iter()
+        .all(|r| r.rim_combine == readings[0].rim_combine);
+    if one_outline && !readings.is_empty() {
+        Ok(readings.swap_remove(0))
+    } else {
+        Err(Unmade::Outline(format!(
             "outline corner: {} of its {n} readings certify",
-            left + usize::from(rec.is_some())
-        ))),
+            readings.len()
+        )))
     }
 }
 
@@ -2819,6 +2850,9 @@ impl CellSheet<'_> {
     /// The certified record of the groups `gs`, the only function that certifies, or the step that refused it.
     /// With several readings of an outline pair, no certified reading or more than one is [`Unmade::Outline`], so the
     /// second try of an extra zero set does not run on such a cell: it splits.
+    ///
+    /// A chain's second association ([`combine_by_edges`]) is tried as well. Neither is preferred: when both certify,
+    /// they must be one function on one reading of the outline. When none does, the refusal is the first one's.
     fn record(&self, gs: &[Group], near: &mut NearCounts) -> Result<PlaneRecord, Unmade> {
         let (lo, hi) = (self.lo, self.hi);
         if gs.len() > MAX_PLANES {
@@ -2826,13 +2860,17 @@ impl CellSheet<'_> {
         }
         let planes: Vec<Plane> = gs.iter().map(|g| g.plane).collect();
         let facets: Vec<Vec<Vec<DVec3>>> = gs.iter().map(|g| g.polys.clone()).collect();
-        let mut recs = make_records(&planes, &facets, self.rims, lo, hi, self.h_min)?;
-        let rec = if recs.len() == 1 {
-            let rec = recs.remove(0);
-            certify_by_plane(&rec, &facets, self.sheet, lo, hi).map_err(Unmade::Certificate)?;
-            rec
-        } else {
-            only_reading(recs, |r| certify(r, &facets, self.sheet, lo, hi).is_ok())?
+        let recs = make_records(&planes, &facets, self.rims, lo, hi, self.h_min)?;
+        let first = recs[0].clone();
+        let one_outline = recs.iter().all(|r| r.rim_combine == first.rim_combine);
+        let rec = match only_reading(recs, |r| certify(r, &facets, self.sheet, lo, hi).is_ok()) {
+            // one reading of the outline: the surface is what is refused, so name why and the plane off the sheet
+            Err(_) if one_outline => {
+                certify_by_plane(&first, &facets, self.sheet, lo, hi)
+                    .map_err(Unmade::Certificate)?;
+                first
+            }
+            got => got?,
         };
         match certifying_functions(&rec, &facets, self.sheet, lo, hi, near) {
             Ok(1) => Ok(rec),
@@ -4769,18 +4807,33 @@ pub(crate) mod tests {
         out
     }
 
-    /// One certified reading is taken, wherever it stands in the list; none or both is no record.
+    /// One certified reading of the outline is taken, wherever it stands in the list; none or both is no record. Two
+    /// records on one reading of the outline (a chain's two associations) are not two readings: the first is taken, and
+    /// whether they are one function is checked after.
     #[test]
     fn a_reading_is_taken_only_when_it_alone_certifies() {
-        let rec = |combine| PlaneRecord {
+        let rec = |combine, outline| PlaneRecord {
             planes: Vec::new(),
             combine,
             rims: Vec::new(),
-            rim_combine: Vec::new(),
+            rim_combine: vec![RimSide::Planes(outline)],
         };
-        let both = || vec![rec(Combine::Max2), rec(Combine::Min2)];
+        let both = || {
+            [Combine::Max2, Combine::Min2]
+                .map(|o| rec(Combine::One, o))
+                .to_vec()
+        };
         for want in [Combine::Max2, Combine::Min2] {
-            let got = only_reading(both(), |r| r.combine == want);
+            let got = only_reading(both(), |r| r.rim_combine == [RimSide::Planes(want)]);
+            assert_eq!(
+                got.map_err(Unmade::why).map(|r| r.rim_combine),
+                Ok(vec![RimSide::Planes(want)])
+            );
+        }
+        let chain = [Combine::MaxMin(0, 1, 2), Combine::MinMax(2, 0, 1)];
+        for (certified, want) in [(&chain[..], chain[0]), (&chain[1..], chain[1])] {
+            let recs = chain.map(|c| rec(c, Combine::Max2)).to_vec();
+            let got = only_reading(recs, |r| certified.contains(&r.combine));
             assert_eq!(got.map_err(Unmade::why).map(|r| r.combine), Ok(want));
         }
         for (all, text) in [(false, "0 of its 2"), (true, "2 of its 2")] {
@@ -6745,6 +6798,150 @@ pub(crate) mod tests {
         );
     }
 
+    /// The straddle of [`chain_profiles`] (`flip`: its complement) as surface faces extruded along y.
+    fn straddle_faces(flip: bool) -> Vec<Face> {
+        let sign = if flip { -1.0 } else { 1.0 };
+        let [_, (name, segs, _)] = chain_profiles();
+        assert_eq!(name, "straddle");
+        segs.iter()
+            .flat_map(|&((pu, pv), (qu, qv), (nu, nv))| {
+                quad_to(
+                    DVec3::new(pu, -1.0, pv),
+                    DVec3::new(qu, -1.0, qv),
+                    DVec3::new(qu, 1.0, qv),
+                    DVec3::new(pu, 1.0, pv),
+                    DVec3::new(nu, 0.0, nv) * sign,
+                )
+            })
+            .collect()
+    }
+
+    // oracle (closed form by hand, chain_profiles): s = min(a, max(b, c)) with a = v, b = -u, c = (v - 0.1 - 2u) / sqrt 5,
+    // and its negation for the complement. The other association max(min(a, b), c) is another solid: at
+    // (u, v) = (-0.06, 0), on a's face, c = 0.02 / sqrt 5 = 8.9e-3 > m, so a's face is not on its zero set. In the first
+    // cell a's face (0.1 long) is larger than c's (0.056), in the second smaller (0.06 against 0.089): the groups are
+    // ordered by area, so a has the lower number in one and the higher in the other. At the deepest split a cell is a
+    // record or an error, so a combine read from one end only is an error in one of the two cells
+    #[test]
+    fn a_chain_builds_whichever_end_has_the_lower_number() {
+        let cells = [
+            (DVec3::new(-0.1, -0.1, -0.05), DVec3::new(0.1, 0.1, 0.15)),
+            (DVec3::new(-0.06, -0.1, -0.02), DVec3::new(0.14, 0.1, 0.18)),
+        ];
+        let form = chain_profiles()[1].2;
+        let mut a_first = Vec::new();
+        for (lo, hi) in cells {
+            for flip in [false, true] {
+                let sign = if flip { -1.0 } else { 1.0 };
+                let b = build_cell(&straddle_faces(flip), &[], lo, hi, D_MAX);
+                let Built::Record(r) = &b else {
+                    panic!("cell {lo:?} flip {flip}: {b:?}");
+                };
+                let at = |n: DVec3| r.planes.iter().position(|p| p.n.dot(n * sign) > 0.99);
+                let (a, c) = (at(DVec3::Z), at(DVec3::new(-2.0, 0.0, 1.0).normalize()));
+                a_first.push(a.expect("plane a") < c.expect("plane c"));
+                for x in grid(lo, hi) {
+                    let want = sign * form(x.x, x.z);
+                    assert!(
+                        (r.s(x) - want).abs() <= QB,
+                        "cell {lo:?} flip {flip}: s({x}) = {} want {want}",
+                        r.s(x)
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            a_first,
+            [true, true, false, false],
+            "both numberings are built"
+        );
+    }
+
+    // the same cell with its planes numbered in each of the 6 orders gives the closed form of the straddle every time
+    #[test]
+    fn the_record_of_a_chain_does_not_depend_on_the_plane_numbers() {
+        let (lo, hi) = (DVec3::new(-0.1, -0.1, -0.05), DVec3::new(0.1, 0.1, 0.15));
+        let form = chain_profiles()[1].2;
+        for flip in [false, true] {
+            let sign = if flip { -1.0 } else { 1.0 };
+            let faces = straddle_faces(flip);
+            for (gs, order) in in_every_order(&group(cell_polys(&faces, lo, hi), lo, hi)) {
+                let rec = cell_sheet(&faces, lo, hi)
+                    .record(&gs, &mut NearCounts::default())
+                    .unwrap_or_else(|e| panic!("order {order:?} flip {flip}: {}", e.why()));
+                for x in grid(lo, hi) {
+                    let want = sign * form(x.x, x.z);
+                    assert!(
+                        (rec.s(x) - want).abs() <= QB,
+                        "order {order:?} flip {flip}: s({x}) = {} want {want}",
+                        rec.s(x)
+                    );
+                }
+            }
+        }
+    }
+
+    // oracle by hand: the straddle with a hole in a's face, u in [-0.05, 0] for y > 0. On the hole v = 0, b = -u >= 0 and
+    // c = (-0.1 - 2u) / sqrt 5 <= 0, so min(a, max(b, c)) and max(min(a, b), c) are both 0 there, and the middle of the hole
+    // is 0.025 from the nearest face, past the margin: neither certifies. The refusal is the certificate's in every numbering
+    #[test]
+    fn a_chain_of_which_neither_association_certifies_is_refused_by_the_certificate() {
+        let (lo, hi) = (DVec3::new(-0.1, -0.1, -0.05), DVec3::new(0.1, 0.1, 0.15));
+        let p = |x: f64, y: f64| DVec3::new(x, y, 0.0);
+        let mut faces: Vec<Face> = straddle_faces(false)
+            .into_iter()
+            .filter(|f| f.n.z < 0.99)
+            .collect();
+        assert_eq!(faces.len(), 4, "b and c");
+        faces.extend(quad_to(
+            p(-1.0, -1.0),
+            p(0.0, -1.0),
+            p(0.0, 0.0),
+            p(-1.0, 0.0),
+            DVec3::Z,
+        ));
+        faces.extend(quad_to(
+            p(-1.0, 0.0),
+            p(-0.05, 0.0),
+            p(-0.05, 1.0),
+            p(-1.0, 1.0),
+            DVec3::Z,
+        ));
+        for (gs, order) in in_every_order(&group(cell_polys(&faces, lo, hi), lo, hi)) {
+            match cell_sheet(&faces, lo, hi).record(&gs, &mut NearCounts::default()) {
+                Err(Unmade::Certificate(_)) => {}
+                other => panic!("order {order:?}: {:?}", other.map_err(Unmade::why)),
+            }
+        }
+    }
+
+    /// The cell of `faces` without an outline.
+    fn cell_sheet(faces: &[Face], lo: DVec3, hi: DVec3) -> CellSheet<'_> {
+        CellSheet {
+            rims: &[],
+            sheet: faces,
+            lo,
+            hi,
+            h_min: max_el(hi - lo),
+        }
+    }
+
+    /// Three groups in each of their 6 orders, with the order.
+    fn in_every_order(gs: &[Group]) -> Vec<(Vec<Group>, [usize; 3])> {
+        assert_eq!(gs.len(), 3, "three groups");
+        [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ]
+        .into_iter()
+        .map(|o| (o.iter().map(|&i| gs[i].clone()).collect(), o))
+        .collect()
+    }
+
     /// The distinct error reasons of a built tree's leaves.
     fn errors_of(b: &Built, out: &mut Vec<String>) {
         match b {
@@ -6824,7 +7021,7 @@ pub(crate) mod tests {
         };
         let mut recs = make_records(&planes, &facets, &[], lo, hi, max_el(hi - lo))
             .expect("a record from the edge rule");
-        assert_eq!(recs.len(), 1, "no outline, one reading");
+        assert_eq!(recs.len(), 2, "no outline, both associations of the chain");
         let rec = recs.remove(0);
         certify(&rec, &facets, &faces, lo, hi).expect("the edge rule's record certifies");
         // A record's planes are its groups' planes quantised, each moved at most pb = position_bound(h) inside the cell,
@@ -6944,6 +7141,17 @@ pub(crate) mod tests {
         let k = certifying_functions(&rec, &facets, &faces, lo, hi, &mut NearCounts::default())
             .expect("orderings in the cell");
         assert_eq!(k, 2, "{k} distinct functions certify");
+        // refused by name whichever end of the chain has the lower number
+        for (gs, order) in in_every_order(&group(cell_polys(&faces, lo, hi), lo, hi)) {
+            let why = cell_sheet(&faces, lo, hi)
+                .record(&gs, &mut NearCounts::default())
+                .map_err(Unmade::why);
+            assert_eq!(
+                why.as_ref().map_err(String::as_str).err(),
+                Some("2 distinct functions certify"),
+                "order {order:?}: {why:?}"
+            );
+        }
         let b = build_cell(&faces, &[], lo, hi, 0);
         eprintln!("two functions: build {:?}", b.stats());
         assert!(
