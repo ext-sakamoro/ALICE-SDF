@@ -217,8 +217,14 @@ mod gpu {
             "far hull: WGSL max |gpu - cpu| / (1 + |cpu|) = {worst:.3e} over {decided} hull-decided points of {}",
             pts.len()
         );
-        assert!(decided >= 1000, "only {decided} points where the hull decides");
-        assert!(worst <= 1e-5, "far hull WGSL/CPU drift {worst:.3e} at {at:?}");
+        assert!(
+            decided >= 1000,
+            "only {decided} points where the hull decides"
+        );
+        assert!(
+            worst <= 1e-5,
+            "far hull WGSL/CPU drift {worst:.3e} at {at:?}"
+        );
     }
 
     #[cfg(feature = "glsl")]
