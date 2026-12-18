@@ -53,13 +53,18 @@ jobs:
         run: |
           git worktree add --detach old b5b1a0de
           git worktree add --detach new bba272aca926efbe2deb1ee8a533efab1f1a35af
+          # block 2: the argmax diagnostic (which point, which union part, that part's own gap) appended in both trees
+          for t in old new; do cat .github/runner-probe/diag.rs >> $t/tests/test_shader_read_ranges.rs; done
       - name: Gaps
         run: |
           set +e; bad=0
           model=$(lscpu | sed -n 's/^Model name: *//p' | head -1)
           for t in old new; do
-            (cd $t && CARGO_TARGET_DIR="$PWD/../t-$t" cargo test --release --features "gpu,glsl,hlsl" --test test_shader_read_ranges -- --nocapture --exact the_contraction_gap_is_inside_its_budget) > gap-$t.log 2>&1
+            (cd $t && CARGO_TARGET_DIR="$PWD/../t-$t" cargo test --release --features "gpu,glsl,hlsl" --test test_shader_read_ranges -- --nocapture --test-threads=1 the_contraction_gap_is_inside_its_budget diag_contraction_argmax) > gap-$t.log 2>&1
             echo "$t rc=$?"
+            # the C++ text each scene compiled (both contractions compile the same text)
+            for f in "t-$t"/tmp/shader_contraction_gap/*_off.cpp; do echo "EMIT $t $(basename "$f") $(sha256sum < "$f" | cut -c1-16)"; done
+            grep -E '^DIAG' gap-$t.log | cut -c1-400
             grep -E '^[a-z_]+: measured contraction gap' gap-$t.log | sed -E "s/^([a-z_]+): measured contraction gap ([^,]+),.*/ROW $t \1 \2 | $model/"
             [ "$(grep -cE '^[a-z_]+: measured contraction gap' gap-$t.log)" -eq 4 ] || { echo "$t: gap rows != 4"; tail -30 gap-$t.log; bad=1; }
           done
