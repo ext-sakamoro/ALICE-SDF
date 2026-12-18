@@ -1,0 +1,66 @@
+# Evidence (not for main): does tests/test_shader_read_ranges.rs::the_contraction_gap_is_inside_its_budget measure the
+# runner? On CI 50226586749 the gaps of big_smooth_stack and all moved at bba272ac although the emitted C++ text of all
+# four scenes is byte-identical to b5b1a0de and a g++ 11.4 x86-64 machine gives bit-identical gaps on both commits.
+#
+# Fixed before the first run:
+#   each job prints the CPU model and flags, the glibc ISA diagnostics, a hash per libm function (libm_probe.c, 1e6
+#   inputs), and the four scene gaps at b5b1a0de and at bba272ac (release, features gpu,glsl,hlsl, as ci.yml)
+#   N      3 jobs per push of .github/runner-block; pushes repeat until two CPU models are seen, at most 4 pushes
+#   (i) holds if: within one CPU model the gap rows are bit-identical (both commits, all jobs), across two models at
+#       least one gap differs, and the libm hashes split the same way. Anything else: (i) does not hold
+#   guard  each job must print 4 gap rows per commit and 7 libm rows, or it fails
+name: Contraction gap per runner
+on:
+  push:
+    branches: [wip/20261218-contraction-runner]
+concurrency:
+  group: contraction-runner
+  cancel-in-progress: false
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        j: [1, 2, 3]
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Host
+        run: |
+          echo "block $(tr -d ' \n' < .github/runner-block) job ${{ matrix.j }}"
+          model=$(lscpu | sed -n 's/^Model name: *//p' | head -1)
+          echo "CPU $model"
+          for f in fma avx2 avx512f avx512vl; do grep -qw "$f" /proc/cpuinfo && echo "FLAG $f yes" || echo "FLAG $f no"; done
+          ldd --version | head -1
+          /lib64/ld-linux-x86-64.so.2 --list-diagnostics 2>/dev/null | grep -E 'isa_level|preferred\[|x86.cpu_features.basic.(kind|family|model)' | head -20 || true
+          gcc -O2 -o probe .github/runner-probe/libm_probe.c -lm
+          ./probe | tee libm.txt
+          [ "$(grep -c '^LIBM ' libm.txt)" -eq 7 ] || { echo "libm rows != 7"; exit 1; }
+          c++ --version | head -1
+      - name: Two trees
+        run: |
+          git worktree add --detach old b5b1a0de
+          git worktree add --detach new bba272aca926efbe2deb1ee8a533efab1f1a35af
+      - name: Gaps
+        run: |
+          set +e; bad=0
+          model=$(lscpu | sed -n 's/^Model name: *//p' | head -1)
+          for t in old new; do
+            (cd $t && CARGO_TARGET_DIR="$PWD/../t-$t" cargo test --release --features "gpu,glsl,hlsl" --test test_shader_read_ranges -- --nocapture --exact the_contraction_gap_is_inside_its_budget) > gap-$t.log 2>&1
+            echo "$t rc=$?"
+            grep -E '^[a-z_]+: measured contraction gap' gap-$t.log | sed -E "s/^([a-z_]+): measured contraction gap ([^,]+),.*/ROW $t \1 \2 | $model/"
+            [ "$(grep -cE '^[a-z_]+: measured contraction gap' gap-$t.log)" -eq 4 ] || { echo "$t: gap rows != 4"; tail -30 gap-$t.log; bad=1; }
+          done
+          exit $bad
