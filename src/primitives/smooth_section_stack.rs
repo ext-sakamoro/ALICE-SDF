@@ -359,8 +359,8 @@ impl SmoothSectionStack {
             let (mut lo, mut hi) = (Vec2::splat(f32::INFINITY), Vec2::splat(f32::NEG_INFINITY));
             for lp in &loops[i] {
                 for q in lp {
-                    lo = lo.min(*q);
-                    hi = hi.max(*q);
+                    lo = Vec2::new(lo.x.law_min(q.x), lo.y.law_min(q.y));
+                    hi = Vec2::new(hi.x.law_max(q.x), hi.y.law_max(q.y));
                 }
             }
             let half = (hi - lo) * 0.5;

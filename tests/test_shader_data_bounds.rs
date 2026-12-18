@@ -26,10 +26,10 @@ use common::loft_stack_scenes::{
 /// The read sites the emit writes per scene (the smooth stack's, the section stack's, the two lofts',
 /// and all of them in one tree)
 const SITES: &[(&str, usize)] = &[
-    ("big_smooth_stack", 13),
+    ("big_smooth_stack", 19),
     ("section_stack", 14),
     ("lofts", 89),
-    ("all", 116),
+    ("all", 122),
 ];
 
 /// The WGSL array constructor's element limit
