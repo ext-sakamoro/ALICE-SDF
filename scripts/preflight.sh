@@ -739,7 +739,7 @@ fi
 ALICE_SDF_REQUIRE_GPU=1 cargo test --features "gpu,glsl,hlsl" --test test_shader_integer_wraps -- --nocapture 2>&1 | tee "${TMPDIR:-/tmp}/sdf-test_shader_integer_wraps.log"
 python3 scripts/libtest_count.py "${TMPDIR:-/tmp}/sdf-test_shader_integer_wraps.log" --min 2 --what "test_shader_integer_wraps"
 ALICE_SDF_REQUIRE_GPU=1 CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test --release --features "gpu,glsl,hlsl" --test test_shader_read_ranges -- --nocapture 2>&1 | tee "${TMPDIR:-/tmp}/sdf-test_shader_read_ranges.log"
-python3 scripts/libtest_count.py "${TMPDIR:-/tmp}/sdf-test_shader_read_ranges.log" --min 2 --what "test_shader_read_ranges"
+python3 scripts/libtest_count.py "${TMPDIR:-/tmp}/sdf-test_shader_read_ranges.log" --min 3 --what "test_shader_read_ranges"
 ALICE_SDF_REQUIRE_GPU=1 cargo test --features "gpu,glsl,hlsl" --test test_loft_shader_cpu_agreement -- --nocapture 2>&1 | tee "${TMPDIR:-/tmp}/sdf-test_loft_shader_cpu_agreement.log"
 python3 scripts/libtest_count.py "${TMPDIR:-/tmp}/sdf-test_loft_shader_cpu_agreement.log" --min 1 --what "test_loft_shader_cpu_agreement"
 

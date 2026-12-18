@@ -84,6 +84,47 @@ pub fn lofts() -> SdfNode {
 /// The scenes of [`trees`], in its order, without building them
 pub const SCENES: &[&str] = &["big_smooth_stack", "section_stack", "lofts", "all"];
 
+/// The parts of [`UNION_SCENE`] in union order, each with its offset (a zero offset adds no
+/// translate)
+pub const UNION_OFFSETS: &[(&str, [f32; 3])] = &[
+    ("big_smooth_stack", [0.0, 0.0, 0.0]),
+    ("section_stack", [0.8, 0.0, 0.0]),
+    ("lofts", [0.0, 0.0, 0.8]),
+];
+
+/// The hard union (a plain `min`) of the parts, left to right, each moved by its offset
+///
+/// # Panics
+/// When `parts` is empty
+#[must_use]
+pub fn union_of(parts: Vec<(SdfNode, [f32; 3])>) -> SdfNode {
+    parts
+        .into_iter()
+        .map(|(n, [x, y, z])| {
+            if x == 0.0 && y == 0.0 && z == 0.0 {
+                n
+            } else {
+                n.translate(x, y, z)
+            }
+        })
+        .reduce(SdfNode::union)
+        .expect("a union of no parts")
+}
+
+/// The operands of the hard unions at the root of `node`, left to right (a node that is not a
+/// hard union is its own single operand, so a smooth union at the root gives one)
+#[must_use]
+pub fn hard_union_operands(node: &SdfNode) -> Vec<&SdfNode> {
+    match node {
+        SdfNode::Union { a, b } => {
+            let mut v = hard_union_operands(a);
+            v.extend(hard_union_operands(b));
+            v
+        }
+        other => vec![other],
+    }
+}
+
 /// The tree of one scene of [`SCENES`]
 #[must_use]
 pub fn tree(scene: &str) -> SdfNode {
@@ -91,9 +132,7 @@ pub fn tree(scene: &str) -> SdfNode {
         "big_smooth_stack" => big_smooth_stack(),
         "section_stack" => section_stack(),
         "lofts" => lofts(),
-        "all" => big_smooth_stack()
-            .union(section_stack().translate(0.8, 0.0, 0.0))
-            .union(lofts().translate(0.0, 0.0, 0.8)),
+        "all" => union_of(UNION_OFFSETS.iter().map(|(n, o)| (tree(n), *o)).collect()),
         _ => panic!("no scene {scene}"),
     }
 }
@@ -112,9 +151,12 @@ pub fn trees() -> Vec<(&'static str, SdfNode)> {
 /// that the C++ compiler did not. Removed when no wgpu backend contracts. It stands for what a compiler that fuses `a * b + c` may change, and is the
 /// bound the wgpu arm of
 /// `test_shader_data_bounds.rs::no_checked_read_leaves_its_proven_range_on_the_gpu` tolerates.
-/// The scene `all` is not in this list: it is the union of the three, its value at a point is one
-/// part's value there, and which part wins moves whenever a part's far field changes, so its
-/// budget is derived as the largest of the parts' (see [`contraction_budget`]) instead of measured
+/// The scene `all` is not in this list: it is the hard union (a plain `min`, no smooth blend) of
+/// the three, its value at a point is one part's value at that point less the part's offset (the
+/// offset subtraction rounds the same in both builds, and `min` adds no arithmetic), and which
+/// part wins moves whenever a part's far field changes, so its budget is derived as the largest of
+/// the parts' (see [`contraction_budget`]) instead of measured A smooth union would add its own
+/// arithmetic and this derivation would not hold for it
 pub const CONTRACTION_BUDGET: &[(&str, f32)] = &[
     ("big_smooth_stack", 9.2e-7),
     ("section_stack", 9.3e-7),

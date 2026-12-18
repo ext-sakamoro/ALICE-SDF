@@ -18,7 +18,8 @@ mod common;
 use alice_sdf::compiled::{HlslShader, HlslTranspileMode};
 use alice_sdf::prelude::*;
 use common::loft_stack_scenes::{
-    contraction_budget, trees, CONTRACTION_BUDGET, SCENES, UNION_SCENE,
+    contraction_budget, hard_union_operands, trees, union_of, CONTRACTION_BUDGET, SCENES,
+    UNION_OFFSETS, UNION_SCENE,
 };
 use glam::Vec2;
 use std::io::{Read, Write};
@@ -466,6 +467,14 @@ fn the_contraction_gap_is_inside_its_budget() {
             gap = gap.max((a - b).abs() / c.abs().max(1.0));
             differing += usize::from(a.to_bits() != b.to_bits());
         }
+        if name == UNION_SCENE {
+            // the scene measured is the hard union the budget derivation assumes
+            assert_eq!(
+                hard_union_operands(&node).len(),
+                UNION_OFFSETS.len(),
+                "{name} is not a hard union of its parts"
+            );
+        }
         let budget = contraction_budget(name);
         println!(
             "{name}: measured contraction gap {gap:e}, budget {budget:e} (x4 would be {:e})",
@@ -521,6 +530,36 @@ fn the_union_budget_covers_every_part() {
             all >= contraction_budget(p),
             "the union budget {all:e} is below {p}'s {:e}",
             contraction_budget(p)
+        );
+    }
+    // the derivation holds for a hard union only: the parts of the union are the budgeted parts,
+    // and the union built from them is a chain of plain unions whose operands are exactly the parts,
+    // each moved by its offset (stand-in spheres, radius = index + 1, so no scene is built)
+    assert_eq!(
+        UNION_OFFSETS.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
+        parts,
+        "the union is made of exactly the budgeted parts"
+    );
+    let stand_ins: Vec<(SdfNode, [f32; 3])> = UNION_OFFSETS
+        .iter()
+        .enumerate()
+        .map(|(i, (_, o))| (SdfNode::sphere(i as f32 + 1.0), *o))
+        .collect();
+    let union = union_of(stand_ins);
+    let ops = hard_union_operands(&union);
+    assert_eq!(
+        ops.len(),
+        parts.len(),
+        "a hard union of every part: {union:?}"
+    );
+    for (i, (op, (_, o))) in ops.iter().zip(UNION_OFFSETS).enumerate() {
+        let (child, off) = match op {
+            SdfNode::Translate { child, offset } => (child.as_ref(), offset.to_array()),
+            other => (*other, [0.0; 3]),
+        };
+        assert!(
+            matches!(child, SdfNode::Sphere { radius } if *radius == i as f32 + 1.0) && off == *o,
+            "operand {i} is part {i} moved by {o:?}: {op:?}"
         );
     }
 }
