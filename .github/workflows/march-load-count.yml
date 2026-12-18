@@ -1,0 +1,91 @@
+# Evidence (not for main): does the march program fail to compile on the hosted macOS runner more often at
+# bba272ac than at its base b5b1a0de, and is the difference the three slow CPU tests bba272ac adds?
+# The march program text is byte-identical on both commits (WGSL and naga MSL, all 10 programs).
+#
+# Fixed before the first run:
+#   arms   F-old = b5b1a0de lib tests as CI runs them; F-new = bba272ac the same; S-new = bba272ac with the three new
+#          smooth_section_stack tests skipped by name
+#   N      12 runs per arm, 36 in all, in 6 blocks of 6 runs (one push of .github/count-block per block)
+#   order  round r (1..12): odd r = F-old, F-new, S-new; even r = S-new, F-new, F-old; block k holds rounds 2k-1, 2k
+#   count  a run is a hit if its log has at least one "Compilation failed" line
+#   rule   an arm is elevated if it has >= 3 hits of 12 (P >= 3/12 at a 5 % base rate is about 2 %; P <= 2/12 at 50 % is
+#          about 2 %)
+#   guard  every run must reach a test result with the expected test count (old 1863, new 1866, skip 1863 run), or the
+#          block fails
+name: March compile count under load
+on:
+  push:
+    branches: [wip/20261218-march-load-count]
+concurrency:
+  group: march-load-count
+  cancel-in-progress: false
+jobs:
+  count:
+    runs-on: macos-latest
+    timeout-minutes: 120
+    env:
+      ALICE_GPU_SLOT: ci-hosted
+      CARGO_TERM_COLOR: never
+      FEAT: glsl,hlsl,gpu,texture-fit
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Two trees
+        run: |
+          git worktree add --detach old b5b1a0de
+          git worktree add --detach new bba272aca926efbe2deb1ee8a533efab1f1a35af
+          git -C old log -1 --format=%H; git -C new log -1 --format=%H
+      - name: Build both (as CI)
+        run: |
+          (cd old && CARGO_TARGET_DIR="$PWD/../t-old" cargo test --lib --features "$FEAT" --no-run)
+          (cd new && CARGO_TARGET_DIR="$PWD/../t-new" cargo test --lib --features "$FEAT" --no-run)
+      - name: Block
+        run: |
+          set +e
+          k=$(tr -d ' \n' < .github/count-block); echo "block $k"
+          mkdir -p logs; : > result.txt; bad=0
+          run() {   # arm dir target extra
+            local arm=$1 dir=$2 tdir=$3; shift 3; local r=$1; shift
+            local log="logs/r${r}_${arm}.log" start rc n res p
+            start=$(date +%s)
+            (cd "$dir" && CARGO_TARGET_DIR="$PWD/../$tdir" perl -e 'alarm shift; exec @ARGV' 900 cargo test --lib --features "$FEAT" -- "$@") > "$log" 2>&1; rc=$?
+            n=$(grep -ac 'Compilation failed' "$log")
+            res=$(grep -aoE 'test result: [a-zA-Z]+\. [0-9]+ passed; [0-9]+ failed; [0-9]+ ignored' "$log" | tail -1)
+            p=$(echo "$res" | sed -E 's/.* ([0-9]+) passed; ([0-9]+) failed; ([0-9]+) ignored/\1 \2 \3/')
+            echo "round $r $arm rc=$rc $(( $(date +%s) - start )) s compile_failed=$n $res"
+            echo "$r $arm $n $rc $p" >> result.txt
+          }
+          for r in $((2*k-1)) $((2*k)); do
+            if [ $((r % 2)) -eq 1 ]; then order="F-old F-new S-new"; else order="S-new F-new F-old"; fi
+            for a in $order; do
+              case $a in
+                F-old) run F-old old t-old $r ;;
+                F-new) run F-new new t-new $r ;;
+                S-new) run S-new new t-new $r --skip primitives::smooth_section_stack::tests::far_from_the_stack_the_field_is_at_least_the_box_distance --skip primitives::smooth_section_stack::tests::the_far_hull_keeps_the_zero_set --skip primitives::smooth_section_stack::tests::the_overshooting_stack_is_one_lipschitz_across_the_hull ;;
+              esac
+            done
+          done
+          cat result.txt
+          # guard: 6 rows, each with a test result whose passed + failed + ignored is the arm's count
+          [ "$(wc -l < result.txt)" -eq 6 ] || { echo "rows: $(wc -l < result.txt) of 6"; bad=1; }
+          while read -r r arm n rc p f i; do
+            case $arm in F-old) want=1863 ;; F-new) want=1866 ;; S-new) want=1863 ;; esac
+            [ -n "$i" ] && [ $((p + f + i)) -eq "$want" ] || { echo "round $r $arm: count ${p:-?}+${f:-?}+${i:-?} != $want"; bad=1; }
+          done < result.txt
+          for f in logs/*.log; do grep -q 'Compilation failed' "$f" || rm -f "$f"; done
+          exit $bad
+      - name: Logs
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: march-load-count-block
+          path: |
+            result.txt
+            logs/
+          if-no-files-found: ignore
+          retention-days: 30
