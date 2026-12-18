@@ -81,40 +81,60 @@ pub fn lofts() -> SdfNode {
     curves.union(polar.translate(0.5, 0.0, 0.0))
 }
 
+/// The scenes of [`trees`], in its order, without building them
+pub const SCENES: &[&str] = &["big_smooth_stack", "section_stack", "lofts", "all"];
+
+/// The tree of one scene of [`SCENES`]
+#[must_use]
+pub fn tree(scene: &str) -> SdfNode {
+    match scene {
+        "big_smooth_stack" => big_smooth_stack(),
+        "section_stack" => section_stack(),
+        "lofts" => lofts(),
+        "all" => big_smooth_stack()
+            .union(section_stack().translate(0.8, 0.0, 0.0))
+            .union(lofts().translate(0.0, 0.0, 0.8)),
+        _ => panic!("no scene {scene}"),
+    }
+}
+
 pub fn trees() -> Vec<(&'static str, SdfNode)> {
-    vec![
-        ("big_smooth_stack", big_smooth_stack()),
-        ("section_stack", section_stack()),
-        ("lofts", lofts()),
-        (
-            "all",
-            big_smooth_stack()
-                .union(section_stack().translate(0.8, 0.0, 0.0))
-                .union(lofts().translate(0.0, 0.0, 0.8)),
-        ),
-    ]
+    SCENES.iter().map(|n| (*n, tree(n))).collect()
 }
 
 /// The largest gap between the scene's HLSL text compiled as C++ with `-ffp-contract=fast` and
 /// with `-ffp-contract=off`, relative to `max(1, |cpu|)`, over the dense points of
 /// `test_shader_read_ranges.rs::the_contraction_gap_is_inside_its_budget`, times 4, rounded up over
 /// an aarch64 gcc, an arm64 clang and an x86-64 gcc build at `-march=x86-64-v3` (the gaps of the
-/// x86-64 build on Ubuntu 26.04: 2.28e-7, 2.31e-7, 2.63e-7, 2.38e-7; `big_smooth_stack` was raised
+/// x86-64 build on Ubuntu 26.04: 2.28e-7, 2.31e-7, 2.63e-7; `big_smooth_stack` was raised
 /// from 9.1e-7 by it). MEASURED, not derived (no forward error analysis of
 /// these laws exists), and the factor 4 is chosen, not derived: a margin for sites a driver fuses
 /// that the C++ compiler did not. Removed when no wgpu backend contracts. It stands for what a compiler that fuses `a * b + c` may change, and is the
 /// bound the wgpu arm of
-/// `test_shader_data_bounds.rs::no_checked_read_leaves_its_proven_range_on_the_gpu` tolerates
+/// `test_shader_data_bounds.rs::no_checked_read_leaves_its_proven_range_on_the_gpu` tolerates.
+/// The scene `all` is not in this list: it is the union of the three, its value at a point is one
+/// part's value there, and which part wins moves whenever a part's far field changes, so its
+/// budget is derived as the largest of the parts' (see [`contraction_budget`]) instead of measured
 pub const CONTRACTION_BUDGET: &[(&str, f32)] = &[
     ("big_smooth_stack", 9.2e-7),
     ("section_stack", 9.3e-7),
     ("lofts", 1.06e-6),
-    ("all", 9.6e-7),
 ];
 
-/// The measured contraction budget of a scene
+/// The scene that is the union of every scene in [`CONTRACTION_BUDGET`]
+pub const UNION_SCENE: &str = "all";
+
+/// The contraction budget of a scene: measured for each part, the largest of the parts' for the
+/// union (a pinned union budget below a part's would turn red each time a part's far field moves
+/// which part wins a point, without any arithmetic having changed)
 #[must_use]
 pub fn contraction_budget(scene: &str) -> f32 {
+    if scene == UNION_SCENE {
+        return CONTRACTION_BUDGET
+            .iter()
+            .map(|(_, b)| *b)
+            .fold(0.0, f32::max);
+    }
     CONTRACTION_BUDGET
         .iter()
         .find(|(n, _)| *n == scene)

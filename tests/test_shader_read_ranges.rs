@@ -17,7 +17,9 @@ mod common;
 
 use alice_sdf::compiled::{HlslShader, HlslTranspileMode};
 use alice_sdf::prelude::*;
-use common::loft_stack_scenes::{contraction_budget, trees};
+use common::loft_stack_scenes::{
+    contraction_budget, trees, CONTRACTION_BUDGET, SCENES, UNION_SCENE,
+};
 use glam::Vec2;
 use std::io::{Read, Write};
 use std::path::Path;
@@ -483,6 +485,42 @@ fn the_contraction_gap_is_inside_its_budget() {
         assert!(
             gap * 4.0 <= budget,
             "{name}: the contraction gap {gap:e} times 4 is past the budget {budget:e}"
+        );
+    }
+}
+
+/// The union scene's budget covers every part's: `all` holds each part, and its gap at a point is the
+/// gap of whichever part wins there, so a budget below a part's turns red when a part's far field
+/// changes which part wins (bba272ac's far hull moved points of `lofts` into the lead of `all`).
+/// Every other scene of `trees()` (named by `SCENES`, which `trees()` builds from) has a measured
+/// budget, and the union is the only scene without one
+#[test]
+fn the_union_budget_covers_every_part() {
+    let names: Vec<&str> = SCENES.to_vec();
+    let parts: Vec<&str> = names
+        .iter()
+        .copied()
+        .filter(|n| *n != UNION_SCENE)
+        .collect();
+    assert!(
+        names.contains(&UNION_SCENE),
+        "no union scene among {names:?}"
+    );
+    assert!(!parts.is_empty(), "no part compared");
+    assert_eq!(
+        parts,
+        CONTRACTION_BUDGET
+            .iter()
+            .map(|(n, _)| *n)
+            .collect::<Vec<_>>(),
+        "every part, and only the parts, carries a measured budget"
+    );
+    let all = contraction_budget(UNION_SCENE);
+    for p in &parts {
+        assert!(
+            all >= contraction_budget(p),
+            "the union budget {all:e} is below {p}'s {:e}",
+            contraction_budget(p)
         );
     }
 }
