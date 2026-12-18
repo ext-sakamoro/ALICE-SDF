@@ -1440,6 +1440,44 @@ impl PrimTable for f32x8 {
         eval_per_lane(&p, |q| crate::primitives::loft::sdf_loft_flat(q, flat)) * scale_correction
     }
     #[inline(always)]
+    fn bezier(
+        inst: &Instruction,
+        aux_data: &[f32],
+        p: Vec3R<Self>,
+        scale_correction: Self,
+    ) -> Self {
+        let p: Vec3x8 = p.into();
+        let off = inst.aux_offset as usize;
+        let k = &aux_data[off..off + 10];
+        let (a, b, c) = (
+            Vec3::new(k[0], k[1], k[2]),
+            Vec3::new(k[3], k[4], k[5]),
+            Vec3::new(k[6], k[7], k[8]),
+        );
+        let r = k[9];
+        eval_per_lane(&p, |q| crate::primitives::sdf_bezier(q, a, b, c, r)) * scale_correction
+    }
+    #[inline(always)]
+    fn tapered_bezier(
+        inst: &Instruction,
+        aux_data: &[f32],
+        p: Vec3R<Self>,
+        scale_correction: Self,
+    ) -> Self {
+        let p: Vec3x8 = p.into();
+        let off = inst.aux_offset as usize;
+        let k = &aux_data[off..off + 12];
+        let (a, b, c) = (
+            Vec3::new(k[0], k[1], k[2]),
+            Vec3::new(k[3], k[4], k[5]),
+            Vec3::new(k[6], k[7], k[8]),
+        );
+        let (ra, rb, rc) = (k[9], k[10], k[11]);
+        eval_per_lane(&p, |q| {
+            crate::primitives::sdf_tapered_bezier(q, a, b, c, ra, rb, rc)
+        }) * scale_correction
+    }
+    #[inline(always)]
     fn polygon_2d(
         inst: &Instruction,
         aux_data: &[f32],

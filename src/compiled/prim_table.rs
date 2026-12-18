@@ -331,6 +331,14 @@ pub trait PrimTable: Real {
         scale_correction: Self,
     ) -> Self;
     fn loft(inst: &Instruction, aux_data: &[f32], p: Vec3R<Self>, scale_correction: Self) -> Self;
+    fn bezier(inst: &Instruction, aux_data: &[f32], p: Vec3R<Self>, scale_correction: Self)
+        -> Self;
+    fn tapered_bezier(
+        inst: &Instruction,
+        aux_data: &[f32],
+        p: Vec3R<Self>,
+        scale_correction: Self,
+    ) -> Self;
     fn polygon_2d(
         inst: &Instruction,
         aux_data: &[f32],

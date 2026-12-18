@@ -171,6 +171,36 @@ impl PySdfNode {
         }
     }
 
+    /// Create a quadratic Bezier tube whose radius varies along the curve
+    /// (9 floats + radius at the start, the middle of the curve parameter, the end)
+    #[staticmethod]
+    #[allow(clippy::too_many_arguments)]
+    const fn tapered_bezier(
+        ax: f32,
+        ay: f32,
+        az: f32,
+        bx: f32,
+        by: f32,
+        bz: f32,
+        cx: f32,
+        cy: f32,
+        cz: f32,
+        ra: f32,
+        rb: f32,
+        rc: f32,
+    ) -> Self {
+        Self {
+            inner: SdfNode::tapered_bezier(
+                Vec3::new(ax, ay, az),
+                Vec3::new(bx, by, bz),
+                Vec3::new(cx, cy, cz),
+                ra,
+                rb,
+                rc,
+            ),
+        }
+    }
+
     /// Create a rounded box
     #[staticmethod]
     const fn rounded_box(hx: f32, hy: f32, hz: f32, round_radius: f32) -> Self {

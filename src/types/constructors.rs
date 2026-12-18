@@ -210,6 +210,23 @@ impl SdfNode {
         }
     }
 
+    /// Create a quadratic Bezier tube whose radius varies along the curve:
+    /// `ra` at `a` (`t = 0`), `rb` at the middle of the curve parameter
+    /// (`t = 0.5`), `rc` at `c` (`t = 1`), quadratic in between (clamped at 0).
+    /// One node for a tapered ink stroke; see [`SdfNode::TaperedBezier`].
+    #[must_use]
+    #[inline]
+    pub const fn tapered_bezier(a: Vec3, b: Vec3, c: Vec3, ra: f32, rb: f32, rc: f32) -> Self {
+        Self::TaperedBezier {
+            point_a: a,
+            point_b: b,
+            point_c: c,
+            radius_a: ra,
+            radius_b: rb,
+            radius_c: rc,
+        }
+    }
+
     /// Create a rounded box from **half-extents** (`hx`, `hy`, `hz`) and an
     /// edge rounding radius.
     ///

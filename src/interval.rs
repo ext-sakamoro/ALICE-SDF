@@ -622,7 +622,28 @@ pub fn eval_interval(node: &SdfNode, bounds: Vec3Interval) -> Interval {
             r1,
             r2,
         } => ia_bsphere(bounds, half_length + r1 + r2),
-        SdfNode::Triangle { .. } | SdfNode::Bezier { .. } => Interval::EVERYTHING,
+        SdfNode::Triangle { .. } => Interval::EVERYTHING,
+        SdfNode::Bezier {
+            point_a,
+            point_b,
+            point_c,
+            radius,
+        } => ia_bezier_tube(bounds, *point_a, *point_b, *point_c, *radius, *radius),
+        SdfNode::TaperedBezier {
+            point_a,
+            point_b,
+            point_c,
+            radius_a,
+            radius_b,
+            radius_c,
+        } => ia_bezier_tube(
+            bounds,
+            *point_a,
+            *point_b,
+            *point_c,
+            0.0,
+            crate::primitives::tapered_bezier_max_radius(*radius_a, *radius_b, *radius_c),
+        ),
         SdfNode::CappedCone {
             half_height,
             r1,
@@ -1658,6 +1679,36 @@ fn ia_stairs_min(ia: Interval, ib: Interval, r: f32, n: f32) -> Interval {
 /// Sound only when the shape lies inside the sphere of `radius` **and** the
 /// point evaluation never underestimates the Euclidean distance.
 #[inline]
+/// Enclosure of a quadratic Bezier tube `|p − B(t*)| − r(t*)` (`sdf_bezier`,
+/// `sdf_tapered_bezier`) whose radius lies in `[r_lo, r_hi]` on the curve. The curve
+/// lies in the box of its control points, so `|p − B(t*)|` is within the distance to
+/// the box's centre ∓ its half diagonal. Both scalars are widened by a relative margin
+/// for the rounding of the centre (and the radii by the same factor).
+fn ia_bezier_tube(
+    bounds: Vec3Interval,
+    a: Vec3,
+    b: Vec3,
+    c: Vec3,
+    r_lo: f32,
+    r_hi: f32,
+) -> Interval {
+    const WIDEN: f32 = 1e-6;
+    let lo = a.law_min(b).law_min(c);
+    let hi = a.law_max(b).law_max(c);
+    let centre = (lo + hi) * 0.5;
+    let half_diag = ((hi - lo) * 0.5).length() * (1.0 + WIDEN) + WIDEN * (1.0 + centre.length());
+    let l = bounds.translate(centre).length();
+    let r_hi = r_hi + r_hi.abs() * WIDEN;
+    let r_lo = r_lo - r_lo.abs() * WIDEN;
+    let (dlo, dhi) = (l.lo - half_diag - r_hi, l.hi + half_diag - r_lo);
+    // a NaN parameter (or inf − inf) gives no bound
+    if dlo <= dhi {
+        Interval::new(dlo, dhi)
+    } else {
+        Interval::EVERYTHING
+    }
+}
+
 fn ia_bsphere(bounds: Vec3Interval, radius: f32) -> Interval {
     let l = bounds.length();
     Interval::new(l.lo - radius, l.hi + radius)
@@ -1866,6 +1917,18 @@ fn lipschitz_visit(node: &SdfNode) -> LVisit<'_> {
         // finite bound follows from the law, so none is claimed; measure it
         // with `crate::measure::measure_tension`.
         SdfNode::MetricBlend { .. } => LVisit::Bound(f32::INFINITY),
+
+        // A tube whose radius changes along the curve is not continuous where the
+        // closest point of the centre line jumps (`primitives::tapered_bezier_lipschitz`):
+        // 1 when the radius is constant, otherwise no finite bound is claimed
+        SdfNode::TaperedBezier {
+            radius_a,
+            radius_b,
+            radius_c,
+            ..
+        } => LVisit::Bound(crate::primitives::tapered_bezier_lipschitz(
+            *radius_a, *radius_b, *radius_c,
+        )),
 
         SdfNode::Neovius { .. } => LVisit::Bound(TPMS_NEOVIUS),
         SdfNode::Lidinoid { .. } => LVisit::Bound(TPMS_LIDINOID),

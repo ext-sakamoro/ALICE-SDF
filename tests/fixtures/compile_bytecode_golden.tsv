@@ -172,5 +172,7 @@
 170:terrain	0	0xd53755ad52bc8644
 171:heightmap_displacement	4	0xf80ce49d4d32b717
 172:nested	14	0xd54e0ec278f887f5
-173:sphere_chain_48	194	0x0aad5774f1218567
-174:sphere_chain_1024	4098	0xde9baa93e0699324
+173:bezier	2	0x1ddb74e1abc3eb9c
+174:tapered_bezier	2	0xd82b001e4ccd13c1
+175:sphere_chain_48	194	0x0aad5774f1218567
+176:sphere_chain_1024	4098	0xde9baa93e0699324

@@ -543,6 +543,40 @@ fn primitive_aabb(opcode: OpCode, inst: &Instruction, aux_data: &[f32]) -> AabbP
             let r = params[0] + params[1];
             AabbPacked::new(Vec3::new(-r, -r, -params[2]), Vec3::new(r, r, params[2]))
         }
+        OpCode::Bezier => {
+            let off = inst.aux_offset as usize;
+            match aux_data.get(off..off + 10) {
+                Some(k) => {
+                    let (mn, mx) = crate::primitives::tapered_bezier_aabb(
+                        Vec3::new(k[0], k[1], k[2]),
+                        Vec3::new(k[3], k[4], k[5]),
+                        Vec3::new(k[6], k[7], k[8]),
+                        k[9],
+                        k[9],
+                        k[9],
+                    );
+                    AabbPacked::new(mn, mx)
+                }
+                None => AabbPacked::empty(),
+            }
+        }
+        OpCode::TaperedBezier => {
+            let off = inst.aux_offset as usize;
+            match aux_data.get(off..off + 12) {
+                Some(k) => {
+                    let (mn, mx) = crate::primitives::tapered_bezier_aabb(
+                        Vec3::new(k[0], k[1], k[2]),
+                        Vec3::new(k[3], k[4], k[5]),
+                        Vec3::new(k[6], k[7], k[8]),
+                        k[9],
+                        k[10],
+                        k[11],
+                    );
+                    AabbPacked::new(mn, mx)
+                }
+                None => AabbPacked::empty(),
+            }
+        }
         OpCode::Loft => {
             let off = inst.aux_offset as usize;
             match aux_data.get(off..off + inst.aux_len as usize) {

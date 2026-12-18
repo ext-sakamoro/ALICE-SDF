@@ -56,6 +56,13 @@ class SdfNode:
         radius: float,
     ) -> SdfNode: ...
     @staticmethod
+    def tapered_bezier(
+        ax: float, ay: float, az: float,
+        bx: float, by: float, bz: float,
+        cx: float, cy: float, cz: float,
+        ra: float, rb: float, rc: float,
+    ) -> SdfNode: ...
+    @staticmethod
     def rounded_box(hx: float, hy: float, hz: float, round_radius: float) -> SdfNode: ...
     @staticmethod
     def capped_cone(height: float, r1: float, r2: float) -> SdfNode: ...

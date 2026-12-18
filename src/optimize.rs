@@ -314,6 +314,7 @@ fn optimize_children(node: &SdfNode) -> SdfNode {
         | SdfNode::Link { .. }
         | SdfNode::Triangle { .. }
         | SdfNode::Bezier { .. }
+        | SdfNode::TaperedBezier { .. }
         | SdfNode::RoundedBox { .. }
         | SdfNode::CappedCone { .. }
         | SdfNode::CappedTorus { .. }

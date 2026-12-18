@@ -930,6 +930,44 @@ impl PrimTable for f32 {
         crate::primitives::loft::sdf_loft_flat(p, flat) * scale_correction
     }
     #[inline(always)]
+    fn bezier(
+        inst: &Instruction,
+        aux_data: &[f32],
+        p: Vec3R<Self>,
+        scale_correction: Self,
+    ) -> Self {
+        let p: Vec3 = p.into();
+        let off = inst.aux_offset as usize;
+        let k = &aux_data[off..off + 10];
+        crate::primitives::sdf_bezier(
+            p,
+            Vec3::new(k[0], k[1], k[2]),
+            Vec3::new(k[3], k[4], k[5]),
+            Vec3::new(k[6], k[7], k[8]),
+            k[9],
+        ) * scale_correction
+    }
+    #[inline(always)]
+    fn tapered_bezier(
+        inst: &Instruction,
+        aux_data: &[f32],
+        p: Vec3R<Self>,
+        scale_correction: Self,
+    ) -> Self {
+        let p: Vec3 = p.into();
+        let off = inst.aux_offset as usize;
+        let k = &aux_data[off..off + 12];
+        crate::primitives::sdf_tapered_bezier(
+            p,
+            Vec3::new(k[0], k[1], k[2]),
+            Vec3::new(k[3], k[4], k[5]),
+            Vec3::new(k[6], k[7], k[8]),
+            k[9],
+            k[10],
+            k[11],
+        ) * scale_correction
+    }
+    #[inline(always)]
     fn polygon_2d(
         inst: &Instruction,
         aux_data: &[f32],
