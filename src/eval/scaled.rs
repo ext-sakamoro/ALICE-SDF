@@ -178,6 +178,7 @@ pub fn eval_scaled(node: &SdfNode, point: Vec3) -> (f32, f32) {
         | SdfNode::Link { .. }
         | SdfNode::Triangle { .. }
         | SdfNode::Bezier { .. }
+        | SdfNode::TaperedBezier { .. }
         | SdfNode::RoundedBox { .. }
         | SdfNode::CappedCone { .. }
         | SdfNode::CappedTorus { .. }

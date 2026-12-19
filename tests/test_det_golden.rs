@@ -995,4 +995,12 @@ const GOLDEN: &[(&str, &str)] = &[
         "smooth_section_stack",
         "6a55c1a969935742641734035df5eb9d74b5d10905276b2197ab355fc7a1c3fe",
     ),
+    (
+        "bezier",
+        "1ec25a4d491c7bfaa98de9c371f26cebada29df532a6fec80d105f60b422c722",
+    ),
+    (
+        "tapered_bezier",
+        "62c5795c2bbbab1eac622728fb23810441cfb2adfdc47a09395a5fdb5112f44f",
+    ),
 ];

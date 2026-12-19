@@ -177,6 +177,7 @@ impl ShaderLang for HlslLang {
             "sdf_link" => Some(HELPER_SDF_LINK),
             "sdf_triangle" => Some(HELPER_SDF_TRIANGLE),
             "sdf_bezier" => Some(HELPER_SDF_BEZIER),
+            "sdf_tapered_bezier" => Some(HELPER_SDF_TAPERED_BEZIER),
             "sdf_capped_cone" => Some(HELPER_SDF_CAPPED_CONE),
             "sdf_capped_torus" => Some(HELPER_SDF_CAPPED_TORUS),
             "sdf_rounded_cylinder" => Some(HELPER_SDF_ROUNDED_CYLINDER),
@@ -926,6 +927,64 @@ const HELPER_SDF_BEZIER: &str = r"float sdf_bezier(float3 pos, float3 A, float3 
         res = min(dot(qp0, qp0), dot(qp1, qp1));
     }
     precise float alice_r = sqrt(res) - rad;
+    return alice_r;
+}
+";
+
+const HELPER_SDF_TAPERED_BEZIER: &str = r"float sdf_tapered_bezier(float3 pos, float3 A, float3 B, float3 C, float ra, float rb, float rc) {
+    precise float3 a = B - A;
+    precise float3 b = A - 2.0 * B + C;
+    precise float3 c = a * 2.0;
+    precise float3 d = A - pos;
+    precise float bb = dot(b, b);
+    precise float res;
+    if (bb < 1e-10) {
+        // straight segment (B at the midpoint of A and C): project onto A -> C
+        precise float3 ac = C - A;
+        precise float acac = dot(ac, ac);
+        precise float t;
+        if (acac < 1e-10) {
+            t = 0.0;
+        } else {
+            t = clamp(dot(pos - A, ac) / acac, 0.0, 1.0);
+        }
+        precise float s = 1.0 - t;
+        precise float r = max(ra * s * (s - t) + 4.0 * rb * t * s + rc * t * (t - s), 0.0);
+        res = length(pos - A - ac * t) - r;
+    } else {
+        precise float kk = 1.0 / bb;
+        precise float kx = kk * dot(a, b);
+        precise float ky = kk * (2.0 * dot(a, a) + dot(d, b)) / 3.0;
+        precise float kz = kk * dot(d, a);
+        precise float p = ky - kx * kx;
+        precise float q = kx * (2.0 * kx * kx - 3.0 * ky) + kz;
+        precise float p3 = p * p * p;
+        precise float h = q * q + 4.0 * p3;
+        if (h >= 0.0) {
+            precise float sh = sqrt(h);
+            precise float2 x = (float2(sh, -sh) - q) * 0.5;
+            precise float2 uv = sign(x) * pow(abs(x), float2(1.0 / 3.0, 1.0 / 3.0));
+            precise float t = clamp(uv.x + uv.y - kx, 0.0, 1.0);
+            precise float s = 1.0 - t;
+            precise float r = max(ra * s * (s - t) + 4.0 * rb * t * s + rc * t * (t - s), 0.0);
+            res = length(d + (c + b * t) * t) - r;
+        } else {
+            precise float z = sqrt(kx * kx - ky);
+            precise float v = acos(q / (p * z * 2.0)) / 3.0;
+            precise float m = cos(v);
+            precise float n = sin(v) * 1.732050808;
+            precise float t0 = clamp(( m + m) * z - kx, 0.0, 1.0);
+            precise float t1 = clamp((-n - m) * z - kx, 0.0, 1.0);
+            precise float s0 = 1.0 - t0;
+            precise float r0 = max(ra * s0 * (s0 - t0) + 4.0 * rb * t0 * s0 + rc * t0 * (t0 - s0), 0.0);
+            precise float s1 = 1.0 - t1;
+            precise float r1 = max(ra * s1 * (s1 - t1) + 4.0 * rb * t1 * s1 + rc * t1 * (t1 - s1), 0.0);
+            precise float e0 = length(d + (c + b * t0) * t0) - r0;
+            precise float e1 = length(d + (c + b * t1) * t1) - r1;
+            res = min(e0, e1);
+        }
+    }
+    precise float alice_r = res;
     return alice_r;
 }
 ";

@@ -280,6 +280,7 @@ fn get_children(node: &SdfNode) -> Vec<&SdfNode> {
         | SdfNode::Link { .. }
         | SdfNode::Triangle { .. }
         | SdfNode::Bezier { .. }
+        | SdfNode::TaperedBezier { .. }
         | SdfNode::RoundedBox { .. }
         | SdfNode::CappedCone { .. }
         | SdfNode::CappedTorus { .. }

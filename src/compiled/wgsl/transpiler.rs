@@ -249,6 +249,7 @@ fn {name}(p: vec3<f32>) -> f32 {{
             "sdf_link" => Some(HELPER_SDF_LINK),
             "sdf_triangle" => Some(HELPER_SDF_TRIANGLE),
             "sdf_bezier" => Some(HELPER_SDF_BEZIER),
+            "sdf_tapered_bezier" => Some(HELPER_SDF_TAPERED_BEZIER),
             "sdf_capped_cone" => Some(HELPER_SDF_CAPPED_CONE),
             "sdf_capped_torus" => Some(HELPER_SDF_CAPPED_TORUS),
             "sdf_rounded_cylinder" => Some(HELPER_SDF_ROUNDED_CYLINDER),
@@ -737,6 +738,7 @@ impl WgslShader {
             | SdfNode::Link { .. }
             | SdfNode::Triangle { .. }
             | SdfNode::Bezier { .. }
+            | SdfNode::TaperedBezier { .. }
             | SdfNode::RoundedBox { .. }
             | SdfNode::CappedCone { .. }
             | SdfNode::CappedTorus { .. }
@@ -1414,6 +1416,63 @@ const HELPER_SDF_BEZIER: &str = r"fn sdf_bezier(pos: vec3<f32>, A: vec3<f32>, B:
         res = min(dot(qp0, qp0), dot(qp1, qp1));
     }
     return sqrt(res) - rad;
+}
+";
+
+const HELPER_SDF_TAPERED_BEZIER: &str = r"fn sdf_tapered_bezier(pos: vec3<f32>, A: vec3<f32>, B: vec3<f32>, C: vec3<f32>, ra: f32, rb: f32, rc: f32) -> f32 {
+    let a = B - A;
+    let b = A - 2.0 * B + C;
+    let c = a * 2.0;
+    let d = A - pos;
+    let bb = dot(b, b);
+    var res: f32;
+    if (bb < 1e-10) {
+        // straight segment (B at the midpoint of A and C): project onto A -> C
+        let ac = C - A;
+        let acac = dot(ac, ac);
+        var t: f32;
+        if (acac < 1e-10) {
+            t = 0.0;
+        } else {
+            t = clamp(dot(pos - A, ac) / acac, 0.0, 1.0);
+        }
+        let s = 1.0 - t;
+        let r = max(ra * s * (s - t) + 4.0 * rb * t * s + rc * t * (t - s), 0.0);
+        res = length(pos - A - ac * t) - r;
+    } else {
+        let kk = 1.0 / bb;
+        let kx = kk * dot(a, b);
+        let ky = kk * (2.0 * dot(a, a) + dot(d, b)) / 3.0;
+        let kz = kk * dot(d, a);
+        let p = ky - kx * kx;
+        let q = kx * (2.0 * kx * kx - 3.0 * ky) + kz;
+        let p3 = p * p * p;
+        let h = q * q + 4.0 * p3;
+        if (h >= 0.0) {
+            let sh = sqrt(h);
+            let x = (vec2<f32>(sh, -sh) - q) * 0.5;
+            let uv = sign(x) * pow(abs(x), vec2<f32>(1.0 / 3.0));
+            let t = clamp(uv.x + uv.y - kx, 0.0, 1.0);
+            let s = 1.0 - t;
+            let r = max(ra * s * (s - t) + 4.0 * rb * t * s + rc * t * (t - s), 0.0);
+            res = length(d + (c + b * t) * t) - r;
+        } else {
+            let z = sqrt(kx * kx - ky);
+            let v = acos(q / (p * z * 2.0)) / 3.0;
+            let m = cos(v);
+            let n = sin(v) * 1.732050808;
+            let t0 = clamp(( m + m) * z - kx, 0.0, 1.0);
+            let t1 = clamp((-n - m) * z - kx, 0.0, 1.0);
+            let s0 = 1.0 - t0;
+            let r0 = max(ra * s0 * (s0 - t0) + 4.0 * rb * t0 * s0 + rc * t0 * (t0 - s0), 0.0);
+            let s1 = 1.0 - t1;
+            let r1 = max(ra * s1 * (s1 - t1) + 4.0 * rb * t1 * s1 + rc * t1 * (t1 - s1), 0.0);
+            let e0 = length(d + (c + b * t0) * t0) - r0;
+            let e1 = length(d + (c + b * t1) * t1) - r1;
+            res = min(e0, e1);
+        }
+    }
+    return res;
 }
 ";
 

@@ -31,8 +31,8 @@
 //!
 //! Checks (each one fails the test):
 //! - every variant of `SdfNode` (read from `src/types/mod.rs`) is the top-level
-//!   variant of at least one entry (the shared corpus, plus `Triangle` and
-//!   `Bezier`, which the compiler rejects and the corpus therefore leaves out), so a new variant without a corpus
+//!   variant of at least one entry (the shared corpus, plus `Triangle`, which
+//!   the compiler rejects and the corpus therefore leaves out), so a new variant without a corpus
 //!   entry is caught here instead of falling through every `_ =>` arm unseen
 //! - the measured cells equal the committed ledger, in both directions: a backend
 //!   that stops handling a variant fails, and so does one that starts handling
@@ -390,15 +390,6 @@ fn entries() -> Vec<(&'static str, SdfNode)> {
     v.push((
         "projective_transform_nonidentity",
         common::corpus::projective_nonidentity(),
-    ));
-    v.push((
-        "bezier",
-        SdfNode::bezier(
-            Vec3::new(-0.6, 0.0, 0.0),
-            Vec3::new(0.0, 0.8, 0.0),
-            Vec3::new(0.6, 0.0, 0.0),
-            0.1,
-        ),
     ));
     v
 }

@@ -854,6 +854,7 @@ fn descend(node: &SdfNode, point: Vec3) -> Step<'_> {
         | SdfNode::Link { .. }
         | SdfNode::Triangle { .. }
         | SdfNode::Bezier { .. }
+        | SdfNode::TaperedBezier { .. }
         | SdfNode::RoundedBox { .. }
         | SdfNode::CappedCone { .. }
         | SdfNode::CappedTorus { .. }
@@ -1035,6 +1036,7 @@ fn finish(node: &SdfNode, d: f32, point: Vec3, extra: [f32; 3]) -> f32 {
         | SdfNode::Link { .. }
         | SdfNode::Triangle { .. }
         | SdfNode::Bezier { .. }
+        | SdfNode::TaperedBezier { .. }
         | SdfNode::RoundedBox { .. }
         | SdfNode::CappedCone { .. }
         | SdfNode::CappedTorus { .. }
@@ -1200,6 +1202,16 @@ fn eval_leaf(node: &SdfNode, point: Vec3) -> f32 {
             point_c,
             radius,
         } => sdf_bezier(point, *point_a, *point_b, *point_c, *radius),
+        SdfNode::TaperedBezier {
+            point_a,
+            point_b,
+            point_c,
+            radius_a,
+            radius_b,
+            radius_c,
+        } => sdf_tapered_bezier(
+            point, *point_a, *point_b, *point_c, *radius_a, *radius_b, *radius_c,
+        ),
         SdfNode::RoundedBox {
             half_extents,
             round_radius,
@@ -1811,6 +1823,7 @@ pub fn eval_material(node: &SdfNode, point: Vec3) -> u32 {
         | SdfNode::Link { .. }
         | SdfNode::Triangle { .. }
         | SdfNode::Bezier { .. }
+        | SdfNode::TaperedBezier { .. }
         | SdfNode::RoundedBox { .. }
         | SdfNode::CappedCone { .. }
         | SdfNode::CappedTorus { .. }

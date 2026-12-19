@@ -63,8 +63,8 @@ fn sample_points() -> Vec<Vec3> {
 
 /// Compare tree vs scalar vs SIMD; BVH is compared when it compiles and must
 /// otherwise reject loudly. Returns (mismatch lines, opcodes the bytecode
-/// emitted), or `None` for a node with no bytecode law (Terrain, Triangle,
-/// Bezier — `unsupported_nodes_are_rejected_loudly_not_silently` pins the
+/// emitted), or `None` for a node with no bytecode law (Terrain, Triangle —
+/// `unsupported_nodes_are_rejected_loudly_not_silently` pins the
 /// rejection; there is no compiled evaluator here to compare against).
 fn check_parity(name: &str, node: &SdfNode) -> Option<(Vec<String>, BTreeSet<String>)> {
     let compiled = match CompiledSdf::try_compile(node) {
@@ -144,9 +144,9 @@ fn corpus_covers_every_emitted_opcode() {
             seen.extend(ops);
         }
     }
-    // 130 OpCode variants minus `Animated` (compiler inlines the child) = 129.
+    // 132 OpCode variants minus `Animated` (compiler inlines the child) = 131.
     // `End` and `PopTransform` are emitted and counted.
-    let expected = 129;
+    let expected = 131;
     assert!(
         !seen.contains("Animated"),
         "compiler started emitting Animated; update the expected count"
@@ -171,6 +171,8 @@ fn corpus_covers_every_emitted_opcode() {
         "ExpSmoothIntersection",
         "ExpSmoothSubtraction",
         "Shear",
+        "Bezier",
+        "TaperedBezier",
     ] {
         assert!(seen.contains(op), "{op} not reached by corpus");
     }
@@ -189,11 +191,10 @@ fn unsupported_nodes_are_rejected_loudly_not_silently() {
         Err(CompileError::UnsupportedPrimitive(_))
     ));
 
-    // Both compilers reject the same set (no bytecode law): Terrain, Triangle, Bezier.
+    // Both compilers reject the same set (no bytecode law): Terrain, Triangle.
     let rejected: Vec<(&str, SdfNode)> = vec![
         ("terrain", terrain),
         ("triangle", SdfNode::triangle(Vec3::ZERO, Vec3::X, Vec3::Y)),
-        ("bezier", SdfNode::bezier(Vec3::ZERO, Vec3::X, Vec3::Y, 0.1)),
     ];
     for (name, node) in rejected {
         assert!(
@@ -235,7 +236,7 @@ fn unsupported_nodes_are_rejected_loudly_not_silently() {
 fn primitive_and_scene_aabbs_are_conservative() {
     let mut failures = Vec::new();
     for (name, node) in corpus() {
-        // Terrain / Triangle / Bezier have no bytecode law (no BVH to check).
+        // Terrain / Triangle have no bytecode law (no BVH to check).
         let bvh = match CompiledSdfBvh::try_compile(&node) {
             Ok(b) => b,
             Err(CompileError::UnsupportedPrimitive(_)) => continue,
@@ -638,13 +639,16 @@ fn lipschitz_claims_are_finite_where_the_law_is_lipschitz() {
     // displacement, IFS ×2 (the nearest-image choice jumps between
     // transforms; 2.2.0), and the metric blend (the gradient it adds across
     // the skin is `|f_in - f_out| * |grad w|`, a property of the two fields
-    // rather than of the node, so no finite bound follows from the law).
-    // Every primitive has a finite claim since 1.11.0 — including the metric
-    // ball, whose bound is the exact closed form of its weighted norm.
+    // rather than of the node, so no finite bound follows from the law), and
+    // the tapered Bezier with a varying radius (the closest point of the centre
+    // line jumps behind a bent curve and the value jumps by the radius
+    // difference there). Every other primitive has a finite claim since
+    // 1.11.0 — including the metric ball, whose bound is the exact closed form
+    // of its weighted norm.
     assert_eq!(
         infinite.len(),
-        20,
-        "infinite claims changed (expected the 20 by-design laws): {infinite:?}"
+        21,
+        "infinite claims changed (expected the 21 by-design laws): {infinite:?}"
     );
     for name in &infinite {
         assert!(
@@ -655,7 +659,8 @@ fn lipschitz_claims_are_finite_where_the_law_is_lipschitz() {
                 || *name == "taper"
                 || *name == "heightmap_displacement"
                 || name.starts_with("ifs")
-                || *name == "metric_blend",
+                || *name == "metric_blend"
+                || *name == "tapered_bezier",
             "unexpected INFINITY claim on {name}"
         );
     }

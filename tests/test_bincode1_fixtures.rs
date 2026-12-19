@@ -156,7 +156,16 @@ fn every_fixture_matches_its_recorded_sha256() {
 fn the_files_written_now_are_the_files_bincode_wrote() {
     let files = corpus_files();
     let scenes = corpus();
-    assert_eq!(files.len(), scenes.len(), "one file per corpus scene");
+    // The fixtures were captured once from the bincode 2 encoder; corpus scenes appended
+    // after the capture (`bezier`, `tapered_bezier`) have no bincode 2 bytes and are not
+    // compared. Every captured scene must still be in the corpus, in the same order.
+    assert!(
+        files.len() <= scenes.len(),
+        "one file per corpus scene captured ({} files, {} scenes)",
+        files.len(),
+        scenes.len()
+    );
+    assert_eq!(files.len(), 173, "the captured scenes");
     assert!(files.len() > 100, "{}", files.len());
     for ((name, want), (scene, node)) in files.iter().zip(scenes) {
         assert_eq!(name, scene, "corpus order");

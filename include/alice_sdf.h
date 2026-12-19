@@ -269,6 +269,8 @@ SdfHandle alice_sdf_egg(float ra, float rb);
 /* 2D/Extruded */
 SdfHandle alice_sdf_triangle(float ax, float ay, float az, float bx, float by, float bz, float cx, float cy, float cz);
 SdfHandle alice_sdf_bezier(float ax, float ay, float az, float bx, float by, float bz, float cx, float cy, float cz, float radius);
+/** Quadratic Bezier tube whose radius varies along the curve: ra at t=0, rb at t=0.5, rc at t=1 (quadratic in t, clamped at 0) */
+SdfHandle alice_sdf_tapered_bezier(float ax, float ay, float az, float bx, float by, float bz, float cx, float cy, float cz, float ra, float rb, float rc);
 SdfHandle alice_sdf_rhombus(float la, float lb, float half_height, float round_radius);
 SdfHandle alice_sdf_horseshoe(float angle, float radius, float half_length, float width, float thickness);
 SdfHandle alice_sdf_vesica(float radius, float half_dist);

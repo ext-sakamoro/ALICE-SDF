@@ -138,6 +138,7 @@ fn validate_node_dimensions(node: &SdfNode) -> Result<(), String> {
         | SdfNode::Link { .. }
         | SdfNode::Triangle { .. }
         | SdfNode::Bezier { .. }
+        | SdfNode::TaperedBezier { .. }
         | SdfNode::CappedCone { .. }
         | SdfNode::CappedTorus { .. }
         | SdfNode::RoundedCylinder { .. }
