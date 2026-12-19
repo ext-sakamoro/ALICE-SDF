@@ -898,6 +898,24 @@ const HELPER_SDF_BEZIER: &str = r"float sdf_bezier(float3 pos, float3 A, float3 
     precise float3 b = A - 2.0 * B + C;
     precise float3 c = a * 2.0;
     precise float3 d = A - pos;
+    if (dot(b, b) <= 1e-4 * dot(C - A, C - A) || dot(b, b) < 1e-10) {
+        // straight or nearly straight (B at or within rounding of the midpoint of A and C):
+        // the cubic solve loses all precision there, so project onto A -> C and refine
+        // the parameter with Newton steps on the curve
+        precise float3 ac = C - A;
+        precise float acac = dot(ac, ac);
+        precise float t = 0.0;
+        if (acac >= 1e-10) {
+            t = clamp(-dot(d, ac) / acac, 0.0, 1.0);
+            for (int i = 0; i < 3; i++) {
+                precise float3 qn = d + (c + b * t) * t;
+                precise float3 d1 = c + b * (2.0 * t);
+                precise float dg = dot(d1, d1) + 2.0 * dot(qn, b);
+                if (dg > 0.0) { t = clamp(t - dot(qn, d1) / dg, 0.0, 1.0); }
+            }
+        }
+        return length(d + (c + b * t) * t) - rad;
+    }
     precise float kk = 1.0 / max(dot(b, b), 1e-10);
     precise float kx = kk * dot(a, b);
     precise float ky = kk * (2.0 * dot(a, a) + dot(d, b)) / 3.0;
@@ -938,19 +956,25 @@ const HELPER_SDF_TAPERED_BEZIER: &str = r"float sdf_tapered_bezier(float3 pos, f
     precise float3 d = A - pos;
     precise float bb = dot(b, b);
     precise float res;
-    if (bb < 1e-10) {
-        // straight segment (B at the midpoint of A and C): project onto A -> C
+    if (bb <= 1e-4 * dot(C - A, C - A) || bb < 1e-10) {
+        // straight or nearly straight (B at or within rounding of the midpoint of A and C):
+        // the cubic solve loses all precision there, so project onto A -> C and refine
+        // the parameter with Newton steps on the curve
         precise float3 ac = C - A;
         precise float acac = dot(ac, ac);
-        precise float t;
-        if (acac < 1e-10) {
-            t = 0.0;
-        } else {
-            t = clamp(dot(pos - A, ac) / acac, 0.0, 1.0);
+        precise float t = 0.0;
+        if (acac >= 1e-10) {
+            t = clamp(-dot(d, ac) / acac, 0.0, 1.0);
+            for (int i = 0; i < 3; i++) {
+                precise float3 qn = d + (c + b * t) * t;
+                precise float3 d1 = c + b * (2.0 * t);
+                precise float dg = dot(d1, d1) + 2.0 * dot(qn, b);
+                if (dg > 0.0) { t = clamp(t - dot(qn, d1) / dg, 0.0, 1.0); }
+            }
         }
         precise float s = 1.0 - t;
         precise float r = max(ra * s * (s - t) + 4.0 * rb * t * s + rc * t * (t - s), 0.0);
-        res = length(pos - A - ac * t) - r;
+        res = length(d + (c + b * t) * t) - r;
     } else {
         precise float kk = 1.0 / bb;
         precise float kx = kk * dot(a, b);
