@@ -67,7 +67,7 @@ impl CompiledSdfBvh {
     /// # Panics
     ///
     /// Panics if the tree contains primitives the bytecode compiler rejects
-    /// (`Triangle`, `Terrain`) or the tree is too deep.
+    /// (`Triangle`, `Bezier`, `Terrain`) or the tree is too deep.
     /// Use [`try_compile`](Self::try_compile) for a non-panicking alternative.
     pub fn compile(node: &SdfNode) -> Self {
         Self::try_compile(node)

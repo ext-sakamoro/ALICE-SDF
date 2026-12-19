@@ -244,10 +244,12 @@ fn refused(name: &str) -> SdfNode {
             Vec3::new(0.5, 0.0, 0.0),
             Vec3::new(0.0, 0.6, 0.2),
         ),
-        _ => SdfNode::Terrain {
-            scale: 1.3,
-            amplitude: 0.4,
-        },
+        _ => SdfNode::bezier(
+            Vec3::new(-0.6, 0.0, 0.0),
+            Vec3::new(0.0, 0.8, 0.0),
+            Vec3::new(0.6, 0.0, 0.0),
+            0.1,
+        ),
     }
 }
 
@@ -256,7 +258,7 @@ fn refused(name: &str) -> SdfNode {
 #[test]
 fn the_leftmost_refusal_is_reported() {
     let stack = CANARY_BASE_BYTES + CANARY_DEPTH * COMPILE_FRAME_BUDGET_BYTES;
-    for (left, right) in [("Triangle", "Terrain"), ("Terrain", "Triangle")] {
+    for (left, right) in [("Triangle", "Bezier"), ("Bezier", "Triangle")] {
         let shallow = refused(left).union(refused(right));
         // the left refusal at the bottom of a deep left spine, the right one at the top
         let mut deep = refused(left);

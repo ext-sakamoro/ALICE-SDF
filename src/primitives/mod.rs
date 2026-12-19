@@ -101,10 +101,7 @@ mod vesica;
 
 pub use arc_shape::sdf_arc_shape;
 pub use barrel::sdf_barrel;
-pub use bezier::{
-    sdf_bezier, sdf_tapered_bezier, tapered_bezier_aabb, tapered_bezier_lipschitz,
-    tapered_bezier_max_radius, tapered_bezier_radius,
-};
+pub use bezier::sdf_bezier;
 pub use blobby_cross::sdf_blobby_cross;
 pub use box3d::{sdf_box3d, sdf_box3d_at, sdf_box3d_r, sdf_rounded_box3d};
 pub use box_frame::sdf_box_frame;

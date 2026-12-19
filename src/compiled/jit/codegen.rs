@@ -1127,7 +1127,6 @@ fn compile_node(
         // ============ Unsupported Complex Primitives ============
         SdfNode::Triangle { .. }
         | SdfNode::Bezier { .. }
-        | SdfNode::TaperedBezier { .. }
         | SdfNode::RoundedBox { .. }
         | SdfNode::CappedCone { .. }
         | SdfNode::CappedTorus { .. }

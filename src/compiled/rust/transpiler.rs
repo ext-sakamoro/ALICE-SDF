@@ -189,8 +189,6 @@ pub const fn is_supported(op: OpCode) -> bool {
         | OpCode::Rect2D
         | OpCode::Segment2D
         | OpCode::Loft
-        | OpCode::Bezier
-        | OpCode::TaperedBezier
         | OpCode::RoundedRect2D
         | OpCode::Annular2D
         | OpCode::MetricBall

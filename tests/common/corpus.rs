@@ -865,28 +865,6 @@ pub fn corpus() -> Vec<(&'static str, SdfNode)> {
                 .translate(0.1, 0.1, 0.1)
                 .round(0.05),
         ),
-        // --- curve tubes (compiled since the Bezier opcodes; appended last so the earlier
-        // entries keep their indices) ---
-        (
-            "bezier",
-            SdfNode::bezier(
-                Vec3::new(-0.6, 0.0, 0.0),
-                Vec3::new(0.0, 0.8, 0.0),
-                Vec3::new(0.6, 0.0, 0.0),
-                0.1,
-            ),
-        ),
-        (
-            "tapered_bezier",
-            SdfNode::tapered_bezier(
-                Vec3::new(-0.6, 0.0, 0.0),
-                Vec3::new(0.0, 0.8, 0.2),
-                Vec3::new(0.6, -0.1, 0.0),
-                0.02,
-                0.2,
-                0.05,
-            ),
-        ),
     ]
 }
 

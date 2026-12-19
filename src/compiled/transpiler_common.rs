@@ -604,7 +604,6 @@ fn scale_kind(node: &SdfNode) -> ScaleKind {
         | SdfNode::Link { .. }
         | SdfNode::Triangle { .. }
         | SdfNode::Bezier { .. }
-        | SdfNode::TaperedBezier { .. }
         | SdfNode::RoundedBox { .. }
         | SdfNode::CappedCone { .. }
         | SdfNode::CappedTorus { .. }
@@ -2541,44 +2540,6 @@ impl<L: ShaderLang> GenericTranspiler<L> {
                         L::vec3_ctor(&p1x, &p1y, &p1z),
                         L::vec3_ctor(&p2x, &p2y, &p2z),
                         r,
-                    ),
-                ));
-                var
-            }
-
-            SdfNode::TaperedBezier {
-                point_a,
-                point_b,
-                point_c,
-                radius_a,
-                radius_b,
-                radius_c,
-            } => {
-                self.ensure_helper("sdf_tapered_bezier");
-                let var = self.next_var();
-                let p0x = self.param(point_a.x);
-                let p0y = self.param(point_a.y);
-                let p0z = self.param(point_a.z);
-                let p1x = self.param(point_b.x);
-                let p1y = self.param(point_b.y);
-                let p1z = self.param(point_b.z);
-                let p2x = self.param(point_c.x);
-                let p2y = self.param(point_c.y);
-                let p2z = self.param(point_c.z);
-                let ra = self.param(*radius_a);
-                let rb = self.param(*radius_b);
-                let rc = self.param(*radius_c);
-                code.push_str(&L::decl_float(
-                    &var,
-                    &format!(
-                        "sdf_tapered_bezier({}, {}, {}, {}, {}, {}, {})",
-                        point_var,
-                        L::vec3_ctor(&p0x, &p0y, &p0z),
-                        L::vec3_ctor(&p1x, &p1y, &p1z),
-                        L::vec3_ctor(&p2x, &p2y, &p2z),
-                        ra,
-                        rb,
-                        rc,
                     ),
                 ));
                 var
