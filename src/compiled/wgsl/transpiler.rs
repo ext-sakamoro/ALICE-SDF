@@ -1387,6 +1387,24 @@ const HELPER_SDF_BEZIER: &str = r"fn sdf_bezier(pos: vec3<f32>, A: vec3<f32>, B:
     let b = A - 2.0 * B + C;
     let c = a * 2.0;
     let d = A - pos;
+    if (dot(b, b) <= 1e-4 * dot(C - A, C - A) || dot(b, b) < 1e-10) {
+        // straight or nearly straight (B at or within rounding of the midpoint of A and C):
+        // the cubic solve loses all precision there, so project onto A -> C and refine
+        // the parameter with Newton steps on the curve
+        let ac = C - A;
+        let acac = dot(ac, ac);
+        var t: f32 = 0.0;
+        if (acac >= 1e-10) {
+            t = clamp(-dot(d, ac) / acac, 0.0, 1.0);
+            for (var i = 0; i < 3; i = i + 1) {
+                let qn = d + (c + b * t) * t;
+                let d1 = c + b * (2.0 * t);
+                let dg = dot(d1, d1) + 2.0 * dot(qn, b);
+                if (dg > 0.0) { t = clamp(t - dot(qn, d1) / dg, 0.0, 1.0); }
+            }
+        }
+        return length(d + (c + b * t) * t) - rad;
+    }
     let kk = 1.0 / max(dot(b, b), 1e-10);
     let kx = kk * dot(a, b);
     let ky = kk * (2.0 * dot(a, a) + dot(d, b)) / 3.0;
@@ -1426,19 +1444,25 @@ const HELPER_SDF_TAPERED_BEZIER: &str = r"fn sdf_tapered_bezier(pos: vec3<f32>, 
     let d = A - pos;
     let bb = dot(b, b);
     var res: f32;
-    if (bb < 1e-10) {
-        // straight segment (B at the midpoint of A and C): project onto A -> C
+    if (bb <= 1e-4 * dot(C - A, C - A) || bb < 1e-10) {
+        // straight or nearly straight (B at or within rounding of the midpoint of A and C):
+        // the cubic solve loses all precision there, so project onto A -> C and refine
+        // the parameter with Newton steps on the curve
         let ac = C - A;
         let acac = dot(ac, ac);
-        var t: f32;
-        if (acac < 1e-10) {
-            t = 0.0;
-        } else {
-            t = clamp(dot(pos - A, ac) / acac, 0.0, 1.0);
+        var t: f32 = 0.0;
+        if (acac >= 1e-10) {
+            t = clamp(-dot(d, ac) / acac, 0.0, 1.0);
+            for (var i = 0; i < 3; i = i + 1) {
+                let qn = d + (c + b * t) * t;
+                let d1 = c + b * (2.0 * t);
+                let dg = dot(d1, d1) + 2.0 * dot(qn, b);
+                if (dg > 0.0) { t = clamp(t - dot(qn, d1) / dg, 0.0, 1.0); }
+            }
         }
         let s = 1.0 - t;
         let r = max(ra * s * (s - t) + 4.0 * rb * t * s + rc * t * (t - s), 0.0);
-        res = length(pos - A - ac * t) - r;
+        res = length(d + (c + b * t) * t) - r;
     } else {
         let kk = 1.0 / bb;
         let kx = kk * dot(a, b);
