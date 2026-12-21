@@ -1527,7 +1527,21 @@ fn certifying_functions(
         }
         let mut seen = false;
         for &r in &reps {
-            if same_function(r, cb, &rec.planes, &ords, lo, hi, nc)? {
+            let sf = same_function(r, cb, &rec.planes, &ords, lo, hi, nc);
+            if let Err(w) = &sf {
+                static DUMPED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+                if std::env::var_os("PLANE_NEAR_DUMP").is_some()
+                    && DUMPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 4
+                {
+                    println!(
+                        "NEARDUMP lo {:?} hi {:?} m {:e} rpick {:e} a {r:?} b {cb:?} why {w}\nNEARDUMP planes {:?}\nNEARDUMP held {:?} near {:?}\nNEARDUMP facets {:?}",
+                        lo.to_array(), hi.to_array(), box_margin(lo, hi), r_pick(lo, hi),
+                        rec.planes.iter().map(|p| (p.n.to_array(), p.d)).collect::<Vec<_>>(),
+                        ords.held, ords.near, facets
+                    );
+                }
+            }
+            if sf? {
                 seen = true;
                 break;
             }
