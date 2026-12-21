@@ -135,3 +135,38 @@ fn a_record_cell_at_or_above_h_star_is_refused() {
         "a root of edge 1 that splits to 0.5 was refused: {split:?}"
     );
 }
+
+/// The flat sheet z = 0 over x in [-1, x0], cut into strips 0.01 wide along y (y in [-1, 2]), its rim at x = x0.
+fn strip_sheet(x0: f64) -> (Vec<Face>, Vec<RimSeg>) {
+    let (mut f, mut rim) = (Vec::new(), Vec::new());
+    for k in 0..300 {
+        let (y0, y1) = (-1.0 + 0.01 * f64::from(k), -1.0 + 0.01 * f64::from(k + 1));
+        f.extend(quad(
+            DVec3::new(-1.0, y0, 0.0),
+            DVec3::new(x0, y0, 0.0),
+            DVec3::new(x0, y1, 0.0),
+            DVec3::new(-1.0, y1, 0.0),
+        ));
+        rim.push(RimSeg {
+            a: DVec3::new(x0, y0, 0.0),
+            b: DVec3::new(x0, y1, 0.0),
+            n: DVec3::Z,
+            inner: DVec3::new(-1.0, 0.5 * (y0 + y1), 0.0),
+        });
+    }
+    (f, rim)
+}
+
+// oracle (exact distance): the rim is the straight line x = 0.1 and every zero the record accepts lies within band(h)
+// = 1.034e-3 of it, under m = 1.375e-3 from the outline; the same plane as a_crossing_past_the_band (one face) is
+// certified at the top, so cutting the sheet into faces 0.01 wide (no face reaching across the 0.25 strip) must not
+// change it
+#[test]
+fn a_straight_rim_over_many_faces_certifies_as_one_face() {
+    let (f, rim) = strip_sheet(0.1);
+    let b = build_cell(&f, &rim, LO, HI);
+    assert!(
+        matches!(b, Built::Record(_)),
+        "a flat sheet with a straight rim over faces 0.01 wide was not certified: {b:?}"
+    );
+}
