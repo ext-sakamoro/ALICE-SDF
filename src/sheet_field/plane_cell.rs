@@ -1750,8 +1750,34 @@ fn certify(
                 .iter()
                 .any(|t| poly.iter().all(|v| term_holds(t, *v, m)))
             {
+                // the term whose worst excess is least: that excess, its plane and its vertex
+                let mut best = (f64::INFINITY, rec.planes[i], poly[0]);
+                for t in &sel {
+                    let mut w = (f64::NEG_INFINITY, rec.planes[i], poly[0]);
+                    for v in poly {
+                        for (pl, le) in t {
+                            let e = if *le { pl.eval(*v) } else { -pl.eval(*v) };
+                            if e > w.0 {
+                                w = (e, *pl, *v);
+                            }
+                        }
+                    }
+                    if w.0 < best.0 {
+                        best = w;
+                    }
+                }
+                let worst = best.0;
+                let k = rec
+                    .planes
+                    .iter()
+                    .position(|q| q.n == best.1.n && q.d == best.1.d);
+                let near = k
+                    .and_then(|k| facets.get(k))
+                    .map(|ps| ps.iter().flatten().any(|v| (*v - best.2).length() <= 1e-9));
+                let own = polys.iter().flatten().map(|v| rec.planes[i].eval(*v).abs()).fold(0.0, law_max_f64);
                 return Err(format!(
-                    "coverage: a facet of group {i} is not where the combine selects it"
+                    "coverage: a facet of group {i} is not where the combine selects it EXC worst/m {:.4} over/pb {:.4} own/m {:.4} failplane {k:?} shared {near:?} np {} cb {:?}",
+                    worst / m, (worst - m) / pb, own / m, rec.planes.len(), rec.combine
                 ));
             }
             if !inside
