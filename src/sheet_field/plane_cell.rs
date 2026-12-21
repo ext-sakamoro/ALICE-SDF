@@ -2165,7 +2165,69 @@ fn not_near_sheet(
                 .all(|v| closest_dist(*v, f.v[0], f.v[1], f.v[2]) <= t)
         })
     });
+    f2c_probe(&rest, sheet, n, t);
     rest
+}
+
+// F2C_PROBE: temporary local measurement, never committed
+static F2C_N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static F2C_H4: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+fn f2c_probe(rest: &[Vec<DVec3>], sheet: &[Face], n: DVec3, t: f64) {
+    let Ok(lim) = std::env::var("F2C_PROBE") else { return };
+    let lim: usize = lim.parse().unwrap_or(3);
+    let fs: Vec<(usize, &Face)> = sheet.iter().enumerate().filter(|(_, f)| f.n.dot(n) > 0.0).collect();
+    for q in rest {
+        // H4 signature: every vertex within t of some face, none face holds all
+        let near_any = q.iter().all(|v| fs.iter().any(|(_, f)| closest_dist(*v, f.v[0], f.v[1], f.v[2]) <= t));
+        if !near_any { continue; }
+        let k = F2C_H4.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if k >= lim { continue; }
+        let _ = F2C_N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut o = format!("F2C piece {k} t={t:.4e} verts={} n=({:.4},{:.4},{:.4})\n", q.len(), n.x, n.y, n.z);
+        let c = q.iter().fold(DVec3::ZERO, |a, v| a + *v) / q.len() as f64;
+        let ext = q.iter().map(|v| (*v - c).length()).fold(0.0, f64::max);
+        o += &format!("F2C   extent(max |v - centroid|)={:.4e} ({:.3} t)\n", ext, ext / t);
+        let near: Vec<&(usize, &Face)> = fs.iter().filter(|(_, f)| closest_dist(c, f.v[0], f.v[1], f.v[2]) <= 2.0 * t + ext).collect();
+        for (i, f) in &near {
+            let ds: Vec<String> = q.iter().map(|v| format!("{:.3}", closest_dist(*v, f.v[0], f.v[1], f.v[2]) / t)).collect();
+            // shadow: projection along n inside the triangle, height of the face plane over v within t
+            let sh: Vec<String> = q.iter().map(|v| {
+                let den = f.n.dot(n);
+                let hgt = -(f.n.dot(*v) - f.n.dot(f.v[0])) / den;
+                let p = *v + n * hgt;
+                let inside = (0..3).all(|j| (f.v[(j + 1) % 3] - f.v[j]).cross(p - f.v[j]).dot(f.n) >= 0.0);
+                format!("{}{:.2}", if inside { "in" } else { "out" }, hgt.abs() / t)
+            }).collect();
+            o += &format!("F2C   face {i} n=({:.4},{:.4},{:.4}) d/t=[{}] shadow=[{}]\n", f.n.x, f.n.y, f.n.z, ds.join(" "), sh.join(" "));
+        }
+        let key = |v: DVec3| (v.x.to_bits(), v.y.to_bits(), v.z.to_bits());
+        for (x, (i, f)) in near.iter().enumerate() {
+            for (j, g) in near.iter().skip(x + 1) {
+                let sharedv = f.v.iter().filter(|a| g.v.iter().any(|b| key(**a) == key(*b))).count();
+                if sharedv == 2 {
+                    let ang = f.n.dot(g.n).clamp(-1.0, 1.0).acos().to_degrees();
+                    o += &format!("F2C   dihedral face {i}-{j}: {ang:.3} deg\n");
+                }
+            }
+        }
+        // open edges of the local faces near the piece: distance of each piece vertex to the edge
+        let mut uses: std::collections::BTreeMap<_, (u32, DVec3, DVec3)> = std::collections::BTreeMap::new();
+        for f in sheet {
+            for j in 0..3 {
+                let (a, b) = (f.v[j], f.v[(j + 1) % 3]);
+                let e = if key(a) <= key(b) { (key(a), key(b)) } else { (key(b), key(a)) };
+                uses.entry(e).or_insert((0, a, b)).0 += 1;
+            }
+        }
+        for (cnt, a, b) in uses.values() {
+            if *cnt != 1 { continue; }
+            let seg = |v: DVec3| { let d = *b - *a; let s = ((v - *a).dot(d) / d.length_squared()).clamp(0.0, 1.0); (v - (*a + d * s)).length() };
+            if seg(c) > 2.0 * t + ext { continue; }
+            let ds: Vec<String> = q.iter().map(|v| format!("{:.3}", seg(*v) / t)).collect();
+            o += &format!("F2C   open edge len={:.4e} d/t=[{}]\n", (*b - *a).length(), ds.join(" "));
+        }
+        eprint!("{o}");
+    }
 }
 
 /// Certificate of a record (design §2 as written, on the quantised planes; margin `m` = [`box_margin`]):
