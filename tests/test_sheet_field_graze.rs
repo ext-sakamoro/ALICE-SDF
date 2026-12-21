@@ -116,7 +116,8 @@ fn grazing_chords_shorter_than_the_floor_step_are_found_and_near_misses_stay_mis
         use alice_sdf::sheet_field::gpu::GpuSheetField;
         let g = match GpuSheetField::new(&f) {
             Ok(g) => {
-                crate::gpu_test_marker::ran();
+                let (ns, src) = g.admitted_speed();
+                crate::gpu_test_marker::ran_with_speed(ns, &src);
                 g
             }
             Err(e) => {

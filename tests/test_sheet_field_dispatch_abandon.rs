@@ -64,7 +64,8 @@ fn a_wait_bound_of_zero_is_a_typed_error_and_the_field_refuses_more() {
     let f = deep();
     let g = match GpuSheetField::new(&f) {
         Ok(g) => {
-            crate::gpu_test_marker::ran();
+            let (ns, src) = g.admitted_speed();
+            crate::gpu_test_marker::ran_with_speed(ns, &src);
             g
         }
         Err(e) => {

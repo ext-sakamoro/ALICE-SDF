@@ -140,7 +140,8 @@ fn at_every_hit_the_band_gives_the_full_fields_attributes_bit_for_bit() {
         use alice_sdf::sheet_field::gpu::GpuSheetField;
         let (gf, gb) = match (GpuSheetField::new(&full), GpuSheetField::new(&b)) {
             (Ok(a), Ok(c)) => {
-                crate::gpu_test_marker::ran();
+                let (ns, src) = a.admitted_speed();
+                crate::gpu_test_marker::ran_with_speed(ns, &src);
                 (a, c)
             }
             (Err(e), _) | (_, Err(e)) => {
@@ -181,7 +182,8 @@ fn an_empty_band_gives_no_uv_on_both_sides_and_is_counted_on_the_gpu() {
         use alice_sdf::sheet_field::gpu::GpuSheetField;
         let g = match GpuSheetField::new(&empty) {
             Ok(g) => {
-                crate::gpu_test_marker::ran();
+                let (ns, src) = g.admitted_speed();
+                crate::gpu_test_marker::ran_with_speed(ns, &src);
                 g
             }
             Err(e) => {

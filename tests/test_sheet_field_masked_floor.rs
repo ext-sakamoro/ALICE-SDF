@@ -100,7 +100,8 @@ fn a_masked_cell_next_to_a_surface_point_past_a_face_centre_answers_at_most_its_
         let f = SheetField::new(vec![sh], ValidRule::CellV1);
         let g = match GpuSheetField::new(&f) {
             Ok(g) => {
-                crate::gpu_test_marker::ran();
+                let (ns, src) = g.admitted_speed();
+                crate::gpu_test_marker::ran_with_speed(ns, &src);
                 g
             }
             Err(e) => {

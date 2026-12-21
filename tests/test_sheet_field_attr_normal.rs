@@ -118,7 +118,8 @@ fn a_seven_channel_sheet_returns_the_author_normal_at_the_hit() {
     #[cfg(feature = "gpu")]
     match alice_sdf::sheet_field::gpu::GpuSheetField::new(&f) {
         Ok(g) => {
-            crate::gpu_test_marker::ran();
+            let (ns, src) = g.admitted_speed();
+            crate::gpu_test_marker::ran_with_speed(ns, &src);
             let gpu = g.march_batch(&os, -Vec3::Z, 1.0, 4000).unwrap();
             checked += check("gpu", &gpu, &os, &mut wrong);
         }
@@ -151,7 +152,8 @@ fn two_or_four_channels_carry_no_author_normal() {
         #[cfg(feature = "gpu")]
         match alice_sdf::sheet_field::gpu::GpuSheetField::new(&f) {
             Ok(g) => {
-                crate::gpu_test_marker::ran();
+                let (ns, src) = g.admitted_speed();
+                crate::gpu_test_marker::ran_with_speed(ns, &src);
                 match g.march_batch(&[o], -Vec3::Z, 1.0, 4000).unwrap()[0] {
                     MarchResult::Hit(h) => assert_eq!(h.attr_normal, None, "gpu, {nch} channels"),
                     r => panic!("gpu, {nch} channels: {r:?}"),

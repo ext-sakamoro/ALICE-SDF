@@ -79,6 +79,17 @@ pub fn ran() {
     }
 }
 
+/// [`ran`] for a test on a sheet field's device, with the march speed the device was given at upload and where it
+/// came from (the speed table, or measured at upload for an adapter with no row), so a timeout on a device that was
+/// measured at upload can be read from the log
+#[cfg(test)]
+pub fn ran_with_speed(ns_per_tick: f64, source: &dyn std::fmt::Debug) {
+    if let Some(name) = say(Said::Ran) {
+        let source = format!("{source:?}").replace(['\n', '\r'], " ");
+        println!("gpu-test: ran {name} speed {ns_per_tick:.4e} ns/tick from {source}");
+    }
+}
+
 /// This test has no usable GPU (`reason`) and returns; a failure instead when `ALICE_SDF_REQUIRE_GPU` is set
 #[cfg(test)]
 pub fn skipped(reason: &str) {

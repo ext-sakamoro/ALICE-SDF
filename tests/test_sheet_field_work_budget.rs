@@ -107,7 +107,8 @@ fn the_budget_and_the_results_do_not_follow_the_device_speed() {
     for ns in [1.0, edge_ns() * 0.95] {
         let g = match GpuSheetField::new_with_ns_per_tick(&f, ns) {
             Ok(g) => {
-                crate::gpu_test_marker::ran();
+                let (ns, src) = g.admitted_speed();
+                crate::gpu_test_marker::ran_with_speed(ns, &src);
                 g
             }
             Err(e) => {
@@ -284,17 +285,18 @@ fn the_speed_lookup_is_exact_and_an_unknown_adapter_is_refused() {
     assert!(adapter_speed_row(&rows, &metal).is_err());
 }
 
-/// This machine's adapter: measured and printed as a table row (the CI's GPU steps read it), and it must have a row
-/// in the crate's table, or no field can be uploaded here.
+/// This machine's adapter: measured and printed as a table row (the CI's GPU steps read it). A field uploads with
+/// or without the adapter's row: with no row the device is measured at upload and admitted, the figure recorded as
+/// calibrated; with the row the row's speed and source are used. The table is a record, not a list of the allowed
+/// adapters, so an adapter it does not name is still tested.
 #[cfg(feature = "gpu")]
 #[test]
-fn this_adapter_is_measured_and_has_a_row() {
-    use alice_sdf::sheet_field::gpu::{adapter_speed_row, adapter_speeds, measure_adapter_speed};
+fn this_adapter_is_measured_and_a_field_uploads_with_or_without_its_row() {
+    use alice_sdf::sheet_field::gpu::{
+        adapter_speed_row, measure_adapter_speed, GpuSheetField, SpeedSource,
+    };
     let row = match measure_adapter_speed("0000-00-00") {
-        Ok(r) => {
-            crate::gpu_test_marker::ran();
-            r
-        }
+        Ok(r) => r,
         Err(e) => {
             assert!(
                 std::env::var("ALICE_SDF_REQUIRE_GPU").is_err(),
@@ -310,22 +312,47 @@ fn this_adapter_is_measured_and_has_a_row() {
         row.ns_per_tick * f64::from(MARCH_WORK_BUDGET) * 1e-9,
         DISPATCH_WAIT.as_secs_f64() / 3.0
     );
-    let info = wgpu::AdapterInfo {
-        name: row.name.clone(),
-        vendor: row.vendor,
-        device: row.device,
-        device_type: wgpu::DeviceType::Other,
-        driver: String::new(),
-        driver_info: row.driver_info.clone(),
-        backend: match row.backend.as_str() {
-            "Vulkan" => wgpu::Backend::Vulkan,
-            "Metal" => wgpu::Backend::Metal,
-            "Dx12" => wgpu::Backend::Dx12,
-            "Gl" => wgpu::Backend::Gl,
-            _ => wgpu::Backend::Empty,
-        },
-    };
-    if let Err(e) = adapter_speed_row(&adapter_speeds().unwrap(), &info) {
-        panic!("{e}");
+    let f = flat();
+    // no row: admitted, measured at upload
+    let bare = GpuSheetField::new_with_rows(&f, &[])
+        .unwrap_or_else(|e| panic!("an adapter with no table row was not admitted: {e}"));
+    let (ns, src) = bare.admitted_speed();
+    crate::gpu_test_marker::ran_with_speed(ns, &src);
+    assert!(
+        matches!(src, SpeedSource::Calibrated { .. }),
+        "no row, source {src:?}"
+    );
+    assert!(ns.is_finite() && ns > 0.0, "calibrated speed {ns}");
+    assert_eq!(
+        matches!(src, SpeedSource::Calibrated { lower_bound: true }),
+        row.lower_bound,
+        "calibration and measurement disagree on the lower bound"
+    );
+    // the measured row: it is the adapter's, and the upload takes its speed and source
+    let mine = adapter_speed_row(std::slice::from_ref(&row), bare.context().adapter_info())
+        .unwrap_or_else(|e| panic!("the measured row is not this adapter's: {e}"));
+    assert_eq!(mine, &row);
+    if row.lower_bound {
+        // a lower-bound row is refused (check_admission): the record's refusal, not a skip
+        assert!(GpuSheetField::new_with_rows(&f, std::slice::from_ref(&row)).is_err());
+        return;
     }
+    if check_device_speed(row.ns_per_tick, DISPATCH_WAIT).is_err() {
+        assert!(GpuSheetField::new_with_rows(&f, std::slice::from_ref(&row)).is_err());
+        return;
+    }
+    let listed = GpuSheetField::new_with_rows(&f, std::slice::from_ref(&row)).unwrap();
+    assert_eq!(
+        listed.admitted_speed(),
+        (row.ns_per_tick, SpeedSource::Measured)
+    );
+    // the march gives the same answer whatever figure the device was admitted with
+    let o = [Vec3::new(-HALF - 1.0, 0.003, 0.02)];
+    assert_eq!(
+        bare.march_batch_decided(&o, Vec3::X, 2.0 * HALF + 2.0)
+            .unwrap(),
+        listed
+            .march_batch_decided(&o, Vec3::X, 2.0 * HALF + 2.0)
+            .unwrap()
+    );
 }

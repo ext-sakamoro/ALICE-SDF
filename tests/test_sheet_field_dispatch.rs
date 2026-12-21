@@ -69,7 +69,8 @@ fn origins(n: usize) -> Vec<Vec3> {
 fn gpu(f: &SheetField) -> Option<GpuSheetField> {
     match GpuSheetField::new(f) {
         Ok(g) => {
-            crate::gpu_test_marker::ran();
+            let (ns, src) = g.admitted_speed();
+            crate::gpu_test_marker::ran_with_speed(ns, &src);
             Some(g)
         }
         Err(e) => {

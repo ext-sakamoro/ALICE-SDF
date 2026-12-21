@@ -143,7 +143,8 @@ fn a_field_with_bound_at_most_64_compiles_the_program_of_the_fixed_list() {
     assert_eq!(max_live_for(b).unwrap(), MAX_LIVE_SHEETS);
     match GpuSheetField::new(&f) {
         Ok(g) => {
-            crate::gpu_test_marker::ran();
+            let (ns, src) = g.admitted_speed();
+            crate::gpu_test_marker::ran_with_speed(ns, &src);
             assert_eq!(g.max_live(), MAX_LIVE_SHEETS);
         }
         Err(e) => {
@@ -162,7 +163,8 @@ fn a_stack_of_100_boxes_marches_on_the_gpu_like_the_cpu() {
     assert!(live_bound(&f) >= 100);
     let g = match GpuSheetField::new(&f) {
         Ok(g) => {
-            crate::gpu_test_marker::ran();
+            let (ns, src) = g.admitted_speed();
+            crate::gpu_test_marker::ran_with_speed(ns, &src);
             g
         }
         Err(e) => {

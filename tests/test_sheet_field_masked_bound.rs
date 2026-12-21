@@ -100,7 +100,8 @@ fn every_ray_hits_the_upper_sheet_at_its_depth_on_cpu_and_gpu() {
         use alice_sdf::sheet_field::gpu::GpuSheetField;
         let g = match GpuSheetField::new(&f) {
             Ok(g) => {
-                crate::gpu_test_marker::ran();
+                let (ns, src) = g.admitted_speed();
+                crate::gpu_test_marker::ran_with_speed(ns, &src);
                 g
             }
             Err(e) => {

@@ -181,7 +181,8 @@ fn the_gpu_marches_a_coarse_field_like_the_cpu() {
     let origins: Vec<Vec3> = points().iter().map(|p| Vec3::new(p.x, p.y, 0.4)).collect();
     let g = match GpuSheetField::new(&f) {
         Ok(g) => {
-            crate::gpu_test_marker::ran();
+            let (ns, src) = g.admitted_speed();
+            crate::gpu_test_marker::ran_with_speed(ns, &src);
             g
         }
         Err(e) => {

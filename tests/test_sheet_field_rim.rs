@@ -118,7 +118,8 @@ fn the_gpu_marcher_ends_the_sheet_at_its_rim_too() {
     let f = patch();
     let g = match GpuSheetField::new(&f) {
         Ok(g) => {
-            crate::gpu_test_marker::ran();
+            let (ns, src) = g.admitted_speed();
+            crate::gpu_test_marker::ran_with_speed(ns, &src);
             g
         }
         Err(e) => {
@@ -203,7 +204,8 @@ fn a_sign_jump_between_levels_is_not_a_crossing() {
         use alice_sdf::sheet_field::gpu::GpuSheetField;
         match GpuSheetField::new(&f) {
             Ok(g) => {
-                crate::gpu_test_marker::ran();
+                let (ns, src) = g.admitted_speed();
+                crate::gpu_test_marker::ran_with_speed(ns, &src);
                 let par = g
                     .march_batch(&[Vec3::new(-0.8, 0.2, -0.05)], Vec3::X, 1.2, 4000)
                     .unwrap();
@@ -243,7 +245,8 @@ fn the_normal_near_the_rim_is_the_plane_normal() {
     #[cfg(feature = "gpu")]
     let g = match alice_sdf::sheet_field::gpu::GpuSheetField::new(&f) {
         Ok(g) => {
-            crate::gpu_test_marker::ran();
+            let (ns, src) = g.admitted_speed();
+            crate::gpu_test_marker::ran_with_speed(ns, &src);
             Some(g)
         }
         Err(e) => {

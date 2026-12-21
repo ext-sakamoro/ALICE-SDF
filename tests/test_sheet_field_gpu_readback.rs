@@ -41,7 +41,8 @@ fn every_sheet_field_value_read_back_is_this_batch() {
     let field = SheetField::new(vec![sheet(vec![lv]).unwrap()], ValidRule::CellV1);
     let gpu = GpuSheetField::new(&field)
         .expect("ALICE_SDF_VOLUME_READBACK is set but no GPU device was found");
-    crate::gpu_test_marker::ran();
+    let (ns, src) = gpu.admitted_speed();
+    crate::gpu_test_marker::ran_with_speed(ns, &src);
     let hi = field.sheets[0].hi;
     let lo = field.sheets[0].lo;
     assert!(

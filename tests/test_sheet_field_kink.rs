@@ -178,7 +178,8 @@ fn gpu_equals_cpu(fk: &SheetField, ps: &[Vec3], dir: Vec3) {
     use alice_sdf::sheet_field::gpu::GpuSheetField;
     let g = match GpuSheetField::new_with_mode(fk, RootMode::CellWalk) {
         Ok(g) => {
-            crate::gpu_test_marker::ran();
+            let (ns, src) = g.admitted_speed();
+            crate::gpu_test_marker::ran_with_speed(ns, &src);
             g
         }
         Err(e) => {
@@ -407,7 +408,8 @@ fn the_gpu_cell_walk_decides_rays_on_face_planes_and_far_from_the_origin() {
     for (name, f, o, d) in cases {
         let g = match GpuSheetField::new_with_mode(&f, RootMode::CellWalk) {
             Ok(g) => {
-                crate::gpu_test_marker::ran();
+                let (ns, src) = g.admitted_speed();
+                crate::gpu_test_marker::ran_with_speed(ns, &src);
                 g
             }
             Err(e) => {
@@ -797,7 +799,8 @@ fn a_kink_hit_outside_the_band_reads_the_kink_face_uv_on_both_sides() {
         #[cfg(feature = "gpu")]
         match alice_sdf::sheet_field::gpu::GpuSheetField::new(&fld) {
             Ok(g) => {
-                crate::gpu_test_marker::ran();
+                let (ns, src) = g.admitted_speed();
+                crate::gpu_test_marker::ran_with_speed(ns, &src);
                 let r = g
                     .march_batch_decided(&os, dir, 1.0)
                     .expect("no band miss fails the batch");

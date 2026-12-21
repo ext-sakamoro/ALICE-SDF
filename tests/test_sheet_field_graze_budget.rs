@@ -257,7 +257,8 @@ fn grazing_rays_decide_at_the_cap_with_the_recorded_work_and_the_cpu_decision() 
         crate::gpu_test_marker::skipped(&format!("device too slow: {ns} ns per tick"));
         return;
     }
-    crate::gpu_test_marker::ran();
+    let (ns_a, src_a) = g.admitted_speed();
+    crate::gpu_test_marker::ran_with_speed(ns_a, &src_a);
     g.set_dispatch_wait(Duration::from_secs_f64(wait_s));
     if let Err(e) = g.set_work_budget_up_to_cap(budget) {
         panic!(
@@ -317,7 +318,8 @@ fn grazing_rays_decide_at_the_default_budget_as_on_the_cpu() {
     // continued from its last completed step; its work summed over the slices is the one-shot work of the table
     let f = deep();
     let Some(g) = gpu(&f) else { return };
-    crate::gpu_test_marker::ran();
+    let (ns_a, src_a) = g.admitted_speed();
+    crate::gpu_test_marker::ran_with_speed(ns_a, &src_a);
     let steps = decided_steps(30.0).unwrap();
     let mut compared = 0;
     for (i, (o, d)) in RAYS.iter().enumerate() {

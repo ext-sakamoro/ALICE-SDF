@@ -96,7 +96,8 @@ fn a_ray_grazing_a_sheet_for_its_full_length_ends_in_a_miss() {
     #[cfg(feature = "gpu")]
     match alice_sdf::sheet_field::gpu::GpuSheetField::new(&f) {
         Ok(g) => {
-            crate::gpu_test_marker::ran();
+            let (ns, src) = g.admitted_speed();
+            crate::gpu_test_marker::ran_with_speed(ns, &src);
             let gpu = g.march_batch_decided(&os, d, tmax).unwrap();
             check_miss("gpu", &gpu, &mut wrong);
             assert_eq!(gpu, cpu, "gpu vs cpu");
@@ -159,7 +160,8 @@ fn a_tmax_no_budget_decides_is_refused_not_panicked() {
     #[cfg(feature = "gpu")]
     match alice_sdf::sheet_field::gpu::GpuSheetField::new(&flat()) {
         Ok(g) => {
-            crate::gpu_test_marker::ran();
+            let (ns, src) = g.admitted_speed();
+            crate::gpu_test_marker::ran_with_speed(ns, &src);
             let e = g
                 .march_batch_decided(&[Vec3::ZERO], -Vec3::Z, 1e5)
                 .expect_err("a tmax no budget decides was marched on the GPU");
