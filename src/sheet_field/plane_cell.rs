@@ -2083,7 +2083,8 @@ const VERTEX_PRISM_SIDES: u32 = 8;
 fn edge_regions(sheet: &[Face], m: f64, t: f64) -> Result<Vec<Vec<Plane>>, String> {
     let key = |v: DVec3| (v.x.to_bits(), v.y.to_bits(), v.z.to_bits());
     // one prism per edge and one per (vertex, face), in a fixed order
-    let mut edges: std::collections::BTreeMap<_, (usize, usize)> = std::collections::BTreeMap::new();
+    let mut edges: std::collections::BTreeMap<_, (usize, usize)> =
+        std::collections::BTreeMap::new();
     for (fi, f) in sheet.iter().enumerate() {
         if f.n == DVec3::ZERO {
             continue;
@@ -2127,7 +2128,8 @@ fn edge_regions(sheet: &[Face], m: f64, t: f64) -> Result<Vec<Vec<Plane>>, Strin
             * alice_det_math::sin_cos64(std::f64::consts::PI / f64::from(EDGE_PRISM_SIDES)).1
             * SHORT;
         for j in 0..EDGE_PRISM_SIDES {
-            let th = 2.0 * std::f64::consts::PI * (f64::from(j) + 0.5) / f64::from(EDGE_PRISM_SIDES);
+            let th =
+                2.0 * std::f64::consts::PI * (f64::from(j) + 0.5) / f64::from(EDGE_PRISM_SIDES);
             let (sn, cs) = alice_det_math::sin_cos64(th);
             let dir = o * cs + f.n * sn;
             edge.push(Plane {
@@ -2968,6 +2970,83 @@ pub(crate) mod tests {
             !at(dir * a_v + DVec3::new(0.0, 0.0, 1.001 * b_v)),
             "past the vertex prism height"
         );
+    }
+
+    // TEMPORARY search (never committed): a piece across a near-flat crease, every vertex within t of the sheet,
+    // refused without edge regions and accepted with them
+    #[test]
+    #[ignore = "search"]
+    fn zz_search_crease_piece() {
+        let t = 1.0e-3;
+        let m = 0.5 * t;
+        let mut st: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut rnd = || {
+            st ^= st << 13;
+            st ^= st >> 7;
+            st ^= st << 17;
+            (st >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let mut found = 0;
+        for it in 0..200_000 {
+            let phi = (0.1 + 3.0 * rnd()).to_radians();
+            let (s, c) = alice_det_math::sin_cos64(phi);
+            let a = Face::new(
+                DVec3::new(-1.0, 0.0, 0.0),
+                DVec3::new(1.0, 0.0, 0.0),
+                DVec3::new(0.0, 1.0, 0.0),
+            );
+            let b = Face::new(
+                DVec3::new(1.0, 0.0, 0.0),
+                DVec3::new(-1.0, 0.0, 0.0),
+                DVec3::new(0.0, -c, s),
+            );
+            let sheet = [a, b];
+            let n = DVec3::new(rnd() - 0.5, rnd() - 0.5, rnd()).normalize();
+            if n.z < 0.6 || n.z > 0.75 {
+                continue;
+            }
+            let u = n.any_orthonormal_vector();
+            let w = n.cross(u);
+            let o = DVec3::new(0.0, (rnd() - 0.5) * t, (0.6 + 0.4 * rnd()) * t);
+            let k = 3 + (rnd() * 3.0) as usize;
+            let r0 = (0.5 + 1.5 * rnd()) * t;
+            let mut q: Vec<DVec3> = (0..k)
+                .map(|j| {
+                    let th = 2.0 * std::f64::consts::PI * (j as f64 + 0.3 * rnd()) / k as f64;
+                    let (sn, cs) = alice_det_math::sin_cos64(th);
+                    o + (u * cs + w * sn) * r0 * (0.6 + 0.4 * rnd())
+                })
+                .collect();
+            q.dedup();
+            let dist = |p: DVec3| {
+                sheet
+                    .iter()
+                    .map(|f| closest_dist(p, f.v[0], f.v[1], f.v[2]))
+                    .fold(f64::INFINITY, f64::min)
+            };
+            if q.iter().any(|v| dist(*v) > 0.95 * t) {
+                continue;
+            }
+            let old = not_near_sheet(&q, &sheet, n, t, &[]);
+            if old.is_empty() {
+                continue;
+            }
+            let reg = edge_regions(&sheet, m, t).unwrap();
+            let new = not_near_sheet(&q, &sheet, n, t, &reg);
+            if new.is_empty() {
+                found += 1;
+                println!(
+                    "FOUND it={it} phi_deg={} n={:?} q={:?}",
+                    phi.to_degrees(),
+                    n,
+                    q
+                );
+                if found >= 3 {
+                    return;
+                }
+            }
+        }
+        println!("FOUND none, found={found}");
     }
 
     /// A face with collinear corners has no normal: a region built on it would have side planes of zero normal, so
