@@ -23,7 +23,7 @@ on:
     # no paths here: a branch created at a SHA another ref already has gets an empty
     # diff from GitHub's filter and the run is skipped; the changes job below compares
     # with merge-base(origin/main) instead (patterns: .github/paths/unreal.txt)
-    # ci/**: the owner's ci/ commits run here before they land (user decision); the
+    # ci/**: the owner's ci/ commits run here before they land; the
     # changes job and its policy step decide, the job's own `if:` repeats the guard
     branches: [main, 'ci/**']
   # weekly: every engine of UE5_ENGINE_ROOTS against main, whatever changed (a ci/ push builds
@@ -77,7 +77,7 @@ jobs:
           --before "$BEFORE" --after "$AFTER" --created "$CREATED" --forced "$FORCED"
           --base "$PR_BASE" --head "$PR_HEAD"
           --patterns-file .github/paths/unreal.txt
-      # the self-hosted host runs only the owner's pushes in this repository (user decision);
+      # the self-hosted host runs only the owner's pushes in this repository;
       # a skip by policy is run=false, so the gate expects the job skipped
       - name: policy
         id: policy
