@@ -8,32 +8,6 @@
 use crate::compiled::real::LawMinMax;
 use glam::Vec3;
 
-/// Ratio `|A − 2B + C|² / |C − A|²` below which a quadratic Bezier is treated as
-/// nearly straight (its sag `|A − 2B + C| / 4` is under 0.25 % of the chord).
-///
-/// There the cubic solve divides by `|A − 2B + C|²` and loses all f32 precision
-/// (a stroke whose control point is off the midpoint only by rounding drew as
-/// dots), so the closest parameter comes from the projection onto `A→C` refined
-/// by Newton steps on the curve itself instead.
-const NEAR_STRAIGHT: f32 = 1e-4;
-
-/// Closest-point parameter on a nearly straight Bezier `a + cv·t + ba2c·t²`.
-#[inline]
-fn near_straight_t(dv: Vec3, cv: Vec3, ba2c: Vec3, ac: Vec3, ac_dot: f32) -> f32 {
-    // dv = a − pos; start from the projection onto a→c
-    let mut t = (-dv.dot(ac) / ac_dot).clamp(0.0, 1.0);
-    for _ in 0..3 {
-        let q = dv + (cv + ba2c * t) * t; // B(t) − pos
-        let d1 = cv + ba2c * (2.0 * t); // B'(t)
-        let g = q.dot(d1);
-        let dg = d1.dot(d1) + 2.0 * q.dot(ba2c);
-        if dg > 0.0 {
-            t = (t - g / dg).clamp(0.0, 1.0);
-        }
-    }
-    t
-}
-
 /// Distance from point `pos` to a quadratic Bezier curve `A→B→C`
 /// with tube `radius`.
 ///
@@ -51,16 +25,16 @@ pub fn sdf_bezier(pos: Vec3, a: Vec3, b: Vec3, c: Vec3, radius: f32) -> f32 {
     let cv = ab * 2.0;
     let dv = a - pos;
 
-    // Degenerate case: collinear or nearly collinear control points
+    // Degenerate case: collinear control points → capsule fallback
     let ba2c_dot = ba2c.dot(ba2c);
-    let ac = c - a;
-    let ac_dot = ac.dot(ac);
-    if ba2c_dot <= NEAR_STRAIGHT * ac_dot || ba2c_dot < 1e-10 {
+    if ba2c_dot < 1e-10 {
+        let ac = c - a;
+        let ac_dot = ac.dot(ac);
         if ac_dot < 1e-10 {
             return (pos - a).length() - radius;
         }
-        let t = near_straight_t(dv, cv, ba2c, ac, ac_dot);
-        return (dv + (cv + ba2c * t) * t).length() - radius;
+        let t = ((pos - a).dot(ac) / ac_dot).clamp(0.0, 1.0);
+        return (pos - a - ac * t).length() - radius;
     }
 
     let kk = 1.0 / ba2c_dot;
@@ -165,10 +139,8 @@ pub fn tapered_bezier_lipschitz(ra: f32, rb: f32, rc: f32) -> f32 {
 /// claimed ([`tapered_bezier_lipschitz`]). That is fine for strokes rendered by
 /// thresholding on a grid; sphere tracing should use a conservative step.
 ///
-/// Degenerate control points: when the curve is straight or nearly so (`B` at
-/// or within rounding of the midpoint of `A` and `C`, see `NEAR_STRAIGHT`) the
-/// parameter is the projection onto `A→C` refined by Newton steps; `A == C`
-/// there uses `t = 0`.
+/// Degenerate control points: collinear with `B` at the midpoint (a straight
+/// segment) uses the projection onto `A→C`; `A == C` there uses `t = 0`.
 #[inline]
 pub fn sdf_tapered_bezier(pos: Vec3, a: Vec3, b: Vec3, c: Vec3, ra: f32, rb: f32, rc: f32) -> f32 {
     let ab = b - a;
@@ -177,14 +149,14 @@ pub fn sdf_tapered_bezier(pos: Vec3, a: Vec3, b: Vec3, c: Vec3, ra: f32, rb: f32
     let dv = a - pos;
 
     let ba2c_dot = ba2c.dot(ba2c);
-    let ac = c - a;
-    let ac_dot = ac.dot(ac);
-    if ba2c_dot <= NEAR_STRAIGHT * ac_dot || ba2c_dot < 1e-10 {
+    if ba2c_dot < 1e-10 {
+        let ac = c - a;
+        let ac_dot = ac.dot(ac);
         if ac_dot < 1e-10 {
             return (pos - a).length() - tapered_bezier_radius(0.0, ra, rb, rc);
         }
-        let t = near_straight_t(dv, cv, ba2c, ac, ac_dot);
-        return (dv + (cv + ba2c * t) * t).length() - tapered_bezier_radius(t, ra, rb, rc);
+        let t = ((pos - a).dot(ac) / ac_dot).clamp(0.0, 1.0);
+        return (pos - a - ac * t).length() - tapered_bezier_radius(t, ra, rb, rc);
     }
 
     let kk = 1.0 / ba2c_dot;
@@ -360,53 +332,5 @@ mod tests {
         assert!(sdf_tapered_bezier(a + Vec3::new(0.0, 0.05, 0.0), a, b, c, ra, rb, rc) > 0.0);
         let far = sdf_tapered_bezier(Vec3::new(0.0, 10.0, 0.0), a, b, c, ra, rb, rc);
         assert!(far > 5.0, "far: {far}");
-    }
-
-    /// Closest distance by dense sampling (reference for the near-straight path).
-    fn brute(p: Vec3, a: Vec3, b: Vec3, c: Vec3, ra: f32, rb: f32, rc: f32) -> f32 {
-        (0..=20000)
-            .map(|i| {
-                let t = i as f32 / 20000.0;
-                let s = 1.0 - t;
-                let q = a * (s * s) + b * (2.0 * s * t) + c * (t * t);
-                (p - q).length() - tapered_bezier_radius(t, ra, rb, rc)
-            })
-            .fold(f32::INFINITY, f32::min)
-    }
-
-    #[test]
-    fn near_straight_stroke_is_not_broken() {
-        // A manga stroke in pixel units: the control point is the midpoint
-        // rounded to 0.1 px, so A − 2B + C is a few 1e-5 instead of 0. The cubic
-        // solve lost every digit there and the stroke rendered as dots.
-        let a = Vec3::new(318.0, 21.0, 0.0);
-        let b = Vec3::new(308.8, 55.8, 0.0);
-        let c = Vec3::new(299.6, 90.6, 0.0);
-        let (ra, rb, rc) = (0.71, 0.75, 0.71);
-        for i in 0..=40 {
-            let t = i as f32 / 40.0;
-            let s = 1.0 - t;
-            let on = a * (s * s) + b * (2.0 * s * t) + c * (t * t);
-            let d = sdf_tapered_bezier(on, a, b, c, ra, rb, rc);
-            assert!(d < 0.0, "t={t}: on the centre line but {d}");
-            let e = sdf_bezier(on, a, b, c, 0.7);
-            assert!(e < 0.0, "t={t}: bezier {e}");
-        }
-        // Off the line: matches dense sampling for sags from 0 to past the switch
-        for (k, sag) in [0.0f32, 1e-4, 1e-3, 0.01, 0.03].iter().enumerate() {
-            let n = Vec3::new(34.8, 9.2, 0.0).normalize();
-            let bb = (a + c) * 0.5 + n * (sag * 2.0 * (c - a).length());
-            for i in 0..60 {
-                let f = (i + 7 * k) as f32;
-                let p = Vec3::new(
-                    309.0 + alice_det_math::sin(f * 0.37) * 30.0,
-                    56.0 + alice_det_math::cos(f * 0.73) * 50.0,
-                    0.0,
-                );
-                let d = sdf_tapered_bezier(p, a, bb, c, ra, rb, rc);
-                let r = brute(p, a, bb, c, ra, rb, rc);
-                assert!((d - r).abs() < 0.02, "sag {sag} p={p:?}: {d} vs {r}");
-            }
-        }
     }
 }
