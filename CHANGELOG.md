@@ -96,6 +96,7 @@ For releases prior to v1.5.0 (v0.1.0 – v1.3.0), see [CHANGELOG-history.md](CHA
 - `MeshBvh::closest_triangle(point) -> Option<(usize, Vec3, Vec3)>`: 最寄りの三角形の入力の index (`indices` の 3 個ずつの位置)・重心座標・点を返す 点は `closest_point` と同じ bits、同じ距離の三角形は index の小さい方、空の mesh と有限でない点は `None` 面積 0 の三角形は 3 辺の最寄り `BvhTriangle::closest_point_barycentric` も公開した (`BvhTriangle::closest_point` の bits は変わらない)
 
 ### Changed
+- 依存: alice-physics の要求を `>=6, <8` から `>=6, <9` にする Cargo.lock は alice-physics 6.0.0 のまま動かさない
 - `SdfNode::Bezier` が `CompiledSdf` に compile される (新しい opcode `Bezier`、点と半径は aux_data、scalar / SIMD とも `sdf_bezier` を呼ぶ) これまでは `UnsupportedPrimitive` で拒否され、mesh 化などは tree の評価に落ちていた `CompiledSdf::compile` / `CompiledSdfBvh::compile` は Bezier を含む木で panic しなくなる `eval_interval` も Bezier に有界の区間を返す (これまでは `EVERYTHING`) 共有 corpus に `bezier` を足し (末尾)、`docs/node-support.md` と `tests/fixtures/lipschitz_golden.tsv` を作り直した (Bezier の Lipschitz の値は変わらない、行の番号だけが動く)
 - 依存: alice-physics の要求を `6` から `>=6, <8` に広げ、6 と 7 の両方を受ける Cargo.lock は 6.0.0 のまま動かさない
 - 依存: Cargo.lock の alice-physics と alice-physics-core を 6.0.0 (ALICE-Physics main b909a796) に進める (他の行は動かさない)

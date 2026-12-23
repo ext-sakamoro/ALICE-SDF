@@ -170,7 +170,7 @@ sha2 = "0.10"
 # Bridge deps (optional, crates.io since 1.12.0; alice-font pending publish)
 # pinned to a git commit of ALICE-Physics (the facade crate in that repository); the version
 # requirement is 6: sim_bridge takes the Result of ModifiedSdf::new, which 6.0 introduced
-alice-physics = { git = "https://github.com/ext-sakamoro/ALICE-Physics", branch = "main", version = ">=6, <8", optional = true }
+alice-physics = { git = "https://github.com/ext-sakamoro/ALICE-Physics", branch = "main", version = ">=6, <9", optional = true }
 alice-codec = { git = "https://github.com/ext-sakamoro/ALICE-Codec", branch = "main", version = "0.2", optional = true }
 libasp = { git = "https://github.com/ext-sakamoro/ALICE-Streaming-Protocol", branch = "main", version = "1", optional = true }
 alice-cache = { git = "https://github.com/ext-sakamoro/ALICE-Cache", branch = "main", version = "0.2", optional = true }
