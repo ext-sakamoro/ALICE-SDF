@@ -550,38 +550,7 @@ impl Compiler {
             SdfNode::SectionStack(_) => self.refuse("SectionStack"),
             SdfNode::SmoothSectionStack(_) => self.refuse("SmoothSectionStack"),
 
-            SdfNode::Bezier {
-                point_a,
-                point_b,
-                point_c,
-                radius,
-            } => {
-                let (a, b, c) = (point_a, point_b, point_c);
-                let (aux_off, aux_len) =
-                    self.push_aux(&[a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z, *radius]);
-                let mut inst = Instruction::bezier();
-                inst.aux_offset = aux_off;
-                inst.aux_len = aux_len;
-                self.instructions.push(inst);
-            }
-
-            SdfNode::TaperedBezier {
-                point_a,
-                point_b,
-                point_c,
-                radius_a,
-                radius_b,
-                radius_c,
-            } => {
-                let (a, b, c) = (point_a, point_b, point_c);
-                let (aux_off, aux_len) = self.push_aux(&[
-                    a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z, *radius_a, *radius_b, *radius_c,
-                ]);
-                let mut inst = Instruction::tapered_bezier();
-                inst.aux_offset = aux_off;
-                inst.aux_len = aux_len;
-                self.instructions.push(inst);
-            }
+            SdfNode::Bezier { .. } => self.refuse("Bezier"),
 
             // === Extended Primitives (38 new) ===
             SdfNode::RoundedBox {
@@ -1831,7 +1800,6 @@ fn depth_step(node: &SdfNode) -> DepthStep<'_> {
         | SdfNode::Link { .. }
         | SdfNode::Triangle { .. }
         | SdfNode::Bezier { .. }
-        | SdfNode::TaperedBezier { .. }
         | SdfNode::RoundedBox { .. }
         | SdfNode::CappedCone { .. }
         | SdfNode::CappedTorus { .. }
@@ -2070,6 +2038,9 @@ fn validate_node(node: &SdfNode) -> Children<'_> {
                 "SmoothSectionStack".into(),
             ));
         }
+        SdfNode::Bezier { .. } => {
+            return Children::Refused(CompileError::UnsupportedPrimitive("Bezier".into()));
+        }
         // Unsupported: the grid's maps are not carried by the bytecode (evaluated by `eval` and
         // by the WGSL transpiler, which reads them from the node data buffer)
         SdfNode::GridWarp { .. } => {
@@ -2148,8 +2119,6 @@ fn validate_node(node: &SdfNode) -> Children<'_> {
         }
         // All supported primitives (leaf nodes, no children to validate)
         SdfNode::Sphere { .. }
-        | SdfNode::Bezier { .. }
-        | SdfNode::TaperedBezier { .. }
         | SdfNode::Box3d { .. }
         | SdfNode::Cylinder { .. }
         | SdfNode::Torus { .. }
@@ -2314,6 +2283,15 @@ mod tests {
                 },
             ),
             (
+                "Bezier",
+                SdfNode::Bezier {
+                    point_a: Vec3::ZERO,
+                    point_b: Vec3::Y,
+                    point_c: Vec3::X,
+                    radius: 0.1,
+                },
+            ),
+            (
                 "Terrain",
                 SdfNode::Terrain {
                     scale: 1.3,
@@ -2377,7 +2355,7 @@ mod tests {
     #[test]
     fn every_refused_variant_is_an_unsupported_primitive_error() {
         let trees = refused_trees();
-        assert_eq!(trees.len(), 6);
+        assert_eq!(trees.len(), 7);
         for (name, node) in trees {
             // alone and under a union: the whole tree is refused
             for tree in [node.clone(), SdfNode::sphere(0.3).union(node)] {

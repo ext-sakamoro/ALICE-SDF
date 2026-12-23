@@ -207,37 +207,6 @@ pub extern "C" fn alice_sdf_bezier(
     })
 }
 
-/// Create a quadratic Bezier tube SDF whose radius varies along the curve: `ra` at
-/// the start (`t = 0`), `rb` at the middle of the curve parameter (`t = 0.5`), `rc`
-/// at the end (`t = 1`), quadratic in between (a tapered stroke)
-#[cfg_attr(not(test), no_mangle)]
-#[allow(clippy::too_many_arguments)]
-pub extern "C" fn alice_sdf_tapered_bezier(
-    ax: f32,
-    ay: f32,
-    az: f32,
-    bx: f32,
-    by: f32,
-    bz: f32,
-    cx: f32,
-    cy: f32,
-    cz: f32,
-    ra: f32,
-    rb: f32,
-    rc: f32,
-) -> SdfHandle {
-    ffi_guard(SDF_HANDLE_NULL, || {
-        register_node(SdfNode::tapered_bezier(
-            glam::Vec3::new(ax, ay, az),
-            glam::Vec3::new(bx, by, bz),
-            glam::Vec3::new(cx, cy, cz),
-            ra,
-            rb,
-            rc,
-        ))
-    })
-}
-
 /// Create a rounded box SDF
 #[cfg_attr(not(test), no_mangle)]
 pub extern "C" fn alice_sdf_rounded_box(hx: f32, hy: f32, hz: f32, round_radius: f32) -> SdfHandle {

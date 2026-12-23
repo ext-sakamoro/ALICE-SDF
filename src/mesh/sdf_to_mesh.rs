@@ -294,7 +294,7 @@ pub fn marching_cubes(node: &SdfNode, min: Vec3, max: Vec3, config: &MarchingCub
     // Evaluate SDF on grid. The grid is the hot loop of mesh generation
     // ((res + 1)³ evaluations, 2.1 M at res 128): compile once and run the
     // 8-lane SIMD batch evaluator (tree ≡ compiled ≡ SIMD by the parity
-    // corpus); trees the compiler rejects (Terrain, Triangle) fall
+    // corpus); trees the compiler rejects (Terrain, Triangle, Bezier) fall
     // back to the tree walker. Review SDF-R2-4: the tree path ran at
     // 6.7 M evals/s where the SIMD batch does ~4× that.
     let grid_size = resolution + 1;

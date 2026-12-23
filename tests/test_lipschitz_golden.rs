@@ -1,8 +1,8 @@
 //! `interval::eval_lipschitz` keeps its values: a recorded bit pattern per scene
 //!
 //! `tests/fixtures/lipschitz_golden.tsv` holds the bound `eval_lipschitz` returns for every scene
-//! of the shared corpus (every `SdfNode` variant at the root at least once, with `Triangle`,
-//! which the corpus leaves out because the compiler refuses it), plus a twisted and a
+//! of the shared corpus (every `SdfNode` variant at the root at least once, with `Triangle` and
+//! `Bezier`, which the corpus leaves out because the compiler refuses them), plus a twisted and a
 //! bent scene with a bounded child (their bound reads the child's box) and the deep chains the
 //! stack budget tests build. The bound is read by the bytecode compiler, the JIT, the fidelity
 //! report and the ray marcher (`with_bound`), so a change of any bit changes what they do.
@@ -45,6 +45,15 @@ fn scenes() -> Vec<(String, SdfNode)> {
             Vec3::new(-0.5, 0.0, 0.0),
             Vec3::new(0.5, 0.0, 0.0),
             Vec3::new(0.0, 0.6, 0.2),
+        ),
+    ));
+    v.push((
+        "bezier",
+        SdfNode::bezier(
+            Vec3::new(-0.6, 0.0, 0.0),
+            Vec3::new(0.0, 0.8, 0.0),
+            Vec3::new(0.6, 0.0, 0.0),
+            0.1,
         ),
     ));
     v.push((

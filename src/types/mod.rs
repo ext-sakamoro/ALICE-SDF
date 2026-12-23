@@ -37,7 +37,7 @@ impl SdfCategory {
     /// `tests/test_node_backend_matrix.rs::category_counts_match_one_node_per_variant`.
     pub const fn count(self) -> u32 {
         match self {
-            Self::Primitive => 79,
+            Self::Primitive => 78,
             Self::Operation => 26,
             Self::Transform => 9,
             Self::Modifier => 26,
@@ -1450,27 +1450,6 @@ pub enum SdfNode {
         #[serde(deserialize_with = "crate::modifiers::repeat_cells::deserialize_variation")]
         variation: Option<crate::modifiers::CellVariation>,
     },
-    /// Quadratic Bezier tube whose radius varies along the curve (a tapered
-    /// stroke: thin ends, thick middle); law in
-    /// [`crate::primitives::sdf_tapered_bezier`]. The radius is the quadratic in
-    /// the curve parameter `t` through `(0, radius_a)`, `(0.5, radius_b)`,
-    /// `(1, radius_c)`, clamped at 0. Not an exact SDF when the radius changes
-    /// fast (the closest point of the centre line is used).
-    /// Appended last (stored indices of earlier variants are fixed).
-    TaperedBezier {
-        /// Start point
-        point_a: Vec3,
-        /// Control point
-        point_b: Vec3,
-        /// End point
-        point_c: Vec3,
-        /// Radius at the start (`t = 0`)
-        radius_a: f32,
-        /// Radius at the middle of the curve parameter (`t = 0.5`)
-        radius_b: f32,
-        /// Radius at the end (`t = 1`)
-        radius_c: f32,
-    },
 }
 
 impl SdfNode {
@@ -1493,7 +1472,6 @@ impl SdfNode {
             | Self::Link { .. }
             | Self::Triangle { .. }
             | Self::Bezier { .. }
-            | Self::TaperedBezier { .. }
             | Self::RoundedBox { .. }
             | Self::CappedCone { .. }
             | Self::CappedTorus { .. }
@@ -1646,7 +1624,6 @@ impl SdfNode {
             | Self::Link { .. }
             | Self::Triangle { .. }
             | Self::Bezier { .. }
-            | Self::TaperedBezier { .. }
             | Self::RoundedBox { .. }
             | Self::CappedCone { .. }
             | Self::CappedTorus { .. }
@@ -1841,7 +1818,7 @@ mod tests {
 
     #[test]
     fn test_category_total() {
-        assert_eq!(SdfCategory::total(), 140);
+        assert_eq!(SdfCategory::total(), 139);
     }
 
     #[test]

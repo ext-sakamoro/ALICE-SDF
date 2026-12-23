@@ -159,11 +159,6 @@ pub enum OpCode {
     MetricBall = 121,
     /// Loft: sections swept along a spline axis; the flat block in aux_data (`primitives::loft::flatten`)
     Loft = 122,
-    /// Bezier: quadratic Bezier tube; aux_data = `[a.xyz, b.xyz, c.xyz, radius]`
-    Bezier = 123,
-    /// TaperedBezier: quadratic Bezier tube with a varying radius;
-    /// aux_data = `[a.xyz, b.xyz, c.xyz, radius_a, radius_b, radius_c]`
-    TaperedBezier = 124,
 
     // === Binary Operations (pop 2, push 1) ===
     /// Union: min(a, b)
@@ -479,8 +474,6 @@ impl OpCode {
             | Self::RoundedRect2D
             | Self::MetricBall
             | Self::Loft
-            | Self::Bezier
-            | Self::TaperedBezier
             | Self::Annular2D => OpKind::Primitive,
             Self::Union
             | Self::MetricBlend

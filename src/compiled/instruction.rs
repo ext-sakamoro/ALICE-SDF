@@ -1240,18 +1240,6 @@ impl Instruction {
         Self::new(OpCode::Loft)
     }
 
-    /// Create a Bezier tube instruction (its control points and radius go in aux_data)
-    #[inline]
-    pub const fn bezier() -> Self {
-        Self::new(OpCode::Bezier)
-    }
-
-    /// Create a tapered Bezier tube instruction (its control points and radii go in aux_data)
-    #[inline]
-    pub const fn tapered_bezier() -> Self {
-        Self::new(OpCode::TaperedBezier)
-    }
-
     /// Create a polygon 2D instruction
     #[inline]
     pub const fn polygon_2d(half_height: f32) -> Self {

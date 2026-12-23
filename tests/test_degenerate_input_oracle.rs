@@ -217,20 +217,6 @@ fn primitive_table() -> Vec<PrimCtor> {
             }) as Box<dyn Fn(&[f32]) -> SdfNode>,
         ),
         (
-            "tapered_bezier",
-            6,
-            Box::new(|a: &[f32]| {
-                SdfNode::tapered_bezier(
-                    Vec3::splat(a[0]),
-                    Vec3::splat(a[1]),
-                    Vec3::splat(a[2]),
-                    a[3],
-                    a[4],
-                    a[5],
-                )
-            }) as Box<dyn Fn(&[f32]) -> SdfNode>,
-        ),
-        (
             "rounded_box",
             4,
             Box::new(|a: &[f32]| SdfNode::rounded_box(a[0], a[1], a[2], a[3]))

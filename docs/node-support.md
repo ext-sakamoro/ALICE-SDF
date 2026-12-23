@@ -35,7 +35,7 @@ GLSL, WGSL, HLSL and BlinkScript share one dispatch (`transpile_node_inner` in `
 | `HexPrism` | ok | ok | ok | ok | ok | ok | ok | ok | ok | ok | ok | ok |
 | `Link` | ok | ok | ok | ok | ok | ok | ok | ok | ok | ok | ok | ok |
 | `Triangle` | ok | everything | err | err | - | ok | ok | ok | ok | err | ok | ok |
-| `Bezier` | ok | ok | ok | err | err | ok | ok | ok | ok | err | ok | ok |
+| `Bezier` | ok | everything | err | err | - | ok | ok | ok | ok | err | ok | ok |
 | `RoundedBox` | ok | ok | ok | err | err | ok | ok | ok | ok | ok | ok | ok |
 | `CappedCone` | ok | ok | ok | err | err | ok | ok | ok | ok | err | ok | ok |
 | `CappedTorus` | ok | ok | ok | err | err | ok | ok | ok | ok | err | ok | ok |
@@ -160,4 +160,3 @@ GLSL, WGSL, HLSL and BlinkScript share one dispatch (`transpile_node_inner` in `
 | `SmoothBlend` | ok | ok | ok | err | err | ok | ok | ok | ok | err | missing | missing |
 | `BellPull` | ok | ok | err | err | - | ok | ok | ok | ok | err | missing | missing |
 | `RepeatCells` | ok | ok | ok | err | err | ok | ok | ok | ok | err | missing | missing |
-| `TaperedBezier` | ok | ok | ok | err | err | ok | ok | ok | ok | err | ok | ok |

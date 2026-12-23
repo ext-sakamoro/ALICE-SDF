@@ -174,7 +174,6 @@ impl ShaderLang for GlslLang {
             "sdf_link" => Some(HELPER_SDF_LINK),
             "sdf_triangle" => Some(HELPER_SDF_TRIANGLE),
             "sdf_bezier" => Some(HELPER_SDF_BEZIER),
-            "sdf_tapered_bezier" => Some(HELPER_SDF_TAPERED_BEZIER),
             "sdf_capped_cone" => Some(HELPER_SDF_CAPPED_CONE),
             "sdf_capped_torus" => Some(HELPER_SDF_CAPPED_TORUS),
             "sdf_rounded_cylinder" => Some(HELPER_SDF_ROUNDED_CYLINDER),
@@ -1063,64 +1062,6 @@ const HELPER_SDF_BEZIER: &str = r"float sdf_bezier(vec3 pos, vec3 A, vec3 B, vec
         res = min(d1, d2);
     }
     ALICE_PRECISE float alice_r = sqrt(res) - r;
-    return alice_r;
-}
-";
-
-const HELPER_SDF_TAPERED_BEZIER: &str = r"float sdf_tapered_bezier(vec3 pos, vec3 A, vec3 B, vec3 C, float ra, float rb, float rc) {
-    ALICE_PRECISE vec3 a = B - A;
-    ALICE_PRECISE vec3 b = A - 2.0 * B + C;
-    ALICE_PRECISE vec3 c = a * 2.0;
-    ALICE_PRECISE vec3 d = A - pos;
-    ALICE_PRECISE float bb = dot(b, b);
-    ALICE_PRECISE float res;
-    if (bb < 1e-10) {
-        // straight segment (B at the midpoint of A and C): project onto A -> C
-        ALICE_PRECISE vec3 ac = C - A;
-        ALICE_PRECISE float acac = dot(ac, ac);
-        ALICE_PRECISE float t;
-        if (acac < 1e-10) {
-            t = 0.0;
-        } else {
-            t = clamp(dot(pos - A, ac) / acac, 0.0, 1.0);
-        }
-        ALICE_PRECISE float s = 1.0 - t;
-        ALICE_PRECISE float r = max(ra * s * (s - t) + 4.0 * rb * t * s + rc * t * (t - s), 0.0);
-        res = length(pos - A - ac * t) - r;
-    } else {
-        ALICE_PRECISE float kk = 1.0 / bb;
-        ALICE_PRECISE float kx = kk * dot(a, b);
-        ALICE_PRECISE float ky = kk * (2.0 * dot(a, a) + dot(d, b)) / 3.0;
-        ALICE_PRECISE float kz = kk * dot(d, a);
-        ALICE_PRECISE float p = ky - kx * kx;
-        ALICE_PRECISE float q = kx * (2.0 * kx * kx - 3.0 * ky) + kz;
-        ALICE_PRECISE float p3 = p * p * p;
-        ALICE_PRECISE float h = q * q + 4.0 * p3;
-        if (h >= 0.0) {
-            ALICE_PRECISE float sh = sqrt(h);
-            ALICE_PRECISE vec2 x = (vec2(sh, -sh) - q) * 0.5;
-            ALICE_PRECISE vec2 uv = sign(x) * pow(abs(x), vec2(1.0 / 3.0));
-            ALICE_PRECISE float t = clamp(uv.x + uv.y - kx, 0.0, 1.0);
-            ALICE_PRECISE float s = 1.0 - t;
-            ALICE_PRECISE float r = max(ra * s * (s - t) + 4.0 * rb * t * s + rc * t * (t - s), 0.0);
-            res = length(d + (c + b * t) * t) - r;
-        } else {
-            ALICE_PRECISE float z = sqrt(kx * kx - ky);
-            ALICE_PRECISE float v = acos(q / (p * z * 2.0)) / 3.0;
-            ALICE_PRECISE float m = cos(v);
-            ALICE_PRECISE float n = sin(v) * 1.732050808;
-            ALICE_PRECISE float t0 = clamp(( m + m) * z - kx, 0.0, 1.0);
-            ALICE_PRECISE float t1 = clamp((-n - m) * z - kx, 0.0, 1.0);
-            ALICE_PRECISE float s0 = 1.0 - t0;
-            ALICE_PRECISE float r0 = max(ra * s0 * (s0 - t0) + 4.0 * rb * t0 * s0 + rc * t0 * (t0 - s0), 0.0);
-            ALICE_PRECISE float s1 = 1.0 - t1;
-            ALICE_PRECISE float r1 = max(ra * s1 * (s1 - t1) + 4.0 * rb * t1 * s1 + rc * t1 * (t1 - s1), 0.0);
-            ALICE_PRECISE float e0 = length(d + (c + b * t0) * t0) - r0;
-            ALICE_PRECISE float e1 = length(d + (c + b * t1) * t1) - r1;
-            res = min(e0, e1);
-        }
-    }
-    ALICE_PRECISE float alice_r = res;
     return alice_r;
 }
 ";

@@ -125,7 +125,6 @@ macro_rules! for_each_child {
             | Self::Link { .. }
             | Self::Triangle { .. }
             | Self::Bezier { .. }
-            | Self::TaperedBezier { .. }
             | Self::RoundedBox { .. }
             | Self::CappedCone { .. }
             | Self::CappedTorus { .. }

@@ -744,7 +744,6 @@ parser_crates = ["naga", "wgpu", "image", "alice-codec", "libasp", "vdb-rs"]
 "abi::ffi::primitives::alice_sdf_stairs" = "local: plain numbers and opaque handles this library created in the same process (checked by alice_sdf_is_valid); no stored or transmitted form is decoded"
 "abi::ffi::primitives::alice_sdf_star_polygon" = "local: plain numbers and opaque handles this library created in the same process (checked by alice_sdf_is_valid); no stored or transmitted form is decoded"
 "abi::ffi::primitives::alice_sdf_superellipsoid" = "local: plain numbers and opaque handles this library created in the same process (checked by alice_sdf_is_valid); no stored or transmitted form is decoded"
-"abi::ffi::primitives::alice_sdf_tapered_bezier" = "local: plain numbers and opaque handles this library created in the same process (checked by alice_sdf_is_valid); no stored or transmitted form is decoded"
 "abi::ffi::primitives::alice_sdf_tetrahedron" = "local: plain numbers and opaque handles this library created in the same process (checked by alice_sdf_is_valid); no stored or transmitted form is decoded"
 "abi::ffi::primitives::alice_sdf_torus" = "local: plain numbers and opaque handles this library created in the same process (checked by alice_sdf_is_valid); no stored or transmitted form is decoded"
 "abi::ffi::primitives::alice_sdf_trapezoid" = "local: plain numbers and opaque handles this library created in the same process (checked by alice_sdf_is_valid); no stored or transmitted form is decoded"
