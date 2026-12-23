@@ -1,0 +1,70 @@
+# Temporary: the physics tests against alice-physics 8.0.0 (one commit), and the same tests on the lock as it is
+name: Physics 8 check
+on:
+  push:
+    branches: [wip/20261223-physics-8-check-2]
+permissions:
+  contents: read
+env:
+  PHYSICS_SHA: df8c48d5134938cb6a3be278bd8f6332b33443b2
+  CARGO_TERM_COLOR: always
+jobs:
+  check:
+    name: ${{ matrix.arm }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, arm: physics-8 }
+          - { os: ubuntu-24.04, arm: lock }
+          - { os: macos-15, arm: physics-8 }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Resolve
+        run: |
+          cp .github/physics8.py "$RUNNER_TEMP/p8.py"
+          if [ "${{ matrix.arm }}" = physics-8 ]; then
+            python3 "$RUNNER_TEMP/p8.py" override "$PHYSICS_SHA" 8.0.0 Cargo.toml
+          else
+            python3 "$RUNNER_TEMP/p8.py" show
+          fi
+          git diff --stat
+      - name: Tests
+        run: |
+          r() { python3 "$RUNNER_TEMP/p8.py" run "$RUNNER_TEMP/logs" "$@"; }
+          T=(cargo test --locked --no-fail-fast)
+          r 1 determinism -- "${T[@]}" --features physics --test test_physics_bridge_determinism
+          r 1 live-oracle -- "${T[@]}" --features physics --test test_live_sdf_oracle
+          r 1 live-closed-loop -- "${T[@]}" --features physics --test test_live_sdf_closed_loop
+          r 1 determinism-release -- "${T[@]}" --release --features physics --test test_physics_bridge_determinism
+          r 1 live-release -- "${T[@]}" --release --features physics --test test_live_sdf_oracle --test test_live_sdf_closed_loop
+          n=$(cargo tree --locked --features "jit,physics" -i alice-det-math -e normal --prefix none | grep -cE 'alice-det-math v' || true)
+          echo "alice-det-math versions with jit,physics: $n"; test "$n" -eq 1
+          r 1 det-parity -- "${T[@]}" --features jit,physics --test test_det_parity --test test_jit_sincos_det --test test_det_near_zero_parity
+          r 1 lib-physics -- "${T[@]}" --lib --no-default-features --features physics
+          r 1 lib-bridges -- "${T[@]}" --lib --no-default-features --features physics,codec,asp,sdf-cache
+          r 0 clippy-bridges -- cargo clippy --locked --lib --features physics,codec,asp,sdf-cache -- -D warnings
+          r 0 examples -- cargo build --locked --examples --features physics
+      - name: GPU tests (lavapipe)
+        if: runner.os == 'Linux'
+        env:
+          ALICE_SDF_REQUIRE_GPU: "1"
+          WGPU_BACKEND: vulkan
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends mesa-vulkan-drivers libvulkan1
+          VK_ICD_FILENAMES=$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' | head -1); export VK_ICD_FILENAMES
+          r() { python3 "$RUNNER_TEMP/p8.py" run "$RUNNER_TEMP/logs" "$@"; }
+          r 7 sim-bridge-gpu -- cargo test --locked --features physics,gpu --test test_sim_bridge_oracle -- --nocapture
+          r 1 live-gpu-parity -- cargo test --locked --features physics,gpu --test test_live_sdf_gpu_parity -- --nocapture
+      - name: Sim bridge without a GPU
+        if: runner.os != 'Linux'
+        run: python3 "$RUNNER_TEMP/p8.py" run "$RUNNER_TEMP/logs" 1 sim-bridge -- cargo test --locked --features physics --test test_sim_bridge_oracle
+      - name: Verdict
+        run: python3 "$RUNNER_TEMP/p8.py" verdict "$RUNNER_TEMP/logs" ${{ runner.os == 'Linux' && 12 || 11 }}
