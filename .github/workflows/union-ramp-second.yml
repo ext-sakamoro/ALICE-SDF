@@ -17,6 +17,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: CPU and the texts run as C++
         run: cargo test --locked --no-fail-fast --features glsl,hlsl,blinkscript --test test_union_ramp_second_oracle -- --nocapture --test-threads=1
+      - name: Breaks are seen
+        if: always()
+        run: python3 .github/ramp_second_breaks.py cpu
   metal:
     runs-on: macos-latest
     timeout-minutes: 60
@@ -29,3 +32,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: WGSL and MSL
         run: cargo test --locked --no-fail-fast --features msl,gpu --test test_union_ramp_second_oracle -- --nocapture --test-threads=1
+      - name: Breaks are seen
+        if: always()
+        run: python3 .github/ramp_second_breaks.py metal
