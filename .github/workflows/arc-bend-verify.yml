@@ -1,0 +1,91 @@
+# Temporary: checks the committed rows, writes none. Not for main
+name: Arc bend verify
+on:
+  push:
+    branches: [wip/20261224-arc-bend-verify]
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+  ALICE_SDF_REQUIRE_CXX: "1"
+jobs:
+  rows:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - name: Arc bend on the CPU and in the texts run as C++
+        run: python3 .github/arc_bend_check.py cpu 33 --need glsl --need hlsl --need blinkscript -- cargo test --locked --no-fail-fast --features glsl,hlsl,blinkscript,jit,rust --test test_arc_bend_oracle --test test_arc_bend_centre_oracle -- --nocapture
+      - name: Arc bend on Metal
+        if: always() && matrix.os == 'macos-latest'
+        env:
+          ALICE_SDF_REQUIRE_METAL: "1"
+          ALICE_SDF_REQUIRE_GPU: "1"
+          ALICE_GPU_SLOT: ci-hosted
+        run: python3 .github/arc_bend_check.py metal 34 --need msl --need wgsl --need "wgsl rest" -- cargo test --locked --no-fail-fast --features msl --test test_arc_bend_oracle --test test_arc_bend_centre_oracle -- --nocapture --test-threads=1
+      - name: No arc bend test red
+        if: always()
+        run: cargo test --locked --no-fail-fast --features glsl,hlsl,blinkscript,jit,rust --test test_arc_bend_oracle --test test_arc_bend_centre_oracle
+      - name: The rows, read and not written
+        if: always()
+        run: >
+          cargo test --locked --no-fail-fast --features glsl,hlsl,blinkscript,jit,rust,image,terrain
+          --lib --test sdf_semantics_id --test test_det_golden --test test_bincode1_fixtures
+          --test test_lipschitz_golden --test test_compile_bytecode_golden --test test_bake_stored_forms --test test_live_sdf_oracle
+          --test test_g8_meaning_id --test test_trace_hit_scale --test test_node_backend_matrix --test test_evaluator_opcode_parity
+          --test test_compiled_bytecode_oracle --test test_rust_transpiler_oracle --test test_jit_dynamic_oracle --test test_det_parity
+          --test test_interval_soundness --test test_tight_aabb_cover_oracle --test test_degenerate_input_oracle --test test_binding_oracle
+          --test test_asdf_roundtrip_parity --test test_glsl_cpu_shim --test test_hlsl_blinkscript_parity
+          --test test_shader_precise_temporaries --test test_shader_integer_wraps --test test_shader_text_provenance --test test_stored_variant_index
+      - name: Provenance files
+        if: always()
+        run: cargo test --locked --no-fail-fast --features aaa,image,codec,texture-fit --test test_provenance
+      - name: Shader text of every language
+        if: always()
+        run: cargo test --locked --no-fail-fast --features msl,glsl,hlsl,blinkscript --test test_shader_no_fused_multiply_add
+  text:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - name: Lints
+        run: cargo clippy --locked --features glsl,hlsl,blinkscript,jit,rust,image,terrain,msl,gpu --lib --tests -- -D warnings
+      - name: Docs
+        if: always()
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --lib --no-deps --features "glsl,hlsl,jit,svo,terrain,destruction,gi,ffi,rust,texture-fit"
+      - name: Engine files against their generator
+        if: always()
+        run: scripts/unreal-abi-check.sh
+      - name: One earlier row changed
+        if: always()
+        run: python3 .github/arc_bend_mutants.py table
+      - name: The law and the shader code changed, one place at a time
+        if: always()
+        run: python3 .github/arc_bend_mutants.py text
+  metal:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      ALICE_SDF_REQUIRE_METAL: "1"
+      ALICE_SDF_REQUIRE_GPU: "1"
+      ALICE_GPU_SLOT: ci-hosted
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: The rest point of the shader left unbent
+        run: python3 .github/arc_bend_mutants.py gpu
