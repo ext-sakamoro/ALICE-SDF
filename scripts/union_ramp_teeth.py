@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""Teeth of tests/test_smooth_union_ramp_oracle.rs: change the law of `SmoothUnionRamp` in one place
-at a time, in the CPU code and in the text of each shader language, and require every test named for
-the change to fail. The unchanged tree has to pass the same tests first, so a red comes from the
-change. A build that fails is an error, not a red.
+"""Teeth of tests/test_smooth_union_ramp_oracle.rs: change `SmoothUnionRamp` in one place at a time,
+in the CPU code and in the text of each shader language, run the whole suite, and require every test
+named for the change to fail. The unchanged tree has to pass first, so a red comes from the change. A
+build that fails, a test that gives no result and a run over the time limit are errors, not reds.
+At the end every test that ran has to be red under at least one change.
 
     python3 scripts/union_ramp_teeth.py --check            texts only: each is found exactly once
     python3 scripts/union_ramp_teeth.py                    all, needs a C++ compiler and a GPU
     python3 scripts/union_ramp_teeth.py --language cpu     one language (repeatable)
+    ... --language cpu --report cpu.json                   write which change turned which test red
+    python3 scripts/union_ramp_teeth.py --join *.json      every test red at least once over the reports
 
 The files are changed in place and written back from the bytes read before the change (also after an
 error or an interrupt); a copy is kept in a temporary directory that is named at the start. Do not
@@ -20,9 +23,13 @@ Three changes have an exception:
   it); the others are held by the test that looks for the guard's text
 - the slope bound and the interval have no shader text
 
+Two changes are in the test file, for the two tests that look at the test file itself: that every path
+has a test, and that the points can tell the law from its changes.
+
 Author: Moroya Sakamoto
 """
 import argparse
+import json
 import os
 import pathlib
 import re
@@ -35,6 +42,7 @@ from dataclasses import dataclass
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SUITE = "test_smooth_union_ramp_oracle"
+SUITE_FILE = f"tests/{SUITE}.rs"
 LAW = "src/operations/smooth_union_ramp.rs"
 EVAL = "src/eval/mod.rs"
 EMIT = "src/compiled/transpiler_common.rs"
@@ -44,18 +52,20 @@ TEXT = {
     "wgsl": "src/compiled/wgsl/transpiler.rs",
 }
 PATH = {
-    "cpu": ("the_law_through_eval",),
-    "glsl": ("the_law_through_glsl",),
+    "cpu": ("the_law_through_eval", "the_law_through_optimized", "the_law_through_scaled"),
+    "glsl": ("the_law_through_glsl", "the_law_through_glsl_scaled"),
     "hlsl": ("the_law_through_hlsl", "the_law_through_blinkscript"),
-    "wgsl": ("the_law_through_wgsl",),
+    "wgsl": ("the_law_through_wgsl", "the_law_through_msl"),
 }
 GUARD = ("the_guard_against_the_smallest_widths_is_in_every_language",)
-FEATURES = {"cpu": [], "glsl": ["glsl"], "hlsl": ["hlsl", "blinkscript"], "wgsl": ["gpu"]}
+FEATURES = {"cpu": ["jit", "rust"], "glsl": ["glsl"], "hlsl": ["hlsl", "blinkscript"], "wgsl": ["msl"]}
+# seconds for one build and run of the suite
+LIMIT = 1200
 REQUIRE = {
     "cpu": {},
     "glsl": {"ALICE_SDF_REQUIRE_CXX": "1"},
     "hlsl": {"ALICE_SDF_REQUIRE_CXX": "1"},
-    "wgsl": {"ALICE_SDF_REQUIRE_GPU": "1"},
+    "wgsl": {"ALICE_SDF_REQUIRE_GPU": "1", "ALICE_SDF_REQUIRE_METAL": "1"},
 }
 
 
@@ -132,7 +142,45 @@ def cpu_changes():
         # the call stays, so that the change builds without a warning
         new = old.replace("point) {", "point) && eval(a, point) <= eval(b, point) {")
         out.append(Change(f"{what} chosen by b", "cpu", EVAL, old, new, (test,)))
-    return out
+    return out + wiring_changes()
+
+
+def wiring_changes():
+    """What stands around the law: the other paths, the stored form, the limits and the tests' points"""
+    stored = "a_stored_parameter_out_of_range_is_refused_by_name"
+    json_check = "the_json_check_names_the_node_and_refuses_each_parameter"
+    built = "the_constructor_refuses_what_is_out_of_range"
+    refused = (stored, json_check, built)
+    seam = "the_slope_across_every_seam_is_within_the_bound"
+    gradient = "the_gradient_is_the_closed_form"
+    cut = "    let t = t.law_max(0.0).law_min(1.0);\n    t * t * (3.0 - 2.0 * t)\n"
+    ordered = "let ordered = data.k0 >= 0.0 && data.k1 >= data.k0 && data.k1.is_finite();"
+    rows = [
+        ("S starts with a jump", LAW, cut, "    let t = if t > 0.0 { t.law_max(0.2).law_min(1.0) } else { 0.0 };\n    t * t * (3.0 - 2.0 * t)\n", (*PATH["cpu"], seam)),
+        ("S not held between 0 and 1", LAW, cut, "    t * t * (3.0 - 2.0 * t)\n", (*PATH["cpu"], "the_ends_of_the_range_give_numbers")),
+        ("the fade dropped from the gradient", LAW, "- self.fade.g * (share", "- self.fade.g * (0.0 * share", (gradient,)),
+        ("the width dropped from the gradient", LAW, "- grad_k * (inner", "- grad_k * (0.0 * inner", (gradient,)),
+        ("the optimizer drops the ramp", "src/optimize.rs", "        | SdfNode::SmoothUnionRamp { .. }\n        | SdfNode::BellPull { .. } => node.clone(),\n", "        | SdfNode::BellPull { .. } => node.clone(),\n        SdfNode::SmoothUnionRamp { a, b, .. } => a.as_ref().clone().union(b.as_ref().clone()),\n", ("the_law_through_optimized",)),
+        ("a scale of one half", "src/eval/scaled.rs", "        | SdfNode::SmoothUnionRamp { .. }\n        | SdfNode::RepeatCells { .. } => (eval(node, point), 1.0),\n", "        | SdfNode::RepeatCells { .. } => (eval(node, point), 1.0),\n        SdfNode::SmoothUnionRamp { .. } => (eval(node, point), 0.5),\n", ("the_law_through_scaled",)),
+        ("the second child evaluated twice", EVAL, "SdfNode::SmoothUnionRamp { ramp, .. } => ramp.blend(d1, d2, point),", "SdfNode::SmoothUnionRamp { ramp, b, .. } => ramp.blend(d1, eval(b, point), point),", ("a_child_is_evaluated_once",)),
+        ("the share stored under another name", LAW, "    pub share: f32,", "    #[serde(rename = \"part\")]\n    pub share: f32,", ("the_stored_form_is_the_parameters",)),
+        ("a negative first width let through", LAW, ordered, ordered.replace("data.k0 >= 0.0 && ", ""), refused),
+        ("a falling width let through", LAW, ordered, ordered.replace("data.k1 >= data.k0 && ", ""), refused),
+        ("an infinite width let through as too wide", LAW, ordered, ordered.replace(" && data.k1.is_finite()", ""), refused),
+        ("no largest width", LAW, "if data.k1 > MOST_WIDTH {", "if data.k1 > MOST_WIDTH && data.k1 < 0.0 {", refused),
+        ("no limit of the share", LAW, "if !(0.0..=1.0).contains(&data.share) {", "if !(-9.0..=9.0).contains(&data.share) {", refused),
+        ("no limit of the cut", LAW, "if !(0.0..=1.0).contains(&data.cut) {", "if !(-9.0..=9.0).contains(&data.cut) {", refused),
+        ("a ramp of no length called too short", LAW, "size > 0.0 && span.from < span.to;", "size > 0.0;", refused),
+        ("no limit of a ramp's size", LAW, "if !held {", "if !held && length.is_nan() {", refused),
+        ("the JSON check skips the second child", "src/llm_schema.rs", "SdfNode::SmoothUnionRamp { a, b, .. } => {\n            validate_node_dimensions(a)?;\n            validate_node_dimensions(b)?;\n", "SdfNode::SmoothUnionRamp { a, .. } => {\n            validate_node_dimensions(a)?;\n", (json_check,)),
+        ("a patch goes to the other child", "src/diff.rs", "SdfNode::SmoothUnionRamp { a, b, ramp } => {\n            if child_idx == 0 {", "SdfNode::SmoothUnionRamp { a, b, ramp } => {\n            if child_idx != 0 {", ("a_patch_changes_either_child",)),
+        ("the bytecode compiler refuses without the name", "src/compiled/compiler.rs", 'CompileError::UnsupportedPrimitive("SmoothUnionRamp".into())', 'CompileError::UnsupportedPrimitive("node".into())', ("the_paths_without_the_node_refuse_it_by_name",)),
+        ("the JIT takes the first child alone", "src/compiled/jit/codegen.rs", '        SdfNode::SmoothUnionRamp { .. } => {\n            Err(JitError::UnsupportedNode("SmoothUnionRamp".to_string()))\n        }\n', "        SdfNode::SmoothUnionRamp { a, .. } => compile_node(builder, a, x, y, z, emitter),\n", ("the_paths_without_the_node_refuse_it_by_name",)),
+        ("the slope bound without the ramps", "src/interval.rs", "BinLaw::MaxPlus(ka, kb))\n        }\n        // Chamfer", "BinLaw::MaxPlus(ka * 0.0, kb * 0.0))\n        }\n        // Chamfer", (seam, "every_term_of_the_slope_bound_is_reached", "the_slope_bound_follows_the_children")),
+        ("a path's test runs another path", SUITE_FILE, 'the_law_through_msl => "msl",', 'the_law_through_msl => "wgsl",', ("every_path_has_a_test",)),
+        ("points where nothing is cut", SUITE_FILE, "        share,\n        cut,\n        place,\n        back,\n        fade,\n    };\n    let plane", "        share,\n        cut: cut * 0.0,\n        place,\n        back,\n        fade,\n    };\n    let plane", ("every_change_of_the_law_shows_in_the_points",)),
+    ]
+    return [Change(name, "cpu", file, old, new, tests) for name, file, old, new, tests in rows]
 
 
 def shader_changes(language):
@@ -187,6 +235,17 @@ def shader_changes(language):
             (*law, *GUARD) if language == "glsl" else GUARD,
         )
     )
+    if language == "glsl":
+        # the innermost child alone, or 24 nodes would write it 16 million times
+        old = "                let (k, s) = self.emit_union_ramp_place(ramp, point_var, code);\n"
+        twice = (
+            "                if matches!(b.as_ref(), SdfNode::Sphere { .. }) {\n"
+            "                    self.transpile_node_inner(b, point_var, code);\n"
+            "                }\n"
+        )
+        out.append(
+            Change("a child written twice", language, EMIT, old, twice + old, ("a_child_is_written_once",))
+        )
     if language == "wgsl":
         out.append(
             Change(
@@ -216,30 +275,51 @@ def text_problems(changes):
     return problems
 
 
-def run(language, tests):
-    """The result of each test by name; stops on a build that fails or a test that did not run"""
-    command = ["cargo", "test", "--test", SUITE]
-    if FEATURES[language]:
-        command += ["--features", ",".join(FEATURES[language])]
-    command += ["--", "--exact", "--test-threads=1", *tests]
+def run(language):
+    """The result of every test by name; stops on a build that fails or a test that gives no result"""
+    command = ["cargo", "test", "--test", SUITE, "--features", ",".join(FEATURES[language])]
+    command += ["--no-fail-fast", "--", "--test-threads=1"]
     env = {**os.environ, "CARGO_TERM_COLOR": "never", **REQUIRE[language]}
-    done = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
-    results = {}
-    for t in tests:
-        # the test's own output may stand between its name and its result
-        m = re.search(rf"^test {t} \.\.\. (.*?)\b(ok|FAILED)$", done.stdout, re.M | re.S)
-        if m is None:
-            tail = "\n".join((done.stdout + done.stderr).splitlines()[-40:])
-            raise SystemExit(f"{language}: {t} gave no result (exit {done.returncode})\n{tail}")
-        results[t] = m.group(2)
+    done = subprocess.run(
+        command, cwd=ROOT, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=LIMIT
+    )
+    results = dict(re.findall(r"^test (\w+) \.\.\. (ok|FAILED|ignored)\b", done.stdout, re.M))
+    started = re.search(r"^running (\d+) tests?$", done.stdout, re.M)
+    if started is None or int(started.group(1)) != len(results) or not results:
+        tail = "\n".join((done.stdout + done.stderr).splitlines()[-60:])
+        raise SystemExit(f"{language}: {len(results)} results (exit {done.returncode})\n{tail}")
     return results
+
+
+def never_red(ran, reds):
+    """Prints which change turned each test red; the tests that none did"""
+    for test in sorted(ran):
+        by = reds.get(test, [])
+        print(f"{test} | {len(by)} | {'; '.join(by) or 'NONE'}")
+    return sorted(t for t in ran if not reds.get(t))
+
+
+def join(files):
+    ran, reds = set(), {}
+    for file in files:
+        report = json.loads(pathlib.Path(file).read_text(encoding="utf-8"))
+        ran |= set(report["ran"])
+        for test, by in report["reds"].items():
+            reds.setdefault(test, []).extend(by)
+    missing = never_red(ran, reds)
+    print(f"{len(ran) - len(missing)} of {len(ran)} test(s) red under at least one change")
+    return 1 if missing or not ran else 0
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--check", action="store_true", help="only check that each text is found exactly once")
     ap.add_argument("--language", action="append", choices=list(PATH), help="default: all")
+    ap.add_argument("--report", help="write the red tests of each change to this file")
+    ap.add_argument("--join", nargs="+", metavar="REPORT", help="run nothing, read the reports together")
     args = ap.parse_args()
+    if args.join:
+        return join(args.join)
     languages = args.language or list(PATH)
     changes = [c for l in languages for c in (cpu_changes() if l == "cpu" else shader_changes(l))]
     problems = text_problems(changes)
@@ -256,11 +336,16 @@ def main():
         shutil.copyfile(ROOT / file, kept / file)
     print(f"copies of the unchanged files: {kept}")
 
+    ran, reds = set(), {}
     for language in languages:
-        tests = tuple(dict.fromkeys(t for c in changes if c.language == language for t in c.tests))
-        failed = [t for t, r in run(language, tests).items() if r != "ok"]
-        if failed:
-            raise SystemExit(f"{language}: the unchanged tree fails {', '.join(failed)}")
+        results = run(language)
+        failed = [t for t, r in results.items() if r == "FAILED"]
+        absent = {t for c in changes if c.language == language for t in c.tests} - {
+            t for t, r in results.items() if r == "ok"
+        }
+        if failed or absent:
+            raise SystemExit(f"{language}: the unchanged tree fails {failed}, does not run {sorted(absent)}")
+        ran |= {t for t, r in results.items() if r == "ok"}
 
     red, toothless = 0, []
     for c in changes:
@@ -268,18 +353,27 @@ def main():
         before = path.read_bytes()
         try:
             path.write_bytes(before.decode("utf-8").replace(c.old, c.new).encode("utf-8"))
-            green = [t for t, r in run(c.language, c.tests).items() if r == "ok"]
+            results = run(c.language)
         finally:
             path.write_bytes(before)
         label = f"{c.language}, {c.name}"
+        fell = [t for t, r in results.items() if r == "FAILED"]
+        for t in fell:
+            reds.setdefault(t, []).append(label)
+        green = [t for t in c.tests if t not in fell]
         if green:
-            toothless.append(f"{label}: still green: {', '.join(green)}")
-            print(f"TOOTHLESS: {toothless[-1]}", flush=True)
+            toothless.append(label)
+            print(f"TOOTHLESS: {label}: still green: {', '.join(green)}; red: {', '.join(fell) or 'none'}", flush=True)
         else:
             red += 1
-            print(f"red: {label}: {', '.join(c.tests)}", flush=True)
+            print(f"red: {label}: {', '.join(fell)}", flush=True)
     print(f"{red} of {len(changes)} change(s) red")
-    return 1 if toothless or red != len(changes) or not changes else 0
+    if args.report:
+        report = {"ran": sorted(ran), "reds": reds}
+        pathlib.Path(args.report).write_text(json.dumps(report, indent=1), encoding="utf-8")
+    # one language does not reach the paths of the others: then the reports are read together
+    missing = never_red(ran, reds) if set(languages) == set(PATH) else []
+    return 1 if toothless or missing or red != len(changes) or not changes else 0
 
 
 if __name__ == "__main__":
