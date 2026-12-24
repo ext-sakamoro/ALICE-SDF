@@ -61,6 +61,7 @@ path src/modifiers/twist.rs
 path src/operations/intersection.rs
 path src/operations/mod.rs
 path src/operations/smooth_blend.rs
+path src/operations/smooth_union_ramp.rs
 path src/operations/subtraction.rs
 path src/operations/union.rs
 path src/primitives/loft.rs

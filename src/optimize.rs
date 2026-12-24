@@ -395,6 +395,7 @@ fn optimize_children(node: &SdfNode) -> SdfNode {
         | SdfNode::HeightmapDisplacement { .. }
         | SdfNode::SurfaceRoughness { .. }
         | SdfNode::SmoothBlend { .. }
+        | SdfNode::SmoothUnionRamp { .. }
         | SdfNode::BellPull { .. } => node.clone(),
     }
 }

@@ -1591,6 +1591,7 @@ impl Compiler {
             // angle 0 is the child itself; any other bend has no bytecode
             SdfNode::ArcBend { child, bend } if bend.is_straight() => step = Step::Pass(child),
             SdfNode::ArcBend { .. } => self.refuse("ArcBend"),
+            SdfNode::SmoothUnionRamp { .. } => self.refuse("SmoothUnionRamp"),
 
             SdfNode::SdfSkinning { child, bones } => {
                 // Serialize: [bone_count, (inv_bind_pose[16], current_pose[16], weight) × N]
@@ -1938,9 +1939,10 @@ fn depth_step(node: &SdfNode) -> DepthStep<'_> {
         | SdfNode::SmoothSectionStack { .. } => DepthStep::Leaf,
         SdfNode::ArcBend { child, bend } if bend.is_straight() => DepthStep::Pass(child),
         // refused by the compiler (no bytecode)
-        SdfNode::GridWarp { .. } | SdfNode::BellPull { .. } | SdfNode::ArcBend { .. } => {
-            DepthStep::Leaf
-        }
+        SdfNode::GridWarp { .. }
+        | SdfNode::BellPull { .. }
+        | SdfNode::ArcBend { .. }
+        | SdfNode::SmoothUnionRamp { .. } => DepthStep::Leaf,
         // compiled as a binary operator: inner first, outer second
         SdfNode::MetricBlend { inner, outer, .. } => DepthStep::Two(inner, outer),
     }
@@ -2060,6 +2062,10 @@ fn validate_node(node: &SdfNode) -> Children<'_> {
         // Unsupported: evaluated by `eval` and written by the shader transpilers
         SdfNode::ArcBend { .. } => {
             return Children::Refused(CompileError::UnsupportedPrimitive("ArcBend".into()));
+        }
+        // Unsupported: evaluated by `eval` and written by the shader transpilers
+        SdfNode::SmoothUnionRamp { .. } => {
+            return Children::Refused(CompileError::UnsupportedPrimitive("SmoothUnionRamp".into()));
         }
         // Unsupported: no bytecode law (previously compiled to a silent sphere)
         SdfNode::Terrain { .. } => {
@@ -2367,13 +2373,35 @@ mod tests {
                         .expect("a valid arc"),
                 ),
             ),
+            ("SmoothUnionRamp", {
+                let span = |direction: Vec3| crate::operations::RampSpan {
+                    point: Vec3::ZERO,
+                    direction,
+                    from: -0.5,
+                    to: 0.5,
+                };
+                SdfNode::box3d(0.5, 0.5, 0.5)
+                    .smooth_union_ramp(
+                        SdfNode::sphere(0.3),
+                        crate::operations::SmoothUnionRampData {
+                            k0: 0.1,
+                            k1: 0.2,
+                            share: 0.5,
+                            cut: 0.5,
+                            place: span(Vec3::X),
+                            back: span(Vec3::Y),
+                            fade: span(Vec3::Z),
+                        },
+                    )
+                    .expect("a valid ramp")
+            }),
         ]
     }
 
     #[test]
     fn every_refused_variant_is_an_unsupported_primitive_error() {
         let trees = refused_trees();
-        assert_eq!(trees.len(), 8);
+        assert_eq!(trees.len(), 9);
         for (name, node) in trees {
             // alone and under a union: the whole tree is refused
             for tree in [node.clone(), SdfNode::sphere(0.3).union(node)] {

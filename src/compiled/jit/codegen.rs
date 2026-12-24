@@ -1193,6 +1193,9 @@ fn compile_node(
             compile_node(builder, child, x, y, z, emitter)
         }
         SdfNode::ArcBend { .. } => Err(JitError::UnsupportedNode("ArcBend".to_string())),
+        SdfNode::SmoothUnionRamp { .. } => {
+            Err(JitError::UnsupportedNode("SmoothUnionRamp".to_string()))
+        }
 
         #[allow(unreachable_patterns)]
         _ => Err(JitError::UnsupportedNode("NewVariant".to_string())),

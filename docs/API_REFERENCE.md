@@ -122,6 +122,7 @@ All primitives return `SdfNode` and can be chained with operations, transforms, 
 | `a.smooth_union(b, k)` | `SdfNode, f32` | Smooth union (k = blend radius) |
 | `a.smooth_intersection(b, k)` | `SdfNode, f32` | Smooth intersection |
 | `a.smooth_subtract(b, k)` | `SdfNode, f32` | Smooth subtraction |
+| `a.smooth_union_ramp(b, ramp)` | `SdfNode, SmoothUnionRampData` | Smooth union whose width changes along a direction; `Err(SmoothUnionRampError)` when a parameter is out of range |
 
 ### Multi-Shape (Module-Level Functions)
 

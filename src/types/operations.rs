@@ -296,4 +296,22 @@ impl SdfNode {
             mode,
         }
     }
+
+    /// Smooth union with `other` whose width runs along a direction, `other` moved inward by a part
+    /// of the added width (see [`crate::operations::SmoothUnionRamp`])
+    ///
+    /// # Errors
+    ///
+    /// [`crate::operations::SmoothUnionRampError`] when a parameter is out of range
+    pub fn smooth_union_ramp(
+        self,
+        other: Self,
+        ramp: crate::operations::SmoothUnionRampData,
+    ) -> Result<Self, crate::operations::SmoothUnionRampError> {
+        Ok(Self::SmoothUnionRamp {
+            a: Arc::new(self),
+            b: Arc::new(other),
+            ramp: crate::operations::SmoothUnionRamp::new(ramp)?,
+        })
+    }
 }

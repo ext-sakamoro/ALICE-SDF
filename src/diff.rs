@@ -222,7 +222,8 @@ fn get_children(node: &SdfNode) -> Vec<&SdfNode> {
         | SdfNode::ExpSmoothUnion { a, b, .. }
         | SdfNode::ExpSmoothIntersection { a, b, .. }
         | SdfNode::ExpSmoothSubtraction { a, b, .. }
-        | SdfNode::SmoothBlend { a, b, .. } => vec![a.as_ref(), b.as_ref()],
+        | SdfNode::SmoothBlend { a, b, .. }
+        | SdfNode::SmoothUnionRamp { a, b, .. } => vec![a.as_ref(), b.as_ref()],
         // `inner` first, as the evaluators read them
         SdfNode::MetricBlend { inner, outer, .. } => vec![inner.as_ref(), outer.as_ref()],
 
@@ -911,6 +912,21 @@ fn replace_child(node: &SdfNode, child_idx: usize, new_child: Arc<SdfNode>) -> S
                     a: a.clone(),
                     b: new_child,
                     k: *k,
+                }
+            }
+        }
+        SdfNode::SmoothUnionRamp { a, b, ramp } => {
+            if child_idx == 0 {
+                SdfNode::SmoothUnionRamp {
+                    a: new_child,
+                    b: b.clone(),
+                    ramp: *ramp,
+                }
+            } else {
+                SdfNode::SmoothUnionRamp {
+                    a: a.clone(),
+                    b: new_child,
+                    ramp: *ramp,
                 }
             }
         }

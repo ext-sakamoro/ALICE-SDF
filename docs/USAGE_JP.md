@@ -411,6 +411,23 @@ IQの指数スムースmin/max — 指数減衰によるC-無限滑らかなブ�
 | `Quartic` | `k·h³(4 − h)/16`, `h = 1 − x/k` | C2 | `3k/16` |
 | `Sigmoid` | `x / (eˣᐟᵏ − 1)` (台が有界でない) | C∞ | `k` |
 
+### SmoothUnionRamp（幅が向きに沿って変わる平滑合成）
+
+`SdfNode::smooth_union_ramp(other, ramp)`: `Quartic` の核の滑らかな和で、幅が向きに沿って `k0` から `k1` へ増える 何もない所から始まる丸みや、片側だけ広い丸みに使う 3 つの `RampSpan` (`point`、`direction`、`from`、`to`) は、`point` から `direction` に沿って測った距離が `from` までは 0、`to` から先は 1 で、間は `S(t) = t²(3 − 2t)`
+
+| 欄 | 意味 |
+|----|------|
+| `k0`, `k1` | `place` の手前の幅とその先の幅、`0 <= k0 <= k1` |
+| `cut`, `back` | `back` の先で取り去る、足した幅の割合 (0 から 1) |
+| `share`, `fade` | 2 番目の子を、足した幅の `share` 倍 (0 から 1) だけ内側へ動かす 動きは `fade` に沿って消える |
+
+- `k0 == k1` の時と `place` の手前では `smooth_blend(other, k0, Quartic, Union)` と同じ値で、CPU の評価は bit まで一致する `|a − b| = k` の所だけは除く (`SmoothBlend` がごく小さい量を引くことがある)
+- 材質と rest point は近い方の子のもので、2 番目の子は動かした後の位置で比べる WGSL の材質の関数は、上にある変換と合成を通さずに根の点で部品を比べるので、そこでは別の子を答えることがある
+- 傾きは ramp が足す分だけ 1 を超えることがあり、`eval_lipschitz` はそれを含む ramp が短いほど傾きは大きい
+- 範囲の外の parameter は、構築の時も保存した木を読む時も `SmoothUnionRampError` で拒否する bytecode と JIT はこの node を error で拒否する
+
+例: `cargo run --example smooth_union_ramp`
+
 ### Shearトランスフォーム
 
 3軸せん断変形: `y' = y - shear.x * x`, `z' = z - shear.y * x - shear.z * y`。イタリック文字、建築的傾斜、非剛体変形に有用。

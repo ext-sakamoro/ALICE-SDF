@@ -236,6 +236,11 @@ pub fn eval_gradient(node: &SdfNode, point: Vec3) -> Vec3 {
             let (wa, wb) = smooth_blend_weights(da, db, *k, *kernel, *mode);
             eval_gradient(a, point) * wa + eval_gradient(b, point) * wb
         }
+        SdfNode::SmoothUnionRamp { a, b, ramp } => {
+            let (da, db) = (eval(a, point), eval(b, point));
+            let (ga, gb) = (eval_gradient(a, point), eval_gradient(b, point));
+            ramp.gradient(da, db, ga, gb, point)
+        }
         SdfNode::ChamferUnion { a, b, r } => {
             let da = eval(a, point);
             let db = eval(b, point);

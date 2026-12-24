@@ -17,6 +17,7 @@ mod morph;
 mod pipe;
 mod smooth;
 mod smooth_blend;
+pub(crate) mod smooth_union_ramp;
 mod stairs;
 mod subtraction;
 mod tongue;
@@ -44,6 +45,7 @@ pub use smooth_blend::{
     smooth_blend_helper_name, smooth_blend_helper_wgsl, smooth_blend_min_r, smooth_blend_r,
     smooth_blend_weights, BlendMode, SmoothKernel,
 };
+pub use smooth_union_ramp::{RampSpan, SmoothUnionRamp, SmoothUnionRampData, SmoothUnionRampError};
 pub use stairs::{
     sdf_stairs_intersection, sdf_stairs_subtraction, sdf_stairs_union, stairs_max, stairs_min,
 };

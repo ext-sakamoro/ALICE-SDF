@@ -242,6 +242,11 @@ fn validate_node_dimensions(node: &SdfNode) -> Result<(), String> {
         | SdfNode::SmoothBlend { .. }
         | SdfNode::BellPull { .. }
         | SdfNode::ArcBend { .. } => {}
+        // its widths and ramps are checked when the JSON is read
+        SdfNode::SmoothUnionRamp { a, b, .. } => {
+            validate_node_dimensions(a)?;
+            validate_node_dimensions(b)?;
+        }
     }
     Ok(())
 }
@@ -273,7 +278,9 @@ pub fn schema_summary() -> String {
         "Operations ({}): Union, Intersection, Subtraction, ",
         SdfCategory::Operation.count()
     ));
-    s.push_str("SmoothUnion(k), SmoothIntersection(k), SmoothSubtraction(k), ...\n\n");
+    s.push_str("SmoothUnion(k), SmoothIntersection(k), SmoothSubtraction(k), ");
+    s.push_str("SmoothUnionRamp(ramp: k0,k1,share,cut and place,back,fade, ");
+    s.push_str("each point,direction,from,to), ...\n\n");
 
     s.push_str(&format!(
         "Transforms ({}): Translate(offset), Rotate(quat), ",

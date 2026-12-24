@@ -56,6 +56,7 @@ macro_rules! for_each_child {
             | Self::ExpSmoothIntersection { a, b, .. }
             | Self::ExpSmoothSubtraction { a, b, .. }
             | Self::SmoothBlend { a, b, .. }
+            | Self::SmoothUnionRamp { a, b, .. }
             | Self::XOR { a, b, .. }
             | Self::Pipe { a, b, .. }
             | Self::Engrave { a, b, .. }

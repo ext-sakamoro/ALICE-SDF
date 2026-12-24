@@ -372,6 +372,9 @@ parser_crates = ["naga", "wgpu", "image", "alice-codec", "libasp", "vdb-rs"]
 "impl::Serialize for BellPullData" = "local: writes this crate's own value; stamping the stored file is G8's"
 "impl::Serialize for ArcBend" = "local: writes this crate's own value; stamping the stored file is G8's"
 "impl::Serialize for ArcBendData" = "local: writes this crate's own value; stamping the stored file is G8's"
+"impl::Serialize for SmoothUnionRamp" = "local: writes this crate's own value; stamping the stored file is G8's"
+"impl::Serialize for SmoothUnionRampData" = "local: writes this crate's own value; stamping the stored file is G8's"
+"impl::Serialize for RampSpan" = "local: writes this crate's own value; stamping the stored file is G8's"
 "impl::Serialize for Interpolation" = "local: writes this crate's own value; stamping the stored file is G8's"
 "impl::Serialize for Keyframe" = "local: writes this crate's own value; stamping the stored file is G8's"
 "impl::Serialize for LodChainConfig" = "local: writes this crate's own value; stamping the stored file is G8's"
@@ -1156,6 +1159,8 @@ parser_crates = ["naga", "wgpu", "image", "alice-codec", "libasp", "vdb-rs"]
 "impl::Deserialize for GridWarpData" = "local: authored grid maps the reader validates and recomputes the Lipschitz bound from; no stored value is one this crate computed under its arithmetic"
 "impl::Deserialize for BellPullData" = "local: the plain authored pulls and width, validated when converted into BellPull; no stored value is one this crate computed under its arithmetic"
 "impl::Deserialize for ArcBendData" = "local: the plain authored start, directions, length and angle, checked again when converted into ArcBend; no stored value is one this crate computed under its arithmetic"
+"impl::Deserialize for SmoothUnionRampData" = "local: the plain authored widths, share, cut and ramps, checked again when converted into SmoothUnionRamp; no stored value is one this crate computed under its arithmetic"
+"impl::Deserialize for RampSpan" = "local: the plain authored widths, share, cut and ramps, checked again when converted into SmoothUnionRamp; no stored value is one this crate computed under its arithmetic"
 
 # 3 local: this crate's own device speed table; no Law value crosses it
 "fn::sheet_field::gpu::parse_adapter_speeds" = "local: this crate's own device speed table; no Law value crosses it"

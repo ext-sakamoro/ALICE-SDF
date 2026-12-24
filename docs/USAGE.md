@@ -412,6 +412,23 @@ IQ's exponential smooth min/max — C-infinity smooth with exponential falloff. 
 | `Quartic` | `k·h³(4 − h)/16`, `h = 1 − x/k` | C2 | `3k/16` |
 | `Sigmoid` | `x / (eˣᐟᵏ − 1)` (unbounded support) | C∞ | `k` |
 
+### SmoothUnionRamp (a width that changes along a direction)
+
+`SdfNode::smooth_union_ramp(other, ramp)`: a smooth union with the `Quartic` kernel whose width grows from `k0` to `k1` along a direction, for a fillet that starts from nothing or that is wide at one side only. Each of the three `RampSpan`s (`point`, `direction`, `from`, `to`) is 0 up to `from` and 1 beyond `to`, both measured along `direction` from `point`, with `S(t) = t²(3 − 2t)` between.
+
+| Field | Meaning |
+|-------|---------|
+| `k0`, `k1` | the width before the `place` ramp and beyond it, `0 <= k0 <= k1` |
+| `cut`, `back` | the part (0 to 1) of the added width taken away beyond the `back` ramp |
+| `share`, `fade` | the second child is moved inward by `share` (0 to 1) times the added width, fading out along the `fade` ramp |
+
+- With `k0 == k1`, and before the `place` ramp, the value is that of `smooth_blend(other, k0, Quartic, Union)`: bit for bit on the CPU except at `|a − b| = k`, where `SmoothBlend` may subtract a trace.
+- The material and the rest point are the nearer child's, the second taken where it is moved to. The WGSL material function compares the parts at the root point, without the transforms and blends above them, so it can name the other child there.
+- The slope can exceed 1 by what the ramps add; `eval_lipschitz` includes it. The shorter a ramp, the larger the slope.
+- A parameter out of range is refused with a `SmoothUnionRampError`, in the constructor and when a stored tree is read. The bytecode compiler and the JIT refuse the node with an error.
+
+Example: `cargo run --example smooth_union_ramp`.
+
 ### Shear Transform
 
 3-axis shear deformation: `y' = y - shear.x * x`, `z' = z - shear.y * x - shear.z * y`. Useful for italic text, architectural slopes, and non-rigid deformation.

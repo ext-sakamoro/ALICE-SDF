@@ -114,6 +114,7 @@ pub(crate) fn eval_rec(node: &SdfNode, point: Vec3, depth: u32, native_levels: u
         }
         SdfNode::SmoothBlend { .. } => rec_smooth_blend(node, point, next, native_levels),
         SdfNode::MetricBlend { .. } => rec_metric_blend(node, point, next, native_levels),
+        SdfNode::SmoothUnionRamp { .. } => rec_smooth_union_ramp(node, point, next, native_levels),
         SdfNode::Translate { .. } => rec_translate(node, point, next, native_levels),
         SdfNode::Rotate { .. }
         | SdfNode::Scale { .. }
@@ -532,6 +533,21 @@ fn rec_metric_blend(node: &SdfNode, point: Vec3, next: u32, native_levels: u32) 
     }
 }
 
+/// [`eval_rec`] at a `SmoothUnionRamp`: `a`, `b`, then its law in [`combine`]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn rec_smooth_union_ramp(node: &SdfNode, point: Vec3, next: u32, native_levels: u32) -> f32 {
+    match node {
+        SdfNode::SmoothUnionRamp { a, b, .. } => combine(
+            node,
+            eval_rec(a, point, next, native_levels),
+            eval_rec(b, point, next, native_levels),
+            point,
+        ),
+        // only `eval_rec`'s `SmoothUnionRamp` arm calls this; another node takes the general walk
+        other => rec_one(other, point, next, native_levels),
+    }
+}
+
 /// [`eval_rec`] at a `Translate`: the child at the moved point (the move of [`descend`])
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn rec_translate(node: &SdfNode, point: Vec3, next: u32, native_levels: u32) -> f32 {
@@ -601,6 +617,7 @@ const REC_ARMS: &[(&str, RecArm)] = &[
     ("rec_exp_smooth_subtraction", rec_exp_smooth_subtraction),
     ("rec_smooth_blend", rec_smooth_blend),
     ("rec_metric_blend", rec_metric_blend),
+    ("rec_smooth_union_ramp", rec_smooth_union_ramp),
     ("rec_translate", rec_translate),
     ("rec_one", rec_one),
 ];
@@ -702,7 +719,8 @@ fn descend(node: &SdfNode, point: Vec3) -> Step<'_> {
         | SdfNode::ExpSmoothUnion { a, b, .. }
         | SdfNode::ExpSmoothIntersection { a, b, .. }
         | SdfNode::ExpSmoothSubtraction { a, b, .. }
-        | SdfNode::SmoothBlend { a, b, .. } => Step::Two(a, b),
+        | SdfNode::SmoothBlend { a, b, .. }
+        | SdfNode::SmoothUnionRamp { a, b, .. } => Step::Two(a, b),
         // `inner` first, as the lerp reads them
         SdfNode::MetricBlend { inner, outer, .. } => Step::Two(inner, outer),
 
@@ -968,6 +986,7 @@ fn combine(node: &SdfNode, d1: f32, d2: f32, point: Vec3) -> f32 {
             );
             alice_det_math::metric::lerp(d1, d2, t)
         }
+        SdfNode::SmoothUnionRamp { ramp, .. } => ramp.blend(d1, d2, point),
         _ => unreachable!("combine: descend gives two operands only for the nodes above"),
     }
 }
@@ -1145,6 +1164,7 @@ fn finish(node: &SdfNode, d: f32, point: Vec3, extra: [f32; 3]) -> f32 {
         | SdfNode::SectionStack { .. }
         | SdfNode::SmoothSectionStack { .. }
         | SdfNode::SmoothBlend { .. }
+        | SdfNode::SmoothUnionRamp { .. }
         | SdfNode::RepeatCells { .. } => d,
     }
 }
@@ -1530,6 +1550,7 @@ fn eval_leaf(node: &SdfNode, point: Vec3) -> f32 {
         | SdfNode::HeightmapDisplacement { .. }
         | SdfNode::SurfaceRoughness { .. }
         | SdfNode::SmoothBlend { .. }
+        | SdfNode::SmoothUnionRamp { .. }
         | SdfNode::BellPull { .. }
         | SdfNode::ArcBend { .. }
         | SdfNode::RepeatCells { .. } => f32::MAX, // `descend` handles nodes with children; never reached
@@ -1594,6 +1615,14 @@ pub fn eval_rest_point(node: &SdfNode, point: Vec3) -> Option<Vec3> {
             }
             BlendMode::Subtraction => eval_rest_point(a, point),
         },
+        // the nearer child, the second taken where it is moved to
+        SdfNode::SmoothUnionRamp { a, b, ramp } => {
+            if ramp.takes_first(eval(a, point), eval(b, point), point) {
+                eval_rest_point(a, point)
+            } else {
+                eval_rest_point(b, point)
+            }
+        }
         SdfNode::WithMaterial { child, .. } => eval_rest_point(child, point),
         SdfNode::Translate { child, offset } => {
             eval_rest_point(child, point - *offset).map(|r| r + *offset)
@@ -1708,6 +1737,14 @@ pub fn eval_material(node: &SdfNode, point: Vec3) -> u32 {
                 BlendMode::Subtraction => da >= -db,
             };
             if take_a {
+                eval_material(a, point)
+            } else {
+                eval_material(b, point)
+            }
+        }
+        // the nearer child, the second taken where it is moved to
+        SdfNode::SmoothUnionRamp { a, b, ramp } => {
+            if ramp.takes_first(eval(a, point), eval(b, point), point) {
                 eval_material(a, point)
             } else {
                 eval_material(b, point)

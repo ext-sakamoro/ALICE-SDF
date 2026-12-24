@@ -1061,6 +1061,11 @@ pub fn eval_interval(node: &SdfNode, bounds: Vec3Interval) -> Interval {
                 }
             }
         }
+        // the ranges of the ramps over the box first, then the width's and the inward move's
+        SdfNode::SmoothUnionRamp { a, b, ramp } => {
+            let (ia, ib) = (eval_interval(a, bounds), eval_interval(b, bounds));
+            ramp.over(ia, ib, bounds)
+        }
         // Affine domain map (`modifier_shear`): interval image is exact
         SdfNode::Shear { child, shear } => {
             let x = bounds.x;
@@ -1916,6 +1921,12 @@ fn lipschitz_visit(node: &SdfNode) -> LVisit<'_> {
         | SdfNode::ExpSmoothIntersection { a, b, .. }
         | SdfNode::ExpSmoothSubtraction { a, b, .. }
         | SdfNode::SmoothBlend { a, b, .. } => LVisit::Two(a, b, BinLaw::Max),
+        // the operands' gradients keep weights that sum to 1; the width's and the inward move's
+        // slopes add to them (operations::smooth_union_ramp)
+        SdfNode::SmoothUnionRamp { a, b, ramp } => {
+            let (ka, kb) = ramp.added_slopes();
+            LVisit::Two(a, b, BinLaw::MaxPlus(ka, kb))
+        }
         // Chamfer `(a + b)/√2 − r`, stairs (its 45° branch), engrave
         // `(a + r − |b|)/√2`: |∇a + ∇b| / √2 ≤ √2·max(La, Lb).
         SdfNode::ChamferUnion { a, b, .. }
@@ -2130,6 +2141,8 @@ enum BinLaw {
     Hypot,
     /// `|t| · lb + |1 − t| · la`
     Morph(f32),
+    /// `max(la + ka, lb + kb)`, rounded up
+    MaxPlus(f32, f32),
 }
 
 #[inline(always)]
@@ -2150,6 +2163,7 @@ fn bin_law(law: BinLaw, la: f32, lb: f32) -> f32 {
         BinLaw::Sqrt2Max => std::f32::consts::SQRT_2 * la.law_max(lb),
         BinLaw::Hypot => alice_det_math::hypot(la, lb),
         BinLaw::Morph(t) => t.abs() * lb + ((1.0 - t).abs() * la),
+        BinLaw::MaxPlus(ka, kb) => next_up(la + ka).law_max(next_up(lb + kb)),
     }
 }
 

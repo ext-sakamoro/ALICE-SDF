@@ -168,6 +168,8 @@ impl ShaderLang for HlslLang {
             "quat_rotate" => Some(HELPER_QUAT_ROTATE),
             "alice_atan2" => Some(HELPER_ALICE_ATAN2),
             "alice_arc_angle" => Some(HELPER_ALICE_ARC_ANGLE),
+            "alice_ramp_step" => Some(HELPER_ALICE_RAMP_STEP),
+            "alice_union_ramp" => Some(HELPER_ALICE_UNION_RAMP),
             "hash_noise" => Some(HELPER_HASH_NOISE),
             "taper_bound" => Some(HELPER_TAPER_BOUND),
             "perlin_noise" => Some(HELPER_PERLIN_NOISE),
@@ -809,6 +811,30 @@ const HELPER_ALICE_ARC_ANGLE: &str = r"float alice_arc_angle(float x, float c) {
     precise float r = base - ((s * (odd + even) - low) - s);
     if (x > a) { r = (c < 0.0) ? (1.5707964 + r) : (1.5707964 - r); }
     else if (c < 0.0) { r = 3.1415927 - r; }
+    return r;
+}
+";
+
+/// The ramp's step `S(t) = t²(3 − 2t)`, `t` cut to `[0, 1]` (see the GLSL twin).
+const HELPER_ALICE_RAMP_STEP: &str = r"float alice_ramp_step(float t) {
+    precise float c = min(max(t, 0.0), 1.0);
+    precise float r = c * c * (3.0 - 2.0 * c);
+    return r;
+}
+";
+
+/// The union with width `k` and the second child moved inward by `s` (see the GLSL twin).
+const HELPER_ALICE_UNION_RAMP: &str = r"float alice_union_ramp(float a, float b, float k, float s) {
+    precise float w = b;
+    if (s != 0.0) { w = b + s; }
+    precise float m = min(a, w);
+    precise float x = abs(a - b - s);
+    precise float r = m;
+    if (k >= 1.1754944e-38 && x < k) {
+        precise float q = max(1.0 - x * (1.0 / k), 0.0);
+        precise float d = q * q * q * (4.0 - q) * (k * 0.0625);
+        r = m - d;
+    }
     return r;
 }
 ";

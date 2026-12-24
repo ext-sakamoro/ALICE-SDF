@@ -38,7 +38,7 @@ impl SdfCategory {
     pub const fn count(self) -> u32 {
         match self {
             Self::Primitive => 78,
-            Self::Operation => 26,
+            Self::Operation => 27,
             Self::Transform => 10,
             Self::Modifier => 26,
         }
@@ -1463,6 +1463,23 @@ pub enum SdfNode {
         #[serde(deserialize_with = "crate::transforms::arc_bend::deserialize_bend")]
         bend: crate::transforms::ArcBend,
     },
+    /// Smooth union whose width runs from `k0` to `k1` along a direction (see
+    /// [`crate::operations::SmoothUnionRamp`]). The second child is moved inward by `share` times the
+    /// added width, fading out along a second direction. With equal widths it is the quartic
+    /// `SmoothBlend`, bit for bit on the CPU except at `|a - b| = k`, where `SmoothBlend` may
+    /// subtract a trace. Each child is evaluated once. The slope is at most the bound
+    /// `eval_lipschitz` reports.
+    /// Appended last (stored indices of earlier variants are fixed).
+    SmoothUnionRamp {
+        /// First operand
+        a: Arc<Self>,
+        /// Second operand, the one moved inward
+        b: Arc<Self>,
+        /// The widths and ramps (read through
+        /// `operations::smooth_union_ramp::deserialize_ramp`, which checks them again)
+        #[serde(deserialize_with = "crate::operations::smooth_union_ramp::deserialize_ramp")]
+        ramp: crate::operations::SmoothUnionRamp,
+    },
 }
 
 impl SdfNode {
@@ -1575,7 +1592,8 @@ impl SdfNode {
             | Self::ExpSmoothUnion { .. }
             | Self::ExpSmoothIntersection { .. }
             | Self::ExpSmoothSubtraction { .. }
-            | Self::SmoothBlend { .. } => SdfCategory::Operation,
+            | Self::SmoothBlend { .. }
+            | Self::SmoothUnionRamp { .. } => SdfCategory::Operation,
 
             // === Transforms ===
             Self::Translate { .. }
@@ -1713,6 +1731,7 @@ impl SdfNode {
             | Self::ExpSmoothIntersection { a, b, .. }
             | Self::ExpSmoothSubtraction { a, b, .. }
             | Self::SmoothBlend { a, b, .. }
+            | Self::SmoothUnionRamp { a, b, .. }
             | Self::Pipe { a, b, .. }
             | Self::Engrave { a, b, .. }
             | Self::Groove { a, b, .. }
@@ -1833,7 +1852,7 @@ mod tests {
 
     #[test]
     fn test_category_total() {
-        assert_eq!(SdfCategory::total(), 140);
+        assert_eq!(SdfCategory::total(), 141);
     }
 
     #[test]

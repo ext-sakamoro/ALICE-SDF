@@ -439,6 +439,12 @@ jobs:
           ALICE_SDF_REQUIRE_CXX: "1"
         run: cargo test --features glsl,hlsl,blinkscript,jit,rust --test test_arc_bend_oracle --test test_arc_bend_centre_oracle
 
+      - name: SmoothUnionRamp oracle (glsl + hlsl + blinkscript + jit + rust)
+        if: runner.os != 'Windows'
+        env:
+          ALICE_SDF_REQUIRE_CXX: "1"
+        run: cargo test --features glsl,hlsl,blinkscript,jit,rust --test test_smooth_union_ramp_oracle
+
       # Deep and wide trees through WGSL / GLSL / HLSL on the default test-thread stack,
       # every output's SHA-256 against the recorded list (file cfg needs gpu + glsl + hlsl)
       - name: Deep tree transpile (gpu + glsl + hlsl)
@@ -530,6 +536,13 @@ jobs:
           ALICE_SDF_REQUIRE_METAL: "1"
           ALICE_SDF_REQUIRE_GPU: "1"
         run: cargo test --features msl --test test_arc_bend_oracle --test test_arc_bend_centre_oracle -- --nocapture
+
+      - name: SmoothUnionRamp oracle on Metal (msl, macOS only)
+        if: matrix.os == 'macos-latest'
+        env:
+          ALICE_SDF_REQUIRE_METAL: "1"
+          ALICE_SDF_REQUIRE_GPU: "1"
+        run: cargo test --features msl --test test_smooth_union_ramp_oracle -- --nocapture
 
       # ALICE-Law G8: the msl arms of tests/test_shader_text_provenance.rs (MslShader::from_wgsl
       # and its pinned twin, the MSL of the transpiler, the Nanite header form), counted
@@ -1546,6 +1559,7 @@ jobs:
           --test test_grid_warp_oracle
           --test test_arc_bend_oracle
           --test test_arc_bend_centre_oracle
+          --test test_smooth_union_ramp_oracle
           --test test_rest_point
           --test test_node_data_gpu_parity
           --test test_union_bound_oracle

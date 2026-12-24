@@ -6,17 +6,17 @@ _Generated from `tests/*.rs` (no timestamp: the file changes only when its conte
 
 | Category | Count |
 |----------|-------|
-| 🟢 Not ignored | 1622 |
-| 🔴 Red by design | 7 |
+| 🟢 Not ignored | 1644 |
+| 🔴 Red by design | 8 |
 | ⏱ Gated (runtime / diagnostic / manual) | 10 |
 | ⚪ Pending (bare `#[ignore]`) | 0 |
 | 🟠 Known defect in one arm (the test runs) | 2 |
-| **Total** | **1639** |
+| **Total** | **1662** |
 
 `Not ignored` means only that the test carries no `#[ignore]`: this report does not run it.
 CI's `cargo test` is what says whether it passes.
 
-## 🔴 Red by design (7)
+## 🔴 Red by design (8)
 
 Oracles kept red on purpose: the implementation is not there yet, and a companion test pins
 today's behaviour so CI coverage is not lost. The fix is in `src/`; the expected value is never loosened.
@@ -27,6 +27,7 @@ today's behaviour so CI coverage is not lost. The fix is in `src/`; the expected
 - `the_compiled_marcher_agrees_with_the_interpreter_near_a_scaled_surface` (test_trace_hit_scale.rs) — known defect: SDF-COMPILED-HIT-SCALE-001: the compiled, SIMD and JIT marchers hit on |d| < eps while the inter…
 - `the_normal_is_steady_at_the_99th_percentile_on_a_torso_like_curve_loft` (test_loft_curve_oracle.rs) — known defect: LOFT-NORMAL-P99 — where L(s) jumps (the shrinking top), the band B(s) is narrow and the normal t…
 - `the_pipeline_time_does_not_grow_with_the_lofts` (test_one_call_site.rs) — known defect: B1 lofts/stacks one-call-site pending (sdf b1 one call site)
+- `the_wgsl_material_is_that_of_the_nearer_child_after_the_move` (test_smooth_union_ramp_oracle.rs) — known defect: SDF-WGSL-MATERIAL-UNDER-NODES-001: sdf_eval_material compares the parts with a material at the r…
 - `torus_on_a_grid_plane_has_no_crossings` (test_dual_contouring_manifold.rs) — known defect: DC-TORUS-CROSS-001: torus(1.0, 0.5) at resolution 32 over ±1.6 has 1 crossing triangle pair in b…
 
 ## 🟠 Known defect in one arm (2)
@@ -55,7 +56,7 @@ Run them with `python3 scripts/run_ignored.py` or `cargo test --release -- --ign
 - `this_crate_writes_what_the_alembic_library_writes_for_the_same_mesh` (test_alembic_oracle.rs) — needs the Alembic library programs of tests/oracle (the alembic-oracle CI job)
 - `write_bincode1_fixtures` (test_bincode1_fixtures.rs) — writes tests/fixtures/bincode1; run only to capture
 
-## 🟢 Not ignored (1622)
+## 🟢 Not ignored (1644)
 
 Per-file counts (the test names are in `tests/`):
 
@@ -66,6 +67,7 @@ Per-file counts (the test names are in `tests/`):
 | `test_terrain_destruction_oracle.rs` | 28 |
 | `test_gi_volume_oracle.rs` | 23 |
 | `test_codec_bridge_oracle.rs` | 22 |
+| `test_smooth_union_ramp_oracle.rs` | 22 |
 | `npr_shader_validate.rs` | 21 |
 | `test_live_sdf_oracle.rs` | 21 |
 | `test_lod_nanite_meshlet_oracle.rs` | 21 |

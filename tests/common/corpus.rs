@@ -879,6 +879,30 @@ pub fn corpus() -> Vec<(&'static str, SdfNode)> {
                 .expect("the bend is in range"),
             ),
         ),
+        (
+            "smooth_union_ramp",
+            // every ramp starts and ends inside the shapes, and all three directions differ
+            unit_box()
+                .smooth_union_ramp(sphere().translate(0.5, 0.4, 0.0), {
+                    let span =
+                        |direction: Vec3, from: f32, to: f32| alice_sdf::operations::RampSpan {
+                            point: Vec3::new(0.1, 0.0, 0.0),
+                            direction,
+                            from,
+                            to,
+                        };
+                    alice_sdf::operations::SmoothUnionRampData {
+                        k0: 0.1,
+                        k1: 0.5,
+                        share: 0.4,
+                        cut: 0.6,
+                        place: span(Vec3::new(0.0, 0.3, 1.0), -0.6, 0.2),
+                        back: span(Vec3::new(1.0, 0.0, 1.0), 0.1, 0.9),
+                        fade: span(Vec3::X, -0.2, 0.8),
+                    }
+                })
+                .expect("the parameters are in range"),
+        ),
     ]
 }
 

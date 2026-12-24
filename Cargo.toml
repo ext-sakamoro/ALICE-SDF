@@ -351,6 +351,10 @@ required-features = ["glsl"]
 [[example]]
 name = "arc_bend"
 
+# a post on a slab, its fillet growing along the slab's edge
+[[example]]
+name = "smooth_union_ramp"
+
 [[example]]
 name = "shader_export"
 required-features = ["glsl", "hlsl", "blinkscript"]

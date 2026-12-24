@@ -694,6 +694,7 @@ fn scale_kind(node: &SdfNode) -> ScaleKind {
         | SdfNode::SectionStack { .. }
         | SdfNode::SmoothSectionStack { .. }
         | SdfNode::SmoothBlend { .. }
+        | SdfNode::SmoothUnionRamp { .. }
         | SdfNode::RepeatCells { .. } => ScaleKind::One,
     }
 }
@@ -1595,6 +1596,42 @@ impl<L: ShaderLang> GenericTranspiler<L> {
         (x, lam)
     }
 
+    /// The width and the inward move of a smooth union ramp at `point_var` (shared by the field and
+    /// the rest point), the arithmetic of `SmoothUnionRamp::at`
+    fn emit_union_ramp_place(
+        &mut self,
+        ramp: &crate::operations::SmoothUnionRamp,
+        point_var: &str,
+        code: &mut String,
+    ) -> (String, String) {
+        self.ensure_helper("alice_ramp_step");
+        let data = ramp.data();
+        let k0 = self.param(data.k0);
+        let widening = self.param(data.k1 - data.k0);
+        let share = self.param(data.share);
+        let cut = self.param(data.cut);
+        let [place, back, fade] = ramp.ramps().map(|r| {
+            let [x, y, z, e] = [r.g.x, r.g.y, r.g.z, r.e].map(|v| self.param(v));
+            format!("{point_var}.x * {x} + {point_var}.y * {y} + {point_var}.z * {z} + {e}")
+        });
+        let mut float = |expr: String| {
+            let name = self.next_var();
+            code.push_str(&L::decl_float(&name, &expr));
+            name
+        };
+        let place = float(place);
+        let back = float(back);
+        let fade = float(fade);
+        let m = float(format!("alice_ramp_step({place})"));
+        let n = float(format!("alice_ramp_step({back})"));
+        // what is left of the inward move, S(1 - r)
+        let left = float(format!("1.0 - {fade}"));
+        let left = float(format!("alice_ramp_step({left})"));
+        let k = float(format!("{k0} + {widening} * (1.0 - {cut} * {n}) * {m}"));
+        let s = float(format!("{share} * ({k} - {k0}) * {left}"));
+        (k, s)
+    }
+
     /// The arc bend's point computation (shared by the field and the rest point), the arithmetic of
     /// `ArcBend::place` and `ArcBend::back`
     fn emit_arc_bend_point(
@@ -1933,6 +1970,21 @@ impl<L: ShaderLang> GenericTranspiler<L> {
                 BlendMode::Intersection => pick(self, a, b, ">=", code),
                 BlendMode::Subtraction => self.transpile_rest_inner(a, point_var, code),
             },
+            // the nearer child, the second taken where it is moved to
+            SdfNode::SmoothUnionRamp { a, b, ramp } => {
+                let da = self.transpile_node_inner(a, point_var, code);
+                let db = self.transpile_node_inner(b, point_var, code);
+                let (_, s) = self.emit_union_ramp_place(ramp, point_var, code);
+                let sunk = self.next_var();
+                code.push_str(&L::decl_mut_float(&sunk, &db));
+                code.push_str(&format!("    if ({s} != 0.0) {{ {sunk} = {db} + {s}; }}\n"));
+                let ra = self.transpile_rest_inner(a, point_var, code)?;
+                let rb = self.transpile_rest_inner(b, point_var, code)?;
+                let r = self.next_var();
+                code.push_str(&L::decl_mut_vec3(&r, &rb));
+                code.push_str(&format!("    if ({da} <= {sunk}) {{ {r} = {ra}; }}\n"));
+                Ok(r)
+            }
             SdfNode::WithMaterial { child, .. } => {
                 self.transpile_rest_inner(child, point_var, code)
             }
@@ -4385,6 +4437,16 @@ impl<L: ShaderLang> GenericTranspiler<L> {
                     BlendMode::Intersection => format!("-{helper}(-{d_a}, -{d_b}, {kk})"),
                     BlendMode::Subtraction => format!("-{helper}(-{d_a}, {d_b}, {kk})"),
                 };
+                code.push_str(&L::decl_float(&var, &expr));
+                var
+            }
+            SdfNode::SmoothUnionRamp { a, b, ramp } => {
+                let d_a = self.transpile_node_inner(a, point_var, code);
+                let d_b = self.transpile_node_inner(b, point_var, code);
+                let (k, s) = self.emit_union_ramp_place(ramp, point_var, code);
+                self.ensure_helper("alice_union_ramp");
+                let var = self.next_var();
+                let expr = format!("alice_union_ramp({d_a}, {d_b}, {k}, {s})");
                 code.push_str(&L::decl_float(&var, &expr));
                 var
             }

@@ -136,7 +136,7 @@ box 系の形に掛けると Cranelift JIT が `NaN` を返し、基準である
 | 分野 | 主な内容 |
 |------|-----------|
 | 形状 | プラトン立体・アルキメデス立体・TPMS 曲面・押し出した 2D 形状を含むプリミティブ、ノルムを引数に取る `MetricBall` |
-| 演算 | 和・積・差と、その smooth / chamfer / stairs / exponential / column 版、XOR、morph、`MetricBlend` |
+| 演算 | 和・積・差と、その smooth / chamfer / stairs / exponential / column 版、XOR、morph、`MetricBlend`、`SmoothUnionRamp` (幅が向きに沿って変わる滑らかな和) |
 | 変換とモディファイア | 平行移動・回転・拡大縮小・射影・格子変形・スキニング、twist・bend・繰り返し・鏡映と対称折り返し・displacement・shell・IFS |
 | 評価 | 木の評価器、コンパイル済みバイトコード (スカラー / SIMD / BVH)、Cranelift JIT、wgpu による GPU 計算、区間演算、解析的・自動微分の勾配、リプシッツ上界 |
 | シェーダー出力 | GLSL、WGSL、HLSL、Metal (WGSL 出力から naga で変換)、BlinkScript、依存のない Rust ソース |

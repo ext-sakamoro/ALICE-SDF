@@ -274,6 +274,7 @@ pub fn eval_scaled(node: &SdfNode, point: Vec3) -> (f32, f32) {
         | SdfNode::SectionStack { .. }
         | SdfNode::SmoothSectionStack { .. }
         | SdfNode::SmoothBlend { .. }
+        | SdfNode::SmoothUnionRamp { .. }
         | SdfNode::RepeatCells { .. } => (eval(node, point), 1.0),
     }
 }
