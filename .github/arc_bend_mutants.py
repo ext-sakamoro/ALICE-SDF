@@ -7,7 +7,7 @@ import re
 import subprocess
 import sys
 
-TOTAL = 28
+TOTAL = 29
 RUN = ["cargo", "test", "--locked", "--no-fail-fast", "--features", "glsl,hlsl,blinkscript,jit,rust",
        "--test", "test_arc_bend_oracle"]
 ARC, EVAL, SCALED = "src/transforms/arc_bend.rs", "src/eval/mod.rs", "src/eval/scaled.rs"
