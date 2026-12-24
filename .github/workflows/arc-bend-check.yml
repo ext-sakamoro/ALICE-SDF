@@ -1,0 +1,48 @@
+# Temporary: the tests of the arc bend node on every path it supports. Not for main
+name: Arc bend check
+on:
+  push:
+    branches: [wip/20261224-arc-bend-check-2]
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+jobs:
+  cpu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Arc bend tests
+        env:
+          ALICE_SDF_REQUIRE_CXX: "1"
+        run: python3 .github/arc_bend_check.py cpu 28 --need glsl --need hlsl --need blinkscript -- cargo test --locked --no-fail-fast --features glsl,hlsl,blinkscript,jit,rust --test test_arc_bend_oracle -- --nocapture
+      - name: Lints of the library, the tests and the example
+        if: always()
+        run: "cargo clippy --locked --features glsl,hlsl,blinkscript,jit,rust --lib --test test_arc_bend_oracle --example arc_bend -- -D warnings"
+      - name: Example
+        if: always()
+        run: cargo run --locked --example arc_bend
+      - name: Library tests
+        if: always()
+        run: cargo test --locked --no-fail-fast --lib
+      - name: Stored variant indices, node totals and the stack budget
+        if: always()
+        run: cargo test --locked --no-fail-fast --test test_stored_variant_index --test test_evaluator_opcode_parity --test test_eval_stack_budget
+  metal:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Arc bend tests with MSL
+        env:
+          ALICE_SDF_REQUIRE_METAL: "1"
+          ALICE_GPU_SLOT: ci-hosted
+        run: python3 .github/arc_bend_check.py metal 28 --need msl --need wgsl -- cargo test --locked --no-fail-fast --features msl --test test_arc_bend_oracle -- --nocapture
+      - name: Node support table
+        if: always()
+        run: cargo test --locked --no-fail-fast --features jit,msl,rust,glsl,hlsl --test test_node_backend_matrix
