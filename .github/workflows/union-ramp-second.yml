@@ -1,0 +1,31 @@
+# Temporary: runs a second check of the node, writes nothing. Not for main
+name: Union ramp second check
+on:
+  push:
+    branches: [wip/20261224-smooth-union-ramp-second]
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+  ALICE_SDF_REQUIRE_CXX: "1"
+jobs:
+  cpu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: CPU and the texts run as C++
+        run: cargo test --locked --no-fail-fast --features glsl,hlsl,blinkscript --test test_union_ramp_second_oracle -- --nocapture --test-threads=1
+  metal:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      ALICE_SDF_REQUIRE_METAL: "1"
+      ALICE_SDF_REQUIRE_GPU: "1"
+      ALICE_GPU_SLOT: ci-hosted
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: WGSL and MSL
+        run: cargo test --locked --no-fail-fast --features msl,gpu --test test_union_ramp_second_oracle -- --nocapture --test-threads=1
