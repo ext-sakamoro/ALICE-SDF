@@ -236,6 +236,7 @@ fn get_children(node: &SdfNode) -> Vec<&SdfNode> {
         | SdfNode::SdfSkinning { child, .. }
         | SdfNode::GridWarp { child, .. }
         | SdfNode::BellPull { child, .. }
+        | SdfNode::ArcBend { child, .. }
         | SdfNode::Twist { child, .. }
         | SdfNode::Bend { child, .. }
         | SdfNode::RepeatInfinite { child, .. }
@@ -969,6 +970,10 @@ fn replace_child(node: &SdfNode, child_idx: usize, new_child: Arc<SdfNode>) -> S
         SdfNode::BellPull { pull, .. } => SdfNode::BellPull {
             child: new_child,
             pull: *pull,
+        },
+        SdfNode::ArcBend { bend, .. } => SdfNode::ArcBend {
+            child: new_child,
+            bend: *bend,
         },
 
         // ── Single-child modifiers ────────────────────────────────

@@ -589,6 +589,8 @@ fn scale_kind(node: &SdfNode) -> ScaleKind {
         SdfNode::LatticeDeform { .. } => ScaleKind::Lattice,
         SdfNode::GridWarp { .. } => ScaleKind::GridWarp,
         SdfNode::BellPull { .. } => ScaleKind::Times,
+        // NOT FINISHED: the child is forwarded unbent
+        SdfNode::ArcBend { .. } => ScaleKind::Child,
         SdfNode::Sphere { .. }
         | SdfNode::Box3d { .. }
         | SdfNode::Cylinder { .. }
@@ -1807,6 +1809,8 @@ impl<L: ShaderLang> GenericTranspiler<L> {
                 let (x, _) = self.emit_bell_pull_point(pull, point_var, code);
                 self.transpile_rest_inner(child, &x, code)
             }
+            // NOT FINISHED: the child is forwarded unbent
+            SdfNode::ArcBend { child, .. } => self.transpile_rest_inner(child, point_var, code),
             n if crate::diff::node_children(n).is_empty() => Ok(point_var.to_owned()),
             n => Err(format!(
                 "rest point: {} moves points in a way the rest point does not follow",
@@ -3616,6 +3620,7 @@ impl<L: ShaderLang> GenericTranspiler<L> {
             | SdfNode::LatticeDeform { .. }
             | SdfNode::GridWarp { .. }
             | SdfNode::BellPull { .. }
+            | SdfNode::ArcBend { .. }
             | SdfNode::IFS { .. }
             | SdfNode::HeightmapDisplacement { .. }
             | SdfNode::SurfaceRoughness { .. }
@@ -5321,6 +5326,12 @@ impl<L: ShaderLang> GenericTranspiler<L> {
                         out
                     });
                 Some((child, child_point, post))
+            }
+            // NOT FINISHED: the child is forwarded unbent
+            SdfNode::ArcBend { child, .. } => {
+                let post: AfterChild<'n, L> =
+                    Box::new(|_: &mut Self, dc: String, _: &mut String| dc);
+                Some((child, point_var.to_owned(), post))
             }
             SdfNode::IFS {
                 child,

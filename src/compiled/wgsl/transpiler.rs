@@ -719,6 +719,7 @@ impl WgslShader {
             | SdfNode::SdfSkinning { child, .. }
             | SdfNode::GridWarp { child, .. }
             | SdfNode::BellPull { child, .. }
+            | SdfNode::ArcBend { child, .. }
             | SdfNode::Pose { child } => {
                 Self::collect_materials(child, out);
             }
