@@ -39,7 +39,7 @@ impl SdfCategory {
         match self {
             Self::Primitive => 78,
             Self::Operation => 26,
-            Self::Transform => 9,
+            Self::Transform => 10,
             Self::Modifier => 26,
         }
     }
@@ -1450,6 +1450,16 @@ pub enum SdfNode {
         #[serde(deserialize_with = "crate::modifiers::repeat_cells::deserialize_variation")]
         variation: Option<crate::modifiers::CellVariation>,
     },
+    /// The child bent along an arc (see [`crate::transforms::ArcBend`]). The child is unchanged
+    /// behind the start, follows an arc of set length towards one side, and continues straight.
+    /// Appended last (stored indices of earlier variants are fixed).
+    ArcBend {
+        /// Child node
+        child: Arc<Self>,
+        /// The arc (read through `transforms::arc_bend::deserialize_bend`, which checks it again)
+        #[serde(deserialize_with = "crate::transforms::arc_bend::deserialize_bend")]
+        bend: crate::transforms::ArcBend,
+    },
 }
 
 impl SdfNode {
@@ -1573,7 +1583,8 @@ impl SdfNode {
             | Self::LatticeDeform { .. }
             | Self::SdfSkinning { .. }
             | Self::GridWarp { .. }
-            | Self::BellPull { .. } => SdfCategory::Transform,
+            | Self::BellPull { .. }
+            | Self::ArcBend { .. } => SdfCategory::Transform,
 
             // === Modifiers ===
             Self::Twist { .. }
@@ -1714,6 +1725,7 @@ impl SdfNode {
             | Self::SdfSkinning { child, .. }
             | Self::GridWarp { child, .. }
             | Self::BellPull { child, .. }
+            | Self::ArcBend { child, .. }
             | Self::Twist { child, .. }
             | Self::Bend { child, .. }
             | Self::RepeatInfinite { child, .. }
@@ -1818,7 +1830,7 @@ mod tests {
 
     #[test]
     fn test_category_total() {
-        assert_eq!(SdfCategory::total(), 139);
+        assert_eq!(SdfCategory::total(), 140);
     }
 
     #[test]

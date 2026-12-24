@@ -142,6 +142,38 @@ impl SdfNode {
         }
     }
 
+    /// Bend along an arc ([`crate::transforms::ArcBend`]), refused when the child would be cut
+    ///
+    /// Material beyond the arc's centre has no place in the bent shape. `bounds` is the box the child
+    /// is used in, in the child's own coordinates: the child must be proven empty beyond the centre
+    /// inside it. [`Self::arc_bend_cut_at_centre`] accepts the cut. A stored node is not checked for
+    /// this on load.
+    ///
+    /// NOT FINISHED: refuses nothing yet
+    ///
+    /// # Errors
+    ///
+    /// [`crate::transforms::ArcBendError::CutsChild`] when the child is not proven empty there
+    #[inline]
+    pub fn arc_bend(
+        self,
+        bend: crate::transforms::ArcBend,
+        bounds: crate::types::Aabb,
+    ) -> Result<Self, crate::transforms::ArcBendError> {
+        let _ = bounds;
+        Ok(self.arc_bend_cut_at_centre(bend))
+    }
+
+    /// Bend along an arc, cutting away whatever the child has beyond the arc's centre
+    #[must_use]
+    #[inline]
+    pub fn arc_bend_cut_at_centre(self, bend: crate::transforms::ArcBend) -> Self {
+        Self::ArcBend {
+            child: Arc::new(self),
+            bend,
+        }
+    }
+
     /// Domain warp by a grid of affine maps, see [`crate::transforms::GridWarp`]
     #[must_use]
     #[inline]

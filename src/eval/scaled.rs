@@ -162,6 +162,8 @@ pub fn eval_scaled(node: &SdfNode, point: Vec3) -> (f32, f32) {
             let lam = pull.lambda();
             (c / lam, lam * s)
         }
+        // NOT FINISHED: the child is forwarded unbent
+        SdfNode::ArcBend { child, .. } => eval_scaled(child, point),
         SdfNode::Pose { child } | SdfNode::WithMaterial { child, .. } => eval_scaled(child, point),
         SdfNode::Sphere { .. }
         | SdfNode::Box3d { .. }

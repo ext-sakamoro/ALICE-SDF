@@ -240,7 +240,8 @@ fn validate_node_dimensions(node: &SdfNode) -> Result<(), String> {
         | SdfNode::SectionStack { .. }
         | SdfNode::SmoothSectionStack { .. }
         | SdfNode::SmoothBlend { .. }
-        | SdfNode::BellPull { .. } => {}
+        | SdfNode::BellPull { .. }
+        | SdfNode::ArcBend { .. } => {}
     }
     Ok(())
 }

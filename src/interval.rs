@@ -1157,7 +1157,7 @@ pub fn eval_interval(node: &SdfNode, bounds: Vec3Interval) -> Interval {
         // Grid warp: the node is `eval_lipschitz(node)`-Lipschitz everywhere (the warp's computed
         // bound divides the child, the outside extension is 1-Lipschitz), so the box's values lie
         // within the centre's value ± L · half-diagonal.
-        SdfNode::GridWarp { .. } | SdfNode::BellPull { .. } => {
+        SdfNode::GridWarp { .. } | SdfNode::BellPull { .. } | SdfNode::ArcBend { .. } => {
             let c = Vec3::new(
                 bounds.x.lo.midpoint(bounds.x.hi),
                 bounds.y.lo.midpoint(bounds.y.hi),
@@ -1955,6 +1955,8 @@ fn lipschitz_visit(node: &SdfNode) -> LVisit<'_> {
         }
         // Bell pull: the map's slope is at most Λ and the value is divided by Λ
         SdfNode::BellPull { child, .. } => LVisit::One(child, UnLaw::Same),
+        // NOT FINISHED: the child's slope is forwarded without the bend's own bound
+        SdfNode::ArcBend { child, .. } => LVisit::One(child, UnLaw::Same),
         // SDF Skinning: LBS preserves distance (approximately)
         // One affine map: L(child) · ‖A‖ (Frobenius ≥ spectral norm).
         SdfNode::SdfSkinning { child, bones } => match skinning_affine(bones) {
