@@ -332,7 +332,8 @@ pub fn eval_gradient(node: &SdfNode, point: Vec3) -> Vec3 {
         | SdfNode::LatticeDeform { .. }
         | SdfNode::SdfSkinning { .. }
         | SdfNode::GridWarp { .. }
-        | SdfNode::BellPull { .. } => numerical_gradient_of(node, point),
+        | SdfNode::BellPull { .. }
+        | SdfNode::ArcBend { .. } => numerical_gradient_of(node, point),
 
         // === Modifiers with analytic Jacobians ===
         SdfNode::Round { child, .. } => {

@@ -1588,6 +1588,7 @@ impl Compiler {
 
             SdfNode::GridWarp { .. } => self.refuse("GridWarp"),
             SdfNode::BellPull { .. } => self.refuse("BellPull"),
+            SdfNode::ArcBend { .. } => self.refuse("ArcBend"),
 
             SdfNode::SdfSkinning { child, bones } => {
                 // Serialize: [bone_count, (inv_bind_pose[16], current_pose[16], weight) × N]
@@ -1934,7 +1935,9 @@ fn depth_step(node: &SdfNode) -> DepthStep<'_> {
         | SdfNode::SectionStack { .. }
         | SdfNode::SmoothSectionStack { .. } => DepthStep::Leaf,
         // refused by the compiler (no bytecode)
-        SdfNode::GridWarp { .. } | SdfNode::BellPull { .. } => DepthStep::Leaf,
+        SdfNode::GridWarp { .. } | SdfNode::BellPull { .. } | SdfNode::ArcBend { .. } => {
+            DepthStep::Leaf
+        }
         // compiled as a binary operator: inner first, outer second
         SdfNode::MetricBlend { inner, outer, .. } => DepthStep::Two(inner, outer),
     }
@@ -2049,6 +2052,10 @@ fn validate_node(node: &SdfNode) -> Children<'_> {
         // Unsupported: evaluated by `eval` and written by the shader transpilers
         SdfNode::BellPull { .. } => {
             return Children::Refused(CompileError::UnsupportedPrimitive("BellPull".into()));
+        }
+        // Unsupported: evaluated by `eval` and written by the shader transpilers
+        SdfNode::ArcBend { .. } => {
+            return Children::Refused(CompileError::UnsupportedPrimitive("ArcBend".into()));
         }
         // Unsupported: no bytecode law (previously compiled to a silent sphere)
         SdfNode::Terrain { .. } => {
@@ -2347,6 +2354,13 @@ mod tests {
                         0.5,
                     )
                     .expect("one to one"),
+                ),
+            ),
+            (
+                "ArcBend",
+                SdfNode::box3d(0.5, 0.5, 0.5).arc_bend_cut_at_centre(
+                    crate::transforms::ArcBend::new(Vec3::ZERO, Vec3::X, Vec3::Y, 1.0, 0.5)
+                        .expect("a valid arc"),
                 ),
             ),
         ]

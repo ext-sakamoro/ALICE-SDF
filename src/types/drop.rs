@@ -80,6 +80,7 @@ macro_rules! for_each_child {
             | Self::SdfSkinning { child, .. }
             | Self::GridWarp { child, .. }
             | Self::BellPull { child, .. }
+            | Self::ArcBend { child, .. }
             | Self::Round { child, .. }
             | Self::Onion { child, .. }
             | Self::Elongate { child, .. }
