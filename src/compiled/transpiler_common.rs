@@ -491,7 +491,8 @@ enum ScaleKind {
     /// Grid warp: Λ times the child's scale where the child's term gives the value, else 1
     /// (notes: Λ, the box distance e, the value before the box)
     GridWarp,
-    /// The child's scale times the bound variable noted
+    /// The child's scale times the variable or expression noted (bell pull: its bound; arc bend: the
+    /// child's value over the node's)
     Times,
     /// Every other node: 1
     One,
@@ -589,8 +590,7 @@ fn scale_kind(node: &SdfNode) -> ScaleKind {
         SdfNode::LatticeDeform { .. } => ScaleKind::Lattice,
         SdfNode::GridWarp { .. } => ScaleKind::GridWarp,
         SdfNode::BellPull { .. } => ScaleKind::Times,
-        // NOT FINISHED: the child is forwarded unbent
-        SdfNode::ArcBend { .. } => ScaleKind::Child,
+        SdfNode::ArcBend { .. } => ScaleKind::Times,
         SdfNode::Sphere { .. }
         | SdfNode::Box3d { .. }
         | SdfNode::Cylinder { .. }
@@ -1111,6 +1111,25 @@ enum Binary {
     ExpSmoothSubtraction { k: f32 },
 }
 
+/// The names [`GenericTranspiler::emit_arc_bend_point`] leaves for the value law
+struct ArcBendVars {
+    /// The point the child is evaluated at
+    point: String,
+    x: String,
+    y: String,
+    q: String,
+    /// The radius less the distance to the centre line
+    inward: String,
+    /// The depth beyond the end of the arc, and the height there
+    past: String,
+    height: String,
+    /// The height in the piece taken, and the depth inside it (0 in the arc)
+    n: String,
+    depth: String,
+    /// A literal
+    radius: String,
+}
+
 /// The rest of a wrapper's code once its child's value is known ([`GenericTranspiler::wrapper_after_child`])
 type AfterChild<'n, L> =
     Box<dyn FnOnce(&mut GenericTranspiler<L>, String, &mut String) -> String + 'n>;
@@ -1576,6 +1595,140 @@ impl<L: ShaderLang> GenericTranspiler<L> {
         (x, lam)
     }
 
+    /// The arc bend's point computation (shared by the field and the rest point), the arithmetic of
+    /// `ArcBend::place` and `ArcBend::back`
+    fn emit_arc_bend_point(
+        &mut self,
+        bend: &crate::transforms::ArcBend,
+        point_var: &str,
+        code: &mut String,
+    ) -> ArcBendVars {
+        self.ensure_helper("alice_arc_angle");
+        let c = bend.derived();
+        let (k, radius) = (lit(c.curvature), lit(c.radius));
+        let [ex, ey] = c.end.map(lit);
+        let [sin, cos] = c.turn.map(lit);
+        let v3 = |v: glam::Vec3| L::vec3_ctor(&lit(v.x), &lit(v.y), &lit(v.z));
+        let (u, e) = (bend.along(), bend.toward());
+        let dot = |d: &str, v: glam::Vec3| {
+            format!(
+                "{d}.x * {} + {d}.y * {} + {d}.z * {}",
+                lit(v.x),
+                lit(v.y),
+                lit(v.z)
+            )
+        };
+
+        let d = self.next_var();
+        code.push_str(&L::decl_vec3(
+            &d,
+            &format!("{point_var} - {}", v3(bend.start())),
+        ));
+        let mut float = |expr: String| {
+            let name = self.next_var();
+            code.push_str(&L::decl_float(&name, &expr));
+            name
+        };
+        let x = float(dot(&d, u));
+        let y = float(dot(&d, e));
+        let kx = float(format!("{k} * {x}"));
+        let down = float(format!("1.0 - {k} * {y}"));
+        let hi = float(format!("max(abs({kx}), abs({down}))"));
+        let lo = float(format!("min(abs({kx}), abs({down}))"));
+        // 0 only where both are: the divisor is then 1
+        let ratio = float(format!(
+            "{lo} / {}",
+            L::select_expr(&format!("{hi} > 0.0"), &hi, "1.0")
+        ));
+        let q = float(format!("{hi} * sqrt(1.0 + {ratio} * {ratio})"));
+        let inward = float(format!(
+            "{y} * ((2.0 - {k} * {y}) / (1.0 + {q})) - {x} * ({kx} / (1.0 + {q}))"
+        ));
+        let dx = float(format!("{x} - {ex}"));
+        let dy = float(format!("{y} - {ey}"));
+        let past = float(format!("{dx} * {cos} + {dy} * {sin}"));
+        let height = float(format!("{dy} * {cos} - {dx} * {sin}"));
+
+        let (n, depth, point) = (self.next_var(), self.next_var(), self.next_var());
+        code.push_str(&L::decl_mut_float(&n, &inward));
+        code.push_str(&L::decl_mut_float(&depth, "0.0"));
+        code.push_str(&L::decl_mut_vec3(&point, point_var));
+        let moved = |s: &str| {
+            format!(
+                "{point} = {point_var} + {} * ({s} - {x}) + {} * ({n} - {y});",
+                v3(u),
+                v3(e)
+            )
+        };
+        writeln!(
+            code,
+            "    if ({x} <= 0.0 && ({past} < 0.0 || {y} <= {height})) {{ {n} = {y}; {depth} = -{x}; }}\n    else if ({past} >= 0.0) {{ {n} = {height}; {depth} = {past}; {} }}\n    else {{ {} }}",
+            moved(&format!("({} + {past})", lit(bend.length()))),
+            moved(&format!("alice_arc_angle({kx}, {down}) / {k}")),
+        )
+        .unwrap();
+        ArcBendVars {
+            point,
+            x,
+            y,
+            q,
+            inward,
+            past,
+            height,
+            n,
+            depth,
+            radius,
+        }
+    }
+
+    /// The arc bend's value from its child's, the arithmetic of `ArcBend::finish_scaled`; notes the
+    /// scale's ratio
+    fn emit_arc_bend_value(
+        &mut self,
+        bend: &crate::transforms::ArcBend,
+        at: &ArcBendVars,
+        child: &str,
+        code: &mut String,
+    ) -> String {
+        let k = lit(bend.derived().curvature);
+        let ArcBendVars {
+            x,
+            y,
+            q,
+            inward,
+            past,
+            height,
+            n,
+            depth,
+            radius,
+            ..
+        } = at;
+        let mut float = |expr: String| {
+            let name = self.next_var();
+            code.push_str(&L::decl_float(&name, &expr));
+            name
+        };
+        let clear = float(format!("max(max({depth}, -({inward})), 0.0)"));
+        let above = float(format!("{n} - {radius}"));
+        let f = float(format!("max({child}, {above})"));
+        let far = float(format!("{q} / {k}"));
+        let over = float(format!("abs({f}) - {clear}"));
+        let left = float(format!("max({q} - {k} * {clear}, 0.0)"));
+        let v = self.next_var();
+        code.push_str(&L::decl_mut_float(&v, &f));
+        writeln!(
+            code,
+            "    if ({above} >= 0.0) {{ {v} = min({f}, {far}); }}\n    else if ({over} > 0.0) {{ {v} = {clear} + {left} / (1.0 / {over} + {k}); if ({f} < 0.0) {{ {v} = -{v}; }} }}\n    if ({x} <= 0.0 && {past} >= 0.0) {{ {v} = min({v}, max({y}, {height}) - {radius}); }}",
+        )
+        .unwrap();
+        self.note_scale(&[&L::select_expr(
+            &format!("{v} != 0.0 && {f} != 0.0"),
+            &format!("abs({f}) / abs({v})"),
+            "1.0",
+        )]);
+        v
+    }
+
     /// The grid warp's point computation (shared by the field and the rest point): emits `q`, the box
     /// distance and the blended map, and returns the names of (x = M q, e, b, Λ(q), F(q))
     fn emit_grid_warp_point(
@@ -1808,8 +1961,13 @@ impl<L: ShaderLang> GenericTranspiler<L> {
                 let (x, _) = self.emit_bell_pull_point(pull, point_var, code);
                 self.transpile_rest_inner(child, &x, code)
             }
-            // NOT FINISHED: the child is forwarded unbent
-            SdfNode::ArcBend { child, .. } => self.transpile_rest_inner(child, point_var, code),
+            SdfNode::ArcBend { child, bend } => {
+                if bend.is_straight() {
+                    return self.transpile_rest_inner(child, point_var, code);
+                }
+                let at = self.emit_arc_bend_point(bend, point_var, code);
+                self.transpile_rest_inner(child, &at.point, code)
+            }
             n if crate::diff::node_children(n).is_empty() => Ok(point_var.to_owned()),
             n => Err(format!(
                 "rest point: {} moves points in a way the rest point does not follow",
@@ -5288,11 +5446,24 @@ impl<L: ShaderLang> GenericTranspiler<L> {
                     });
                 Some((child, child_point, post))
             }
-            // NOT FINISHED: the child is forwarded unbent
-            SdfNode::ArcBend { child, .. } => {
+            SdfNode::ArcBend { child, bend } => {
+                // `transforms::arc_bend`: the child at the unbent point, then the value law. The
+                // point's place is computed once here; the CPU computes it twice, the same way
+                if bend.is_straight() {
+                    let post: AfterChild<'n, L> =
+                        Box::new(|this: &mut Self, dc: String, _: &mut String| {
+                            this.note_scale(&["1.0"]);
+                            dc
+                        });
+                    return Some((child, point_var.to_owned(), post));
+                }
+                let at = self.emit_arc_bend_point(bend, point_var, code);
+                let child_point = at.point.clone();
                 let post: AfterChild<'n, L> =
-                    Box::new(|_: &mut Self, dc: String, _: &mut String| dc);
-                Some((child, point_var.to_owned(), post))
+                    Box::new(move |this: &mut Self, dc: String, code: &mut String| {
+                        this.emit_arc_bend_value(bend, &at, &dc, code)
+                    });
+                Some((child, child_point, post))
             }
             SdfNode::IFS {
                 child,

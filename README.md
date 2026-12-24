@@ -144,7 +144,7 @@ needs, is listed in [`docs/MODULES.md`](docs/MODULES.md). API details are on
 |------|-----------|
 | Shapes | primitives including Platonic and Archimedean solids, TPMS surfaces and extruded 2D shapes; `MetricBall`, whose norm is a parameter |
 | Operations | union, intersection, subtraction and their smooth, chamfer, stairs, exponential and column variants; XOR, morph; `MetricBlend` |
-| Transforms and modifiers | translate, rotate, scale, projective, lattice deformation, skinning; twist, bend, repetition, mirror and symmetry folds, displacement, shell, IFS |
+| Transforms and modifiers | translate, rotate, scale, projective, lattice deformation, skinning, bend along an arc; twist, bend, repetition, mirror and symmetry folds, displacement, shell, IFS |
 | Evaluation | tree evaluator, compiled bytecode (scalar, SIMD, BVH), Cranelift JIT, GPU compute through wgpu; interval arithmetic, analytic and automatic gradients, Lipschitz bounds |
 | Shader output | GLSL, WGSL, HLSL, Metal (from the WGSL output through naga), BlinkScript, and dependency-free Rust source |
 | Meshing | marching cubes (uniform, adaptive, GPU), dual contouring, decimation, LOD chains, manifold repair, UV unwrap, meshlets, meshopt-compatible codecs |

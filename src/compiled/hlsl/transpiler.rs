@@ -167,6 +167,7 @@ impl ShaderLang for HlslLang {
             n if n.starts_with("alice_smin_") => crate::operations::smooth_blend_helper_hlsl(n),
             "quat_rotate" => Some(HELPER_QUAT_ROTATE),
             "alice_atan2" => Some(HELPER_ALICE_ATAN2),
+            "alice_arc_angle" => Some(HELPER_ALICE_ARC_ANGLE),
             "hash_noise" => Some(HELPER_HASH_NOISE),
             "taper_bound" => Some(HELPER_TAPER_BOUND),
             "perlin_noise" => Some(HELPER_PERLIN_NOISE),
@@ -787,6 +788,27 @@ const HELPER_ALICE_ATAN2: &str = r"float alice_atan2(float y, float x) {
     precise float r = atan2(y, x);
     r = (x == 0.0) ? (sy ? -1.5707964 : 1.5707964) : r;
     r = (y == 0.0) ? (sx ? (sy ? -3.1415927 : 3.1415927) : y) : r;
+    return r;
+}
+";
+
+/// The arc bend's angle round its centre (see the GLSL twin).
+const HELPER_ALICE_ARC_ANGLE: &str = r"float alice_arc_angle(float x, float c) {
+    precise float a = abs(c);
+    precise float hi = max(x, a);
+    precise float t = min(x, a) / ((hi > 0.0) ? hi : 1.0);
+    precise float s = t;
+    precise float base = 0.0;
+    precise float low = 0.0;
+    if (t >= 0.6875) { s = (t - 1.0) / (t + 1.0); base = 0.78539812565; low = 3.7748947079e-8; }
+    else if (t >= 0.4375) { s = (2.0 * t - 1.0) / (2.0 + t); base = 0.4636476040; low = 5.012158244e-9; }
+    precise float z = s * s;
+    precise float w = z * z;
+    precise float odd = z * (0.33333328366 + w * (0.14253635705 + w * 0.061687607318));
+    precise float even = w * (-0.19999158382 + w * -0.10648017377);
+    precise float r = base - ((s * (odd + even) - low) - s);
+    if (x > a) { r = (c < 0.0) ? (1.5707964 + r) : (1.5707964 - r); }
+    else if (c < 0.0) { r = 3.1415927 - r; }
     return r;
 }
 ";

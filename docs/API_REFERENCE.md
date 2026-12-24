@@ -141,6 +141,8 @@ All primitives return `SdfNode` and can be chained with operations, transforms, 
 | `node.rotate_euler(rx, ry, rz)` | `f32, f32, f32` | Rotation by Euler angles (radians) |
 | `node.scale(factor)` | `f32` | Uniform scale |
 | `node.scale_xyz(x, y, z)` | `f32, f32, f32` | Non-uniform scale |
+| `node.arc_bend(bend, bounds)` | `ArcBend, Aabb` | Bend along an arc of set length; `Err` unless the child is proven to stay short of the arc's centre inside `bounds` |
+| `node.arc_bend_cut_at_centre(bend)` | `ArcBend` | The same without the proof: whatever lies beyond the centre is cut |
 
 ---
 

@@ -72,6 +72,7 @@ path src/primitives/smooth_section_stack.rs
 path src/primitives/stairs.rs
 path src/provenance.rs
 path src/semantics.rs
+path src/transforms/arc_bend.rs
 path src/transforms/bell_pull.rs
 path src/transforms/grid_warp.rs
 path src/transforms/lattice.rs

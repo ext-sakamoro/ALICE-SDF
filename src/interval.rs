@@ -1154,6 +1154,7 @@ pub fn eval_interval(node: &SdfNode, bounds: Vec3Interval) -> Interval {
                 Interval::EVERYTHING
             }
         }
+        SdfNode::ArcBend { child, bend } if bend.is_straight() => eval_interval(child, bounds),
         // Grid warp: the node is `eval_lipschitz(node)`-Lipschitz everywhere (the warp's computed
         // bound divides the child, the outside extension is 1-Lipschitz), so the box's values lie
         // within the centre's value ± L · half-diagonal.
@@ -1170,9 +1171,17 @@ pub fn eval_interval(node: &SdfNode, bounds: Vec3Interval) -> Interval {
                     bounds.z.hi - bounds.z.lo,
                 )
                 .length();
+            if matches!(node, SdfNode::ArcBend { .. }) && !r.is_finite() {
+                return Interval::EVERYTHING;
+            }
             let v = crate::eval::eval(node, c);
             let l = eval_lipschitz(node);
-            Interval::new(v - l * r, v + l * r)
+            let mut reach = l * r;
+            if let SdfNode::ArcBend { bend, .. } = node {
+                // the arc's own rounding, larger than a unit in the last place of the value
+                reach += bend.rounding(c, r) + 4.0 * f32::EPSILON * v.abs().law_min(f32::MAX);
+            }
+            Interval::new(v - reach, v + reach)
         }
         // LBS with fixed bones is one affine map q = A p + b (Σ w_i · bind_i ·
         // current_i / Σ w); push the box through it exactly (`affine_map`).
@@ -1955,8 +1964,16 @@ fn lipschitz_visit(node: &SdfNode) -> LVisit<'_> {
         }
         // Bell pull: the map's slope is at most Λ and the value is divided by Λ
         SdfNode::BellPull { child, .. } => LVisit::One(child, UnLaw::Same),
-        // NOT FINISHED: the child's slope is forwarded without the bend's own bound
-        SdfNode::ArcBend { child, .. } => LVisit::One(child, UnLaw::Same),
+        // Arc bend: the value law has slope 1 of its own over a child of slope at most 1 (see
+        // `transforms::arc_bend`); angle 0 is the child
+        SdfNode::ArcBend { child, bend } => LVisit::One(
+            child,
+            if bend.is_straight() {
+                UnLaw::Same
+            } else {
+                UnLaw::GridWarp(0.0)
+            },
+        ),
         // SDF Skinning: LBS preserves distance (approximately)
         // One affine map: L(child) · ‖A‖ (Frobenius ≥ spectral norm).
         SdfNode::SdfSkinning { child, bones } => match skinning_affine(bones) {
@@ -2098,7 +2115,7 @@ enum UnLaw {
     MulDiv(f32, f32),
     /// `c + l`
     Add(f32),
-    /// `max(l, 1) + (Λ − 1)` (the grid warp's computed bound Λ, minus 1)
+    /// `max(l, 1) + (Λ − 1)` (the grid warp's computed bound Λ, minus 1; 0 for the arc bend)
     GridWarp(f32),
 }
 

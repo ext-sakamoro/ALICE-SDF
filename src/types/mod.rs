@@ -1450,8 +1450,11 @@ pub enum SdfNode {
         #[serde(deserialize_with = "crate::modifiers::repeat_cells::deserialize_variation")]
         variation: Option<crate::modifiers::CellVariation>,
     },
-    /// The child bent along an arc (see [`crate::transforms::ArcBend`]). The child is unchanged
-    /// behind the start, follows an arc of set length towards one side, and continues straight.
+    /// Bends the child along an arc (see [`crate::transforms::ArcBend`]). The child is unchanged
+    /// behind `start`, follows an arc of length `length` that turns by `angle` towards `toward`, and
+    /// continues straight. The line through `start` keeps its length. The value is at most the
+    /// distance to the bent shape, for a child whose value is. Material beyond the arc's centre is
+    /// cut: [`Self::arc_bend`] refuses a child that has any, a stored node is not checked for it.
     /// Appended last (stored indices of earlier variants are fixed).
     ArcBend {
         /// Child node

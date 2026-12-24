@@ -149,7 +149,8 @@ impl SdfNode {
     /// inside it. [`Self::arc_bend_cut_at_centre`] accepts the cut. A stored node is not checked for
     /// this on load.
     ///
-    /// NOT FINISHED: refuses nothing yet
+    /// The proof halves the box and reads the child's interval over the parts. A child without a
+    /// usable interval is refused.
     ///
     /// # Errors
     ///
@@ -160,14 +161,22 @@ impl SdfNode {
         bend: crate::transforms::ArcBend,
         bounds: crate::types::Aabb,
     ) -> Result<Self, crate::transforms::ArcBendError> {
-        let _ = bounds;
-        Ok(self.arc_bend_cut_at_centre(bend))
+        if bend.clears_centre(&self, bounds) {
+            Ok(self.arc_bend_cut_at_centre(bend))
+        } else {
+            Err(crate::transforms::ArcBendError::CutsChild)
+        }
     }
 
     /// Bend along an arc, cutting away whatever the child has beyond the arc's centre
+    ///
+    /// Angle 0 returns the child itself.
     #[must_use]
     #[inline]
     pub fn arc_bend_cut_at_centre(self, bend: crate::transforms::ArcBend) -> Self {
+        if bend.is_straight() {
+            return self;
+        }
         Self::ArcBend {
             child: Arc::new(self),
             bend,
