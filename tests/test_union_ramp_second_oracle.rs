@@ -388,12 +388,14 @@ fn rules(scene: &Scene, p: V, at: &At) -> [bool; 9] {
     ]
 }
 
-fn check(path: &str, scenes: &[Scene], jobs: &[Job], run: Run) {
+/// What failed, or nothing; the caller goes on with the next path and fails at the end
+#[must_use]
+fn check(path: &str, scenes: &[Scene], jobs: &[Job], run: Run) -> Option<String> {
     let values = match run {
         Run::Values(v) => v,
         Run::Skipped(why) => {
             println!("{path}: NOT RUN, {why}");
-            return;
+            return None;
         }
     };
     assert_eq!(values.len(), jobs.len(), "{path}: one value per point");
@@ -432,7 +434,7 @@ fn check(path: &str, scenes: &[Scene], jobs: &[Job], run: Run) {
         met.iter().all(|n| *n >= LEAST_POINTS),
         "{path}: rules {met:?}"
     );
-    assert_eq!(failed, 0, "{path}: first {first}");
+    (failed > 0).then(|| format!("{path}: {failed} failed, first {first}"))
 }
 
 #[test]
@@ -441,32 +443,34 @@ fn the_value_in_every_language() {
     let jobs = jobs(&scenes);
     let trees: Vec<SdfNode> = scenes.iter().map(Scene::node).collect();
     let values = jobs.iter().map(|(i, p)| eval(&trees[*i], *p)).collect();
-    check("eval", &scenes, &jobs, Run::Values(values));
+    let mut wrong = vec![check("eval", &scenes, &jobs, Run::Values(values))];
     #[cfg(feature = "glsl")]
-    check(
+    wrong.push(check(
         "glsl",
         &scenes,
         &jobs,
         field_shaders::glsl("ramp2_glsl", &trees, &jobs),
-    );
+    ));
     #[cfg(feature = "hlsl")]
-    check(
+    wrong.push(check(
         "hlsl",
         &scenes,
         &jobs,
         field_shaders::hlsl("ramp2_hlsl", &trees, &jobs),
-    );
+    ));
     #[cfg(feature = "blinkscript")]
-    check(
+    wrong.push(check(
         "blinkscript",
         &scenes,
         &jobs,
         field_shaders::blinkscript("ramp2_blink", &trees, &jobs),
-    );
+    ));
     #[cfg(feature = "gpu")]
-    check("wgsl", &scenes, &jobs, field_shaders::wgsl(&trees, &jobs));
+    wrong.push(check("wgsl", &scenes, &jobs, field_shaders::wgsl(&trees, &jobs)));
     #[cfg(all(feature = "msl", target_os = "macos"))]
-    check("msl", &scenes, &jobs, field_shaders::msl(&trees, &jobs));
+    wrong.push(check("msl", &scenes, &jobs, field_shaders::msl(&trees, &jobs)));
+    let wrong: Vec<String> = wrong.drain(..).flatten().collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// The reference against points known without it, and against the law as it is usually written
@@ -925,11 +929,9 @@ fn laws_out_of_range_are_refused() {
 
 /// Where the second child is the nearer one only before it is moved, the first one is drawn
 #[test]
-fn material_and_rest_point_follow_the_moved_child() {
-    use alice_sdf::transforms::ArcBend;
+fn the_material_follows_the_moved_child() {
     let mut rng = Rng(0x31);
-    let (mut compared, mut moved, mut rest_moved) = (0, 0, 0);
-    let mut shader_points: Vec<(SdfNode, Vec<(Vec3, Vec3)>)> = Vec::new();
+    let (mut compared, mut moved) = (0, 0);
     for (i, mut scene) in some_scenes(20, 0x4242_4242).into_iter().enumerate() {
         scene.law.share = 1.0;
         let tree = node(
@@ -938,11 +940,6 @@ fn material_and_rest_point_follow_the_moved_child() {
             &scene.law,
         )
         .expect("in range");
-        // a bent second child: its rest point is not the point itself
-        let bend = ArcBend::new(Vec3::splat(-1.5), Vec3::X, Vec3::Y, 4.0, 0.8).expect("in range");
-        let rod = SdfNode::sphere(0.5).arc_bend_cut_at_centre(bend);
-        let bent = node(scene.a.node(), rod.clone(), &scene.law).expect("in range");
-        let mut kept = Vec::new();
         for _ in 0..3000 {
             let p = rng.point(1.0);
             let q = wide(p);
@@ -954,38 +951,67 @@ fn material_and_rest_point_follow_the_moved_child() {
                 compared += 1;
                 moved += usize::from(b < a && a < b + s);
             }
-            let b = f64::from(eval(&rod, p));
-            if (a - b - s).abs() > 1e-4 {
-                let of_rod = eval_rest_point(&rod, p).expect("the bend is followed");
-                let want = if a < b + s { p } else { of_rod };
-                let got = eval_rest_point(&bent, p).expect("both children are followed");
-                assert!(
-                    (got - want).length() < 1e-6,
-                    "scene {i}, {p:?}: rest {got:?}, {want:?}"
-                );
-                if b < a && a < b + s && (of_rod - p).length() > 0.05 {
-                    rest_moved += 1;
-                }
-                if (of_rod - p).length() > 0.05 && kept.len() < 600 {
-                    kept.push((p, want));
-                }
+        }
+    }
+    println!("material: {compared} compared, {moved} where the move decides");
+    assert!(compared > 10_000 && moved >= LEAST_POINTS);
+}
+
+/// A tree and its points with the rest point each has to have
+type RestPoints = (SdfNode, Vec<(Vec3, Vec3)>);
+
+/// Trees with a bent second child, whose rest point is not the point itself; the number of points
+/// where the move decides. At most `most` points of a tree
+fn rest_points(most: usize) -> (Vec<RestPoints>, usize) {
+    use alice_sdf::transforms::ArcBend;
+    let mut rng = Rng(0x32);
+    let mut moved = 0;
+    let mut trees = Vec::new();
+    for mut scene in some_scenes(20, 0x4242_4242) {
+        scene.law.share = 1.0;
+        let bend = ArcBend::new(Vec3::splat(-1.5), Vec3::X, Vec3::Y, 4.0, 0.8).expect("in range");
+        let rod = SdfNode::sphere(0.5).arc_bend_cut_at_centre(bend);
+        let bent = node(scene.a.node(), rod.clone(), &scene.law).expect("in range");
+        let mut kept = Vec::new();
+        for _ in 0..3000 {
+            let p = rng.point(1.0);
+            let q = wide(p);
+            let (a, b) = (scene.a.value(q), f64::from(eval(&rod, p)));
+            let s = scene.law.at(a, b, q).shift;
+            let of_rod = eval_rest_point(&rod, p).expect("the bend is followed");
+            if kept.len() < most && (a - b - s).abs() > 1e-4 && (of_rod - p).length() > 0.05 {
+                kept.push((p, if a < b + s { p } else { of_rod }));
+                moved += usize::from(b < a && a < b + s);
             }
         }
-        shader_points.push((bent, kept));
+        trees.push((bent, kept));
     }
-    println!(
-        "material: {compared} compared, {moved} where the move decides; rest point {rest_moved}"
-    );
-    assert!(compared > 10_000 && moved >= LEAST_POINTS && rest_moved >= LEAST_POINTS);
-    #[cfg(feature = "gpu")]
-    wgsl_rest_point(&shader_points);
-    #[cfg(not(feature = "gpu"))]
-    drop(shader_points);
+    (trees, moved)
+}
+
+#[test]
+fn the_rest_point_follows_the_moved_child() {
+    let (trees, moved) = rest_points(3000);
+    let mut compared = 0;
+    for (i, (tree, points)) in trees.iter().enumerate() {
+        for (p, want) in points {
+            let got = eval_rest_point(tree, *p).expect("both children are followed");
+            assert!(
+                (got - *want).length() < 1e-6,
+                "tree {i}, {p:?}: rest {got:?}, {want:?}"
+            );
+            compared += 1;
+        }
+    }
+    println!("rest point: {compared} compared, {moved} where the move decides");
+    assert!(compared > 10_000 && moved >= LEAST_POINTS);
 }
 
 #[cfg(feature = "gpu")]
-fn wgsl_rest_point(trees: &[(SdfNode, Vec<(Vec3, Vec3)>)]) {
+#[test]
+fn the_wgsl_rest_point_follows_the_moved_child() {
     use alice_sdf::compiled::{GpuError, GpuEvaluator, TranspileMode, WgslShader};
+    let (trees, moved) = rest_points(600);
     let mut compared = 0;
     for (i, (tree, points)) in trees.iter().enumerate() {
         let shader = WgslShader::transpile_with_rest_point(tree, TranspileMode::Hardcoded)
@@ -1021,7 +1047,7 @@ fn wgsl_rest_point(trees: &[(SdfNode, Vec<(Vec3, Vec3)>)]) {
         }
     }
     println!("wgsl rest point: {compared} compared, 0 failed");
-    assert!(compared > 10_000);
+    assert!(compared > 10_000 && moved >= LEAST_POINTS);
 }
 
 #[test]
