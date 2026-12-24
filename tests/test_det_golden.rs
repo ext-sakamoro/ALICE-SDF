@@ -940,6 +940,10 @@ const GOLDEN: &[(&str, &str)] = &[
         "7b73b19c40cdace128e3d373bb8a334e072dcb464955818748b3fbcda0422c75",
     ),
     (
+        "arc_bend",
+        "c55ac784c3b831dd10d196de63d167d4b30205c19653798cb71544bb842f3fd3",
+    ),
+    (
         "nan_union",
         "08d0aee508233868e9729276f6c8f3c2885bef383687240625dc81df8770be15",
     ),

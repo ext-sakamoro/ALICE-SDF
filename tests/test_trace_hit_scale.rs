@@ -221,13 +221,14 @@ fn every_ray_the_shape_meets_is_hit_where_it_meets_it() {
 fn the_value_is_eval_bit_for_bit_and_the_scale_is_one_without_a_local_factor() {
     // d must be `eval` exactly on every tree (the step and every golden built on it stay), and a
     // tree with no node that divides or multiplies by a local factor (grid warp, non-uniform
-    // scale, lattice deform, projective transform) must have s = 1 (its hit test is unchanged).
+    // scale, lattice deform, projective transform, bell pull, arc bend) must have s = 1 (its hit test is unchanged).
     let factor = |name: &str| {
         name.starts_with("scale_xyz")
             || name.starts_with("projective")
             || name.starts_with("lattice")
             || name.starts_with("grid_warp")
             || name.starts_with("bell_pull")
+            || name.starts_with("arc_bend")
     };
     let mut trees = common::corpus::corpus();
     trees.push((

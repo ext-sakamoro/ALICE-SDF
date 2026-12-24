@@ -3412,9 +3412,13 @@ fn alembic_without_identifier_is_missing_and_a_malformed_archive_unreadable() {
 // paint tool would write it (no identifier), and the heightmap writer's output for it:
 //   heightmap_plain.png    34151b0d0efbd9f7fa65ccc76299d474e00ad48ddfe2b40ecfed7916f0db8098
 //   heightmap_plain.jpg    3b8303187e7a141798d8c3a8c72b26da9795da077b87fcc00856a717afc7dbcd
-//   heightmap_stamped.png  95b00f67ee9e31086ace7bf2119b3937780dfb9ac75c56e32b3f4b2b73375e3a
+//   heightmap_stamped.png  ce924c735c338647f4b885e8c0e84639562f271061ee9d919921570a67c3a553
 //                          Heightmap::from_image_bytes(plain.png, &HeightmapImageConfig::new(
 //                          40.0, 16.0, 12.0)).to_png(..) (16-bit grey, the identifier in tEXt)
+//   heightmap_stamped_443238e4.png
+//                          95b00f67ee9e31086ace7bf2119b3937780dfb9ac75c56e32b3f4b2b73375e3a
+//                          the same written by the build whose identifier was 443238e4… (before
+//                          the arc bend), read as VerifiedPrevious: only a golden row was added
 //   heightmap_stamped_d7389231.png
 //                          326570f12b9b9763e85ab9e0950ef00e287a998ea59b3c428b6d5fc2874aeefd
 //                          the same written by the build whose identifier was d7389231… (before
@@ -3580,10 +3584,30 @@ fn heightmap_images_carry_and_check_the_identifier() {
     std::fs::remove_file(&path).ok();
     assert_eq!(pinned.heights, back.heights);
 
-    // no earlier identifier names this build's bits (the repeat_finite fix moved golden rows)
-    assert!(alice_sdf::PREVIOUS_SDF_SEMANTICS_IDS.is_empty());
+    // the same image written under 443238e4… (before the arc bend, which only added a golden row)
+    // reads as VerifiedPrevious, to the same heights
+    let id_443238e4: [u8; 32] = core::array::from_fn(|i| {
+        u8::from_str_radix(
+            &"443238e4a561285522719dad6a7cec11e988f39406108593c375cd5762cb133d"[2 * i..2 * i + 2],
+            16,
+        )
+        .unwrap()
+    });
+    assert_eq!(alice_sdf::PREVIOUS_SDF_SEMANTICS_IDS, &[id_443238e4]);
+    let kept = std::fs::read(fixture("heightmap_stamped_443238e4.png")).unwrap();
+    assert!(provenance::from_bytes(&kept)
+        .unwrap()
+        .is_written_under(&Provenance::new(id_443238e4)));
+    let (kept_hm, kept_status) = Heightmap::from_image_bytes(&kept, &cfg)
+        .unwrap()
+        .into_parts();
+    assert_eq!(
+        kept_status,
+        StoredSemantics::VerifiedPrevious(Provenance::new(id_443238e4))
+    );
+    assert_eq!(kept_hm.heights, back.heights);
 
-    // the same image written under the identifiers before it is refused, naming the identifier it
+    // the same image written under the identifiers before that is refused, naming the identifier it
     // carries: the repeat_finite fix moved three golden rows, so none of them names this build's
     // bits (d7389231… after the cell repetition, db7ff4a4… after the bell pull, dca9b092… after
     // the heightmap face blend, d2d2f0df… after the smooth blends, 72277bd6… before them, 0f6ffc20… before the lofts

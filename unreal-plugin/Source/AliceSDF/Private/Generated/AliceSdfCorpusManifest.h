@@ -8,8 +8,8 @@
 
 #include "CoreMinimal.h"
 
-#define ALICE_SDF_CORPUS_COUNT 173
-#define ALICE_SDF_CORPUS_SHADER_COUNT 173
+#define ALICE_SDF_CORPUS_COUNT 174
+#define ALICE_SDF_CORPUS_SHADER_COUNT 174
 #define ALICE_SDF_CORPUS_GRID_POINTS 577
 #define ALICE_SDF_CORPUS_RANDOM_POINTS 512
 
@@ -187,6 +187,7 @@ static const TCHAR* const GAliceSdfCorpusNames[ALICE_SDF_CORPUS_COUNT] = {
 	TEXT("terrain"),
 	TEXT("heightmap_displacement"),
 	TEXT("nested"),
+	TEXT("arc_bend"),
 };
 
 // Whether CompiledSdf::try_compile accepts the node (alice_sdf_compile).
@@ -364,6 +365,7 @@ static const bool GAliceSdfCorpusCompilable[ALICE_SDF_CORPUS_COUNT] = {
 	false, // terrain
 	true, // heightmap_displacement
 	true, // nested
+	false, // arc_bend
 };
 
 static const TCHAR* const GAliceSdfCorpusShaderNames[ALICE_SDF_CORPUS_SHADER_COUNT] = {
@@ -540,4 +542,5 @@ static const TCHAR* const GAliceSdfCorpusShaderNames[ALICE_SDF_CORPUS_SHADER_COU
 	TEXT("terrain"),
 	TEXT("heightmap_displacement"),
 	TEXT("nested"),
+	TEXT("arc_bend"),
 };

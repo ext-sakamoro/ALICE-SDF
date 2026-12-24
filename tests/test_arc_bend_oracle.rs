@@ -12,7 +12,7 @@
 //! | O4 | value against the closed-form distance, also round the arc's centre | never larger |
 //! | O5 | value inside the shape's reach | the distance itself on the outer side and deep in the straight parts, `q D / (1 + κ D)` on the inner side |
 //! | O6 | pairs of points across every seam | the value changes at most by their distance |
-//! | O7 | angle 0 | the child, bit for bit |
+//! | O7 | angle 0, also stored and read by every path | the child, bit for bit |
 //! | O8 | behind the start | the child, bit for bit |
 //! | O9 | interval of a box | contains the surface it crosses, width bounded |
 //! | O10 | each shader language | O1 to O3 again, points at and beyond a quarter turn |
@@ -1282,6 +1282,13 @@ fn refusals() -> Vec<Refusal> {
     out.push((o, x, y, -1.0, 0.5, E::Length));
     out.push((o, x, y, 1.0, -0.5, E::Angle));
     out.push((o, x, y, 1.0, 3.2, E::Angle));
+    // beyond 1e30
+    out.push((Vec3::new(0.0, 0.0, 2e30), x, y, 1.0, 0.5, E::Start));
+    out.push((Vec3::new(-2e30, 0.0, 0.0), x, y, 1.0, 0.5, E::Start));
+    out.push((o, x, y, 2e30, 0.5, E::Length));
+    // the radius is 1e31, and 1e-7
+    out.push((o, x, y, 1.0, 1e-31, E::Curvature));
+    out.push((o, x, y, 1e-7, 1.0, E::Curvature));
     // the curvature is not a normal f32 (1e-40), and it overflows (3e39)
     out.push((o, x, y, 1e10, 1e-30, E::Curvature));
     out.push((o, x, y, 1e-39, 3.0, E::Curvature));
@@ -1299,7 +1306,219 @@ fn a_parameter_out_of_range_is_refused_by_name() {
             )
         });
     }
-    tally.finish("refusals", 25);
+    tally.finish("refusals", 30);
+}
+
+/// The children of the two tests below: distances every path has
+fn plain_children() -> Vec<SdfNode> {
+    let turn = Quat::from_euler(glam::EulerRot::XYZ, 0.3, -0.5, 0.9);
+    vec![
+        SdfNode::sphere(0.4),
+        SdfNode::box3d(0.8, 0.3, 0.5)
+            .rotate(turn)
+            .translate(0.3, -0.2, 0.1),
+    ]
+}
+
+/// At the ends of the accepted range no step overflows into a value that is not a number, at points
+/// as far away as the range goes
+#[test]
+fn the_ends_of_the_range_give_numbers() {
+    const FAR: f32 = 1e30;
+    let mut trees = Vec::new();
+    // radius 1e30, 1e-6 and 1, the last from a length and an angle that are both 1e-30
+    let arcs = [
+        (FAR, 1.0),
+        (FAR, 3.1),
+        (1.0, 1e-30),
+        (1e-6, 1.0),
+        (4e-6, 3.1),
+        (1e-30, 1e-30),
+    ];
+    for (length, angle) in arcs {
+        for at in [-FAR, 0.0, FAR] {
+            let bend = ArcBend::new(Vec3::new(at, -at, at), Vec3::X, Vec3::Y, length, angle)
+                .unwrap_or_else(|e| {
+                    panic!("start {at:e}, length {length:e}, angle {angle:e}: {e}")
+                });
+            for child in plain_children() {
+                trees.push(child.arc_bend_cut_at_centre(bend));
+            }
+        }
+    }
+    let ends = [-FAR, -1.0, 0.0, 1e-6, FAR];
+    let mut points = Vec::new();
+    for x in ends {
+        for y in ends {
+            points.extend(ends.map(|z| Vec3::new(x, y, z)));
+        }
+    }
+    let jobs: Vec<Job> = (0..trees.len())
+        .flat_map(|t| points.iter().map(move |p| (t, *p)))
+        .collect();
+    let least = jobs.len();
+    assert_eq!(least, 6 * 3 * 2 * 125);
+
+    let mut tally = Tally::default();
+    for (t, p) in &jobs {
+        let (v, scale) = eval_scaled(&trees[*t], *p);
+        let i = eval_interval(&trees[*t], Vec3Interval::from_bounds(*p, *p));
+        let holds = i.lo <= v && v <= i.hi;
+        tally.check(!v.is_nan() && scale.is_finite() && holds, || {
+            format!(
+                "tree {t}, {p:?}: {v:e} x {scale:e} in {:e} to {:e}",
+                i.lo, i.hi
+            )
+        });
+    }
+    tally.finish("range, eval", least);
+    let check = |path: &str, run: Run| match run {
+        Run::Values(values) => {
+            assert_eq!(values.len(), jobs.len(), "{path}");
+            let mut tally = Tally::default();
+            for ((t, p), v) in jobs.iter().zip(values) {
+                tally.check(!v.is_nan(), || format!("tree {t}, {p:?}: {v:e}"));
+            }
+            tally.finish(&format!("range, {path}"), least);
+        }
+        Run::Skipped(why) => println!("range, {path}: NOT RUN, {why}"),
+    };
+    #[cfg(feature = "glsl")]
+    check("glsl", field_shaders::glsl("arc_ends", &trees, &jobs));
+    #[cfg(feature = "hlsl")]
+    check("hlsl", field_shaders::hlsl("arc_ends", &trees, &jobs));
+    let _ = check;
+}
+
+/// A stored angle of 0 is the child in every path that reads a stored tree, bit for bit
+#[test]
+fn a_stored_angle_of_zero_is_the_child_in_every_language() {
+    let case = &cases()[1];
+    let children = plain_children();
+    let n = children.len();
+    let bent: Vec<SdfNode> = children
+        .iter()
+        .map(|c| c.clone().arc_bend_cut_at_centre(case.bend()))
+        .collect();
+    let mut trees: Vec<SdfNode> = bent
+        .iter()
+        .map(|b| {
+            let text = with_field(b, "angle", serde_json::json!(0.0));
+            serde_json::from_str(&text).expect("angle 0 loads")
+        })
+        .collect();
+    trees.extend(children);
+    let mut rng = Rng(0x0a);
+    let points: Vec<Vec3> = (0..300)
+        .map(|_| (rng.direction() * rng.within(0.0, 2.0)).as_vec3())
+        .collect();
+    let jobs: Vec<Job> = (0..trees.len())
+        .flat_map(|t| points.iter().map(move |p| (t, *p)))
+        .collect();
+    // the bend moves these children, so a path that kept the stored one would show
+    for (b, child) in bent.iter().zip(&trees[n..]) {
+        let moved = points.iter().filter(|p| eval(b, **p) != eval(child, **p));
+        assert!(moved.count() > 100, "the bend changes nothing here");
+    }
+    let check = |path: &str, run: Run| match run {
+        Run::Values(values) => {
+            // the first half of the jobs is the stored trees, the second the children
+            let (of_stored, of_child) = values.split_at(values.len() / 2);
+            assert_eq!(of_stored.len() % (n * points.len()), 0, "{path}");
+            let mut tally = Tally::default();
+            for (i, (a, b)) in of_stored.iter().zip(of_child).enumerate() {
+                tally.check(a.to_bits() == b.to_bits(), || {
+                    format!("value {i}: {a:e}, the child {b:e}")
+                });
+            }
+            tally.finish(&format!("stored 0, {path}"), n * points.len());
+        }
+        Run::Skipped(why) => println!("stored 0, {path}: NOT RUN, {why}"),
+    };
+    let each =
+        |f: &dyn Fn(usize, Vec3) -> f32| Run::Values(jobs.iter().map(|j| f(j.0, j.1)).collect());
+
+    check("eval", each(&|t, p| eval(&trees[t], p)));
+    let compiled: Vec<CompiledSdf> = trees
+        .iter()
+        .map(|t| CompiledSdf::try_compile(t).unwrap_or_else(|e| panic!("bytecode: {e}")))
+        .collect();
+    let run = each(&|t, p| alice_sdf::compiled::eval_compiled(&compiled[t], p));
+    check("bytecode", run);
+    #[cfg(feature = "jit")]
+    {
+        use alice_sdf::compiled::jit::JitCompiledSdf;
+        let compiled: Vec<JitCompiledSdf> = trees
+            .iter()
+            .map(|t| JitCompiledSdf::compile(t).unwrap_or_else(|e| panic!("jit: {e}")))
+            .collect();
+        check("jit", each(&|t, p| compiled[t].eval(p)));
+    }
+    #[cfg(feature = "rust")]
+    {
+        use alice_sdf::compiled::RustSource;
+        let source = |t: &SdfNode| {
+            RustSource::transpile(t)
+                .unwrap_or_else(|e| panic!("Rust source: {e}"))
+                .source()
+                .to_owned()
+        };
+        for t in 0..n {
+            assert_eq!(source(&trees[t]), source(&trees[t + n]), "Rust source, {t}");
+        }
+        println!("stored 0, rust source: {n} compared, 0 failed");
+    }
+    #[cfg(feature = "glsl")]
+    {
+        check("glsl", field_shaders::glsl("arc_zero", &trees, &jobs));
+        let run = field_shaders::glsl_scaled("arc_zero_scaled", &trees, &jobs);
+        check("glsl scaled", run);
+    }
+    #[cfg(feature = "hlsl")]
+    check("hlsl", field_shaders::hlsl("arc_zero", &trees, &jobs));
+    #[cfg(feature = "blinkscript")]
+    {
+        let run = field_shaders::blinkscript("arc_zero_blink", &trees, &jobs);
+        check("blinkscript", run);
+    }
+    #[cfg(feature = "gpu")]
+    {
+        check("wgsl", field_shaders::wgsl(&trees, &jobs));
+        for axis in 0..3 {
+            check("wgsl rest", wgsl_rest(&trees, &jobs, axis));
+        }
+    }
+    #[cfg(all(feature = "msl", target_os = "macos"))]
+    check("msl", field_shaders::msl(&trees, &jobs));
+}
+
+/// One coordinate of the WGSL text's rest point, per job
+#[cfg(feature = "gpu")]
+fn wgsl_rest(trees: &[SdfNode], jobs: &[Job], axis: usize) -> Run {
+    use alice_sdf::compiled::{GpuError, GpuEvaluator, TranspileMode, WgslShader};
+    let mut out = Vec::new();
+    for (t, tree) in trees.iter().enumerate() {
+        let mut shader = WgslShader::transpile_with_rest_point(tree, TranspileMode::Hardcoded)
+            .unwrap_or_else(|e| panic!("rest point, tree {t}: {e}"));
+        shader.source = shader.source.replace("fn sdf_eval(", "fn sdf_eval_d(");
+        shader.source.push_str(&format!(
+            "\nfn sdf_eval(p: vec3<f32>) -> f32 {{ return sdf_eval_rest(p)[{axis}]; }}\n"
+        ));
+        let gpu = match GpuEvaluator::from_shader(&shader) {
+            Ok(g) => g,
+            Err(GpuError::NoAdapter) => {
+                assert!(
+                    std::env::var_os("ALICE_SDF_REQUIRE_GPU").is_none(),
+                    "ALICE_SDF_REQUIRE_GPU is set but no adapter was found"
+                );
+                return Run::Skipped("no GPU adapter");
+            }
+            Err(e) => panic!("rest point, tree {t}: {e}"),
+        };
+        let points: Vec<Vec3> = jobs.iter().filter(|j| j.0 == t).map(|j| j.1).collect();
+        out.extend(gpu_batches::eval_in_batches(&gpu, &points).expect("evaluated"));
+    }
+    Run::Values(out)
 }
 
 #[test]
@@ -1369,6 +1588,9 @@ fn a_stored_parameter_out_of_range_does_not_load() {
         ("length", json!(0.0)),
         ("length", json!(-1.0)),
         ("length", json!(1e-39)),
+        ("length", json!(1e-7)),
+        ("length", json!(1e31)),
+        ("start", json!([1e31, 0.0, 0.0])),
         ("along", json!([0.0, 0.0, 0.0])),
         ("toward", json!([0.0, 0.0, 0.0])),
         ("toward", json!([1.0, 0.0, 0.0])),
@@ -1377,7 +1599,7 @@ fn a_stored_parameter_out_of_range_does_not_load() {
         let loaded = serde_json::from_str::<SdfNode>(&text).is_ok();
         tally.check(!loaded, || format!("{field} = {value} loads"));
     }
-    tally.finish("stored refusals", 8);
+    tally.finish("stored refusals", 11);
 }
 
 /// The paths without a law for the bend say so, with its name

@@ -2,8 +2,8 @@
 //! `manifest.json`) store the semantics identifier, and their readers check it
 //!
 //! oracle: the identifier is the 32 bytes `alice_sdf::SDF_SEMANTICS_ID`; a reader accepts it and
-//! the earlier `PREVIOUS_SDF_SEMANTICS_IDS` (empty in this build, so an identifier an earlier
-//! release stamped is refused) and refuses another one, a form without one and a cut header (the
+//! the earlier `PREVIOUS_SDF_SEMANTICS_IDS` and refuses another one (also one an earlier release
+//! stamped that this build does not reproduce), a form without one and a cut header (the
 //! rule of `provenance::check_sdf`). The bytecode identifier sits at bytes 8..40 after
 //! the magic `ASDFBC02`, read here by slicing, not by the module's reader.
 //!

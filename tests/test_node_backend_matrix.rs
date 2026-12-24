@@ -58,7 +58,6 @@ mod common;
 
 use alice_sdf::interval::{eval_interval, Vec3Interval};
 use alice_sdf::prelude::*;
-use alice_sdf::transforms::ArcBend;
 use common::corpus::corpus;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -400,12 +399,6 @@ fn entries() -> Vec<(&'static str, SdfNode)> {
             Vec3::new(0.6, 0.0, 0.0),
             0.1,
         ),
-    ));
-    let bend = ArcBend::new(Vec3::new(-0.2, 0.0, 0.0), Vec3::X, Vec3::Y, 0.6, 0.9)
-        .expect("the bend is in range");
-    v.push((
-        "arc_bend",
-        common::corpus::unit_box().arc_bend_cut_at_centre(bend),
     ));
     v
 }

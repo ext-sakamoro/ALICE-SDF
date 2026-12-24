@@ -28,7 +28,8 @@
 //! unary minus over a parenthesised expression with a top-level product and a
 //! top-level binary `+` / `-` (`-(a * b + c)`, `0.0 - (a * b + c)`,
 //! `-1.0 * (a * b + c)`), and a unary minus on a name whose assignment earlier
-//! in the same text is such an expression (`p = ky - kx * kx; .. sqrt(-p)`).
+//! in the same text is such an expression (`p = ky - kx * kx; .. sqrt(-p)`),
+//! also when the name stands in brackets (`-(p)`).
 //! The emitted form negates the operands instead (`kx * kx - ky`), which a
 //! contraction turns into `fma(kx, kx, -ky)`, the form the Law allows.
 //!
@@ -207,11 +208,17 @@ fn negated_multiply_adds(text: &str) -> Vec<String> {
             continue;
         }
         let rest = text[at + 1..].trim_start();
-        let name: String = rest.chars().take_while(|&c| is_ident(c)).collect();
+        // `-name`, or the same name alone in brackets: `-(name)`
+        let (name, tail) = rest
+            .strip_prefix('(')
+            .and_then(|inner| inner.split_once(')'))
+            .map(|(inner, tail)| (inner.trim(), tail))
+            .filter(|(inner, _)| !inner.is_empty() && inner.chars().all(is_ident))
+            .unwrap_or_else(|| rest.split_at(rest.find(|c| !is_ident(c)).unwrap_or(rest.len())));
         if name.is_empty() || name.starts_with(|c: char| c.is_ascii_digit()) {
             continue;
         }
-        let after = rest[name.len()..].trim_start().chars().next();
+        let after = tail.trim_start().chars().next();
         // a call, or the negated name as an operand of a product (`-t * 2.0`) or a field access
         if matches!(after, Some('(' | '*' | '/' | '.')) {
             continue;
@@ -241,6 +248,8 @@ fn the_negation_scanner_flags_a_whole_multiply_add_and_nothing_else() {
         "float d = 0.0 - (a * b + c);",
         "float d = -1.0 * (a * b + c);",
         "float t = a * b + c;\nreturn -t;",
+        "float t = a * b + c;\nreturn -(t);",
+        "float t = a * b + c; float m = max(max(d, -( t )), 0.0);",
         "let p = ky - kx * kx;\nlet z = sqrt(-p);",
         "precise float p: f32 = ky - kx * kx; float z = sqrt(-p);",
     ] {
@@ -251,6 +260,8 @@ fn the_negation_scanner_flags_a_whole_multiply_add_and_nothing_else() {
         "let d = -p.x * p.y + p.z;",
         "float d = c - a * b;",
         "float t = a * b + c; return -t * 2.0;",
+        "float t = a * b + c; return -(t) * 2.0;",
+        "float t = a * b; return -(t);",
         "x = y - (a * b + c);",
         "float d = -(a * b);",
         "let z = sqrt(kx * kx - ky);",
