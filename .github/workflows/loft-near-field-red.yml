@@ -1,0 +1,48 @@
+# Temporary, not for main: shows that the two tests of the field near a loft are red on the crate as it is.
+# Green here means: both ran and both failed on their own assertion.
+name: Loft near field, red first
+on:
+  push:
+    branches: [wip/20261225-loft-near-field]
+permissions:
+  contents: read
+concurrency:
+  group: loft-near-field
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_PROFILE_DEV_DEBUG: "0"
+jobs:
+  red:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: Format of the test file
+        run: rustfmt --edition 2021 --check tests/test_loft_near_field.rs
+      - name: Both tests run and both are red
+        run: |
+          code=0
+          cargo test --locked --no-fail-fast --test test_loft_near_field -- --nocapture --test-threads=1 > run.log 2>&1 || code=$?
+          cat run.log
+          wrong=0
+          grep -q '^running 2 tests$' run.log || { echo "VERDICT not 2 tests started"; wrong=1; }
+          grep -q '^test result: FAILED\. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out' run.log || { echo "VERDICT not 2 failed of 2"; wrong=1; }
+          # name, the text of its own assertion
+          while IFS='|' read -r name text; do
+            grep -q "^    $name\$" run.log || { echo "VERDICT $name is not red"; wrong=1; }
+            grep -q "$text" run.log || { echo "VERDICT $name did not fail on its own assertion"; wrong=1; }
+          done <<'LIST'
+          the_fold_of_a_blend_is_as_round_as_with_one_divisor|the fold turns [0-9.]* deg over .05, at most 26.0 allowed
+          the_far_bound_leaves_the_field_a_blend_reads|value is not its own field at [0-9]* of [0-9]* places
+          LIST
+          # the reader itself must have been right: these two texts mean the test is broken, not the loft
+          if grep -Eq 'the reader gives|chords were compared|places were read' run.log; then echo "VERDICT the reader failed"; wrong=1; fi
+          grep -E 'turn over|blend width at|places read' run.log
+          echo "VERDICT cargo exit $code, wrong $wrong"
+          exit "$wrong"
