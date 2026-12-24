@@ -128,7 +128,7 @@ impl std::error::Error for SmoothUnionRampError {}
 
 /// `r(p) = g·p + e`, computed in f64 from a [`RampSpan`] and rounded once
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Ramp {
+pub struct Ramp {
     pub(crate) g: Vec3,
     pub(crate) e: f32,
 }
@@ -232,7 +232,7 @@ pub struct SmoothUnionRamp {
     reason = "stored form other-type: the ramp is read as a field of an SdfNode, whose stored tree goes through the tree loader's identifier check; this reads SmoothUnionRampData and checks it again"
 )]
 // ALLOW-UNWIRED: called by the derived Deserialize of SdfNode through #[serde(deserialize_with = "crate::operations::smooth_union_ramp::deserialize_ramp")] on the SmoothUnionRamp variant's ramp field (src/types/mod.rs), a string the guard does not read
-pub(crate) fn deserialize_ramp<'de, D: serde::Deserializer<'de>>(
+pub fn deserialize_ramp<'de, D: serde::Deserializer<'de>>(
     de: D,
 ) -> Result<SmoothUnionRamp, D::Error> {
     SmoothUnionRamp::new(SmoothUnionRampData::deserialize(de)?).map_err(serde::de::Error::custom)

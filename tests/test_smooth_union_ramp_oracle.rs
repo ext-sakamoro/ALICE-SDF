@@ -57,7 +57,7 @@ mod field_shaders;
 mod gpu_batches;
 
 use alice_sdf::compiled::{CompileError, CompiledSdf};
-use alice_sdf::diff::{apply_patch, tree_diff};
+use alice_sdf::diff::{apply_patch, tree_diff, DiffOp};
 use alice_sdf::eval::{eval, eval_gradient, eval_material, eval_rest_point, eval_scaled};
 use alice_sdf::interval::{eval_interval, eval_lipschitz, Vec3Interval};
 use alice_sdf::llm_schema::{schema_summary, validate_sdf_json};
@@ -247,7 +247,7 @@ struct Case {
     centre: DVec3,
 }
 
-fn span(point: Vec3, direction: Vec3, from: f32, to: f32) -> RampSpan {
+const fn span(point: Vec3, direction: Vec3, from: f32, to: f32) -> RampSpan {
     RampSpan {
         point,
         direction,
@@ -1269,6 +1269,8 @@ fn the_constructor_refuses_what_is_out_of_range() {
         ("widest", widths(0.1, 1e30), None),
         ("too wide", widths(0.1, 1e30f32.next_up()), Some(E::Range)),
         ("both too wide", widths(2e30, 2e30), Some(E::Range)),
+        ("k0 below 0", widths(-0.1, 0.6), Some(E::Width)),
+        ("k1 below k0", widths(0.6, 0.1), Some(E::Width)),
         ("k0 not a number", widths(f32::NAN, 0.6), Some(E::Width)),
         ("k1 not a number", widths(0.1, f32::NAN), Some(E::Width)),
         ("k1 infinite", widths(0.1, f32::INFINITY), Some(E::Width)),
@@ -1300,7 +1302,7 @@ fn the_constructor_refuses_what_is_out_of_range() {
             format!("{name}: {got:?}, expected {want:?}")
         });
     }
-    tally.finish("limits", 29);
+    tally.finish("limits", 31);
 }
 
 /// The largest parameters give numbers
@@ -1381,13 +1383,18 @@ fn a_patch_changes_either_child() {
     let [a, b] = case.children.clone();
     let moved = SdfNode::plane(Vec3::new(0.3, 1.0, 0.0), 0.05);
     let mut compared = 0;
-    for new in [
-        a.smooth_union_ramp(moved.clone(), case.data)
-            .expect("in range"),
-        moved.smooth_union_ramp(b, case.data).expect("in range"),
-    ] {
+    let second = a
+        .smooth_union_ramp(moved.clone(), case.data)
+        .expect("in range");
+    let first = moved.smooth_union_ramp(b, case.data).expect("in range");
+    for (child, new) in [(0, first), (1, second)] {
         let patch = tree_diff(&old, &new);
-        assert!(!patch.ops.is_empty());
+        // the changed child alone: a patch that replaces the whole node would apply as well
+        assert!(
+            matches!(&patch.ops[..], [DiffOp::Replace { path, .. }] if path[..] == [child]),
+            "child {child}: {:?}",
+            patch.ops
+        );
         let got = apply_patch(&old, &patch).expect("applies");
         assert_eq!(format!("{got:?}"), format!("{new:?}"));
         compared += 1;
