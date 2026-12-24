@@ -50,6 +50,7 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 use alice_sdf::compiled::{CompileError, CompiledSdf};
 use alice_sdf::eval::{eval, eval_gradient, eval_material, eval_rest_point, eval_scaled};
 use alice_sdf::interval::{eval_interval, eval_lipschitz, Vec3Interval};
+use alice_sdf::optimize::optimize;
 use alice_sdf::transforms::{ArcBend, ArcBendError};
 use alice_sdf::types::Aabb;
 use alice_sdf::SdfNode;
@@ -63,8 +64,9 @@ const U: f64 = 1.0 / 16_777_216.0;
 const REACH: f64 = 4.0;
 
 /// Every path the bend is to support. `check_path` has one arm per name
-const PATHS: [&str; 12] = [
+const PATHS: [&str; 13] = [
     "eval",
+    "optimized",
     "scaled",
     "material",
     "rest point",
@@ -376,8 +378,10 @@ fn shapes(case: &Case) -> [(&'static str, Shape); 4] {
     ]
 }
 
-/// Blocks round the arc's centre: one past it, one just short of it, one that ends inside the arc
-fn centre_blocks(case: &Case) -> [(&'static str, Shape); 3] {
+/// Blocks round the arc's centre: two past it, one just short of it, one that ends inside the arc.
+/// The second one past it is nearer to one end: with a block in the middle of the arc, both rest
+/// points of a point behind the start and beyond the end give the same value
+fn centre_blocks(case: &Case) -> [(&'static str, Shape); 4] {
     let (r, l, k) = (case.radius(), case.len(), case.size());
     let block = |s: [f64; 2], n: [f64; 2]| Shape::Block {
         s: [s[0] * l, s[1] * l],
@@ -388,6 +392,10 @@ fn centre_blocks(case: &Case) -> [(&'static str, Shape); 3] {
         (
             "past the centre",
             block([0.2, 0.8], [r - 1.2 * k, r + 0.3 * k]),
+        ),
+        (
+            "past the centre, nearer to the start",
+            block([0.1, 0.4], [r - 1.2 * k, r + 0.3 * k]),
         ),
         (
             "short of the centre",
@@ -744,6 +752,11 @@ fn check_path(path: &str) {
             let values: Vec<f32> = b.jobs.iter().map(|j| eval(&b.trees[j.0], j.1)).collect();
             check_values(path, &b, &values, position_tolerance);
         }
+        "optimized" => {
+            let trees: Vec<SdfNode> = b.trees.iter().map(optimize).collect();
+            let values: Vec<f32> = b.jobs.iter().map(|j| eval(&trees[j.0], j.1)).collect();
+            check_values(path, &b, &values, position_tolerance);
+        }
         "scaled" => {
             let pairs: Vec<(f32, f32)> = b
                 .jobs
@@ -766,7 +779,8 @@ fn check_path(path: &str) {
         #[cfg(feature = "glsl")]
         "glsl scaled" => match field_shaders::glsl_scaled("arc_scaled", &b.trees, &b.jobs) {
             Run::Values(v) => {
-                let pairs: Vec<(f32, f32)> = v.chunks_exact(2).map(|c| (c[0], c[1])).collect();
+                let pairs: Vec<(f32, f32)> =
+                    v.as_chunks::<2>().0.iter().map(|&[v, s]| (v, s)).collect();
                 let values: Vec<f32> = pairs.iter().map(|p| p.0).collect();
                 check_values(path, &b, &values, |case, _| case.t_shader());
                 check_scale(path, &b, &pairs, Case::t_shader);
@@ -810,6 +824,7 @@ macro_rules! path_tests {
 
 path_tests! {
     shapes_through_eval => "eval",
+    shapes_through_optimized => "optimized",
     shapes_through_scaled => "scaled",
     shapes_through_material => "material",
     shapes_through_rest_point => "rest point",
@@ -1375,14 +1390,14 @@ fn the_paths_without_the_bend_refuse_it_by_name() {
         |e: &CompileError| matches!(e, CompileError::UnsupportedPrimitive(n) if n == "ArcBend");
     let mut compared = 0;
 
-    let bytecode = CompiledSdf::try_compile(&node).err().expect("refused");
+    let bytecode = CompiledSdf::try_compile(&node).expect_err("refused");
     assert!(is_named(&bytecode), "bytecode: {bytecode}");
     compared += 1;
 
     #[cfg(feature = "rust")]
     {
         use alice_sdf::compiled::{RustSource, RustTranspileError};
-        let e = RustSource::transpile(&node).err().expect("refused");
+        let e = RustSource::transpile(&node).expect_err("refused");
         assert!(
             matches!(&e, RustTranspileError::Compile(c) if is_named(c)),
             "Rust source: {e}"
@@ -1392,7 +1407,7 @@ fn the_paths_without_the_bend_refuse_it_by_name() {
     #[cfg(feature = "jit")]
     {
         use alice_sdf::compiled::jit::{JitCompiledSdf, JitError};
-        let e = JitCompiledSdf::compile(&node).err().expect("refused");
+        let e = JitCompiledSdf::compile(&node).expect_err("refused");
         assert!(
             matches!(&e, JitError::UnsupportedNode(n) if n == "ArcBend"),
             "JIT: {e}"
