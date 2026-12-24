@@ -655,10 +655,11 @@ fn check_material() {
 fn check_rest_point(b: &Batch) {
     let mut tally = Tally::default();
     for (job, sample) in b.jobs.iter().zip(&b.samples) {
-        let (c, name, shape) = b.of[job.0];
+        let (c, name, _) = b.of[job.0];
         let case = &b.cases[c];
         let got = eval_rest_point(&b.trees[job.0], sample.p);
-        let want = shape.own(sample.rest);
+        // in the node's frame: the translate and rotate that place the part are mapped back through
+        let want = case.world(sample.rest);
         let q = (1.0 - case.curvature() * sample.rest.y).min(1.0);
         let t = case.t1() + U * (13.0 * case.extent() / q + 5.0 * case.len());
         let ok = got.is_some_and(|g| (g.as_dvec3() - want).length() <= t);
