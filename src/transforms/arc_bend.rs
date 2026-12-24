@@ -323,7 +323,7 @@ impl ArcBend {
         p + self.along * (s - at.x) + self.toward * (at.n - at.y)
     }
 
-    /// The value at `p`, from the child's value at [`Self::back`]`(p)`
+    /// The value at `p`, from the child's value at the point [`Self::back`] gives
     #[must_use]
     pub fn finish(&self, child: f32, p: Vec3) -> f32 {
         self.finish_scaled(child, p).0

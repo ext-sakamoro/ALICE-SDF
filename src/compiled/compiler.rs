@@ -2369,7 +2369,7 @@ mod tests {
     #[test]
     fn every_refused_variant_is_an_unsupported_primitive_error() {
         let trees = refused_trees();
-        assert_eq!(trees.len(), 7);
+        assert_eq!(trees.len(), 8);
         for (name, node) in trees {
             // alone and under a union: the whole tree is refused
             for tree in [node.clone(), SdfNode::sphere(0.3).union(node)] {
