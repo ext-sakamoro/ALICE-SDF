@@ -81,6 +81,7 @@ struct Expected {
     /// Which of the three rules decided the value
     by: [bool; 3],
     /// How far the point is from where the rest point jumps
+    #[cfg(feature = "gpu")]
     jump: f64,
 }
 
@@ -115,18 +116,21 @@ fn expected(length: f64, angle: f64, child: Child, p: [f64; 3]) -> Expected {
         let more = (f.abs() - free).max(0.0);
         (f.abs().min(free) + (r - free) * more / (big + more)).copysign(f)
     };
-    let mut jump = f64::INFINITY;
     if before && after {
         let other = n0.max(n1) - big;
         by[OTHER] = other < value;
         value = value.min(other);
-        jump = (n0 - n1).abs();
     }
     Expected {
         value,
         rest: [s, n, z],
         by,
-        jump,
+        #[cfg(feature = "gpu")]
+        jump: if before && after {
+            (n0 - n1).abs()
+        } else {
+            f64::INFINITY
+        },
     }
 }
 

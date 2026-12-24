@@ -1118,8 +1118,8 @@ struct ArcBendVars {
     x: String,
     y: String,
     q: String,
-    /// The radius less the distance to the centre line
-    inward: String,
+    /// The distance to the centre line less the radius
+    outward: String,
     /// The depth beyond the end of the arc, and the height there
     past: String,
     height: String,
@@ -1644,6 +1644,10 @@ impl<L: ShaderLang> GenericTranspiler<L> {
         let inward = float(format!(
             "{y} * ((2.0 - {k} * {y}) / (1.0 + {q})) - {x} * ({kx} / (1.0 + {q}))"
         ));
+        // -inward with its products swapped: a negated multiply-add may not be emitted
+        let outward = float(format!(
+            "{x} * ({kx} / (1.0 + {q})) - {y} * ((2.0 - {k} * {y}) / (1.0 + {q}))"
+        ));
         let dx = float(format!("{x} - {ex}"));
         let dy = float(format!("{y} - {ey}"));
         let past = float(format!("{dx} * {cos} + {dy} * {sin}"));
@@ -1662,7 +1666,9 @@ impl<L: ShaderLang> GenericTranspiler<L> {
         };
         writeln!(
             code,
-            "    if ({x} <= 0.0 && ({past} < 0.0 || {y} <= {height})) {{ {n} = {y}; {depth} = -{x}; }}\n    else if ({past} >= 0.0) {{ {n} = {height}; {depth} = {past}; {} }}\n    else {{ {} }}",
+            "    if ({x} <= 0.0 && ({past} < 0.0 || {y} <= {height})) {{ {n} = {y}; {depth} = {}; }}\n    else if ({past} >= 0.0) {{ {n} = {height}; {depth} = {past}; {} }}\n    else {{ {} }}",
+            // -x from the turned axis, for the same reason
+            dot(&d, glam::Vec3::ZERO - u),
             moved(&format!("({} + {past})", lit(bend.length()))),
             moved(&format!("alice_arc_angle({kx}, {down}) / {k}")),
         )
@@ -1672,7 +1678,7 @@ impl<L: ShaderLang> GenericTranspiler<L> {
             x,
             y,
             q,
-            inward,
+            outward,
             past,
             height,
             n,
@@ -1695,7 +1701,7 @@ impl<L: ShaderLang> GenericTranspiler<L> {
             x,
             y,
             q,
-            inward,
+            outward,
             past,
             height,
             n,
@@ -1708,7 +1714,7 @@ impl<L: ShaderLang> GenericTranspiler<L> {
             code.push_str(&L::decl_float(&name, &expr));
             name
         };
-        let clear = float(format!("max(max({depth}, -({inward})), 0.0)"));
+        let clear = float(format!("max(max({depth}, {outward}), 0.0)"));
         let above = float(format!("{n} - {radius}"));
         let f = float(format!("max({child}, {above})"));
         let far = float(format!("{q} / {k}"));

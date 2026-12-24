@@ -39,6 +39,12 @@ jobs:
           --test test_interval_soundness --test test_tight_aabb_cover_oracle --test test_degenerate_input_oracle --test test_binding_oracle
           --test test_asdf_roundtrip_parity --test test_glsl_cpu_shim --test test_hlsl_blinkscript_parity --test test_shader_no_fused_multiply_add
           --test test_shader_precise_temporaries --test test_shader_integer_wraps --test test_shader_text_provenance --test test_stored_variant_index
+      - name: Shader text of every language
+        if: always()
+        run: cargo test --locked --no-fail-fast --features msl,glsl,hlsl,blinkscript --test test_shader_no_fused_multiply_add
+      - name: The arc tests compile for every language
+        if: always()
+        run: cargo clippy --locked --features msl,gpu,glsl,hlsl,blinkscript --test test_arc_bend_oracle --test test_arc_bend_centre_oracle --test test_shader_no_fused_multiply_add -- -D warnings
       - name: Lints
         if: always()
         run: cargo clippy --locked --features glsl,hlsl,blinkscript,jit,rust,image,terrain --lib --tests -- -D warnings
