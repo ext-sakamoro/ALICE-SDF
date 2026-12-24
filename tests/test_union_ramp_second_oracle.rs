@@ -466,9 +466,19 @@ fn the_value_in_every_language() {
         field_shaders::blinkscript("ramp2_blink", &trees, &jobs),
     ));
     #[cfg(feature = "gpu")]
-    wrong.push(check("wgsl", &scenes, &jobs, field_shaders::wgsl(&trees, &jobs)));
+    wrong.push(check(
+        "wgsl",
+        &scenes,
+        &jobs,
+        field_shaders::wgsl(&trees, &jobs),
+    ));
     #[cfg(all(feature = "msl", target_os = "macos"))]
-    wrong.push(check("msl", &scenes, &jobs, field_shaders::msl(&trees, &jobs)));
+    wrong.push(check(
+        "msl",
+        &scenes,
+        &jobs,
+        field_shaders::msl(&trees, &jobs),
+    ));
     let wrong: Vec<String> = wrong.drain(..).flatten().collect();
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
