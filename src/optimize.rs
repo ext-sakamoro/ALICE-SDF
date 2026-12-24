@@ -293,6 +293,8 @@ fn optimize_children(node: &SdfNode) -> SdfNode {
         SdfNode::Pose { child } => SdfNode::Pose {
             child: Arc::new(optimize(child)),
         },
+        // kept at every angle but 0: a small angle still turns what lies far along the child
+        SdfNode::ArcBend { child, bend } => optimize(child).arc_bend_cut_at_centre(*bend),
         SdfNode::WithMaterial { child, material_id } => SdfNode::WithMaterial {
             child: Arc::new(optimize(child)),
             material_id: *material_id,
@@ -393,8 +395,7 @@ fn optimize_children(node: &SdfNode) -> SdfNode {
         | SdfNode::HeightmapDisplacement { .. }
         | SdfNode::SurfaceRoughness { .. }
         | SdfNode::SmoothBlend { .. }
-        | SdfNode::BellPull { .. }
-        | SdfNode::ArcBend { .. } => node.clone(),
+        | SdfNode::BellPull { .. } => node.clone(),
     }
 }
 

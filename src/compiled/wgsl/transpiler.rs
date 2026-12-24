@@ -239,6 +239,7 @@ fn {name}(p: vec3<f32>) -> f32 {{
             "smooth_max" => Some(HELPER_SMOOTH_MAX),
             "quat_rotate" => Some(HELPER_QUAT_ROTATE),
             "alice_atan2" => Some(HELPER_ALICE_ATAN2),
+            "alice_arc_angle" => Some(HELPER_ALICE_ARC_ANGLE),
             "hash_noise" => Some(HELPER_HASH_NOISE),
             "taper_bound" => Some(HELPER_TAPER_BOUND),
             "perlin_noise" => Some(HELPER_PERLIN_NOISE),
@@ -1282,6 +1283,27 @@ const HELPER_ALICE_ATAN2: &str = r"fn alice_atan2(y: f32, x: f32) -> f32 {
     var r = atan2(y, x);
     r = select(r, select(1.5707964, -1.5707964, sy), x == 0.0);
     r = select(r, select(y, select(3.1415927, -3.1415927, sy), sx), y == 0.0);
+    return r;
+}
+";
+
+/// The arc bend's angle round its centre (see the GLSL twin).
+const HELPER_ALICE_ARC_ANGLE: &str = r"fn alice_arc_angle(x: f32, c: f32) -> f32 {
+    let a = abs(c);
+    let hi = max(x, a);
+    let t = min(x, a) / select(1.0, hi, hi > 0.0);
+    var s = t;
+    var base = 0.0;
+    var low = 0.0;
+    if (t >= 0.6875) { s = (t - 1.0) / (t + 1.0); base = 0.78539812565; low = 3.7748947079e-8; }
+    else if (t >= 0.4375) { s = (2.0 * t - 1.0) / (2.0 + t); base = 0.4636476040; low = 5.012158244e-9; }
+    let z = s * s;
+    let w = z * z;
+    let odd = z * (0.33333328366 + w * (0.14253635705 + w * 0.061687607318));
+    let even = w * (-0.19999158382 + w * -0.10648017377);
+    var r = base - ((s * (odd + even) - low) - s);
+    if (x > a) { r = select(1.5707964 - r, 1.5707964 + r, c < 0.0); }
+    else if (c < 0.0) { r = 3.1415927 - r; }
     return r;
 }
 ";

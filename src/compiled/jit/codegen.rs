@@ -1189,6 +1189,8 @@ fn compile_node(
             Err(JitError::UnsupportedNode("ComplexModifier".to_string()))
         }
 
+        SdfNode::ArcBend { .. } => Err(JitError::UnsupportedNode("ArcBend".to_string())),
+
         #[allow(unreachable_patterns)]
         _ => Err(JitError::UnsupportedNode("NewVariant".to_string())),
     }

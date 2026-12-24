@@ -15,6 +15,8 @@
 //! - non-uniform scale (`d = k_min · child`): `s_child · k_max / k_min`; a lattice deform
 //!   (`d = child / c`): `s_child · c`; a projective transform (`d = child · min(c, L)`):
 //!   `s_child · c / min(c, L)`;
+//! - an arc bend: `s_child` times the child's value (after the cut at the centre) over the node's, 1
+//!   where either is 0;
 //! - two operands (union, intersection, subtraction, xor and every blend: smooth, chamfer,
 //!   stairs, columns, exponential, morph, pipe, engrave, groove, tongue): where the value is one
 //!   operand's value or its negation, that operand's `s` (a blend outside its blend region, and
@@ -40,7 +42,7 @@ use glam::Vec3;
 /// The field and its local scale at `point`: `(eval(node, point), s)` (see the module docs)
 ///
 /// `d` is bit-identical to [`eval`] for every tree. `s = 1` for a tree with no grid warp,
-/// non-uniform scale, lattice deform or projective transform.
+/// non-uniform scale, lattice deform, projective transform, bell pull or arc bend.
 #[must_use]
 pub fn eval_scaled(node: &SdfNode, point: Vec3) -> (f32, f32) {
     let pair = |a: &SdfNode, b: &SdfNode| (eval_scaled(a, point), eval_scaled(b, point));
@@ -162,8 +164,12 @@ pub fn eval_scaled(node: &SdfNode, point: Vec3) -> (f32, f32) {
             let lam = pull.lambda();
             (c / lam, lam * s)
         }
-        // NOT FINISHED: the child is forwarded unbent
-        SdfNode::ArcBend { child, .. } => eval_scaled(child, point),
+        SdfNode::ArcBend { child, bend } => {
+            let (c, s) = eval_scaled(child, bend.back(point));
+            let (d, ratio) = bend.finish_scaled(c, point);
+            // on the centre line the value is 0 and the child's is not: no finite scale says so
+            (d, (ratio * s).law_min(f32::MAX))
+        }
         SdfNode::Pose { child } | SdfNode::WithMaterial { child, .. } => eval_scaled(child, point),
         SdfNode::Sphere { .. }
         | SdfNode::Box3d { .. }

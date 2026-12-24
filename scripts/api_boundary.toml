@@ -25,7 +25,7 @@ parsers = [
 parser_crates = ["naga", "wgpu", "image", "alice-codec", "libasp", "vdb-rs"]
 
 # [boundary] is grouped by decision reason; each group starts with a comment "<count> <decision>".
-# 841 items (0 Linux-only): 99 handshake, 742 local, 0 pending. Groups (count, decision):
+# 844 items (0 Linux-only): 99 handshake, 745 local, 0 pending. Groups (count, decision):
 #      3  local: creates a device on this machine; takes a label and reads no stored form
 #      3  local: the GPU work guard; decides adapters or walks a parsed module, and parses no text
 #      1  handshake: shader_text_over_the_size_maximum_is_refused_before_parsing
@@ -80,7 +80,7 @@ parser_crates = ["naga", "wgpu", "image", "alice-codec", "libasp", "vdb-rs"]
 #      4  local: the type's field layout, not a stored-form reader; mesh files are read by the importers, which check the identifier, and the library clippy configuration forbids a bare serde read in this crate (scripts/bare_serde_reads.py)
 #      1  local: the type's field layout, not a stored-form reader; it is read only inside the SdfTree loaders, which check the identifier, and no reader in this crate reads it by bare serde (scripts/bare_serde_reads.py)
 #     12  local: authored settings (names, flags, colours, key values, poses) the reader uses as given; none is a value this crate computed under its arithmetic
-#     24  local: writes this crate's own value; stamping the stored file is G8's
+#     26  local: writes this crate's own value; stamping the stored file is G8's
 #      2  local: parses a shader language name
 #     11  local: writes this build's tree or mesh out; stamping the file is G8's
 #      1  local: delegates to io::vdb::bake_to_vdb, which stamps the grid it writes
@@ -363,13 +363,15 @@ parser_crates = ["naga", "wgpu", "image", "alice-codec", "libasp", "vdb-rs"]
 "impl::Deserialize for Timeline" = "local: authored settings (names, flags, colours, key values, poses) the reader uses as given; none is a value this crate computed under its arithmetic"
 "impl::Deserialize for Track" = "local: authored settings (names, flags, colours, key values, poses) the reader uses as given; none is a value this crate computed under its arithmetic"
 
-# 23 local
+# 25 local
 "impl::Serialize for Aabb" = "local: writes this crate's own value; stamping the stored file is G8's"
 "impl::Serialize for BoneTransform" = "local: writes this crate's own value; stamping the stored file is G8's"
 "impl::Serialize for GridWarp" = "local: writes this crate's own value; stamping the stored file is G8's"
 "impl::Serialize for GridWarpData" = "local: writes this crate's own value; stamping the stored file is G8's"
 "impl::Serialize for BellPull" = "local: writes this crate's own value; stamping the stored file is G8's"
 "impl::Serialize for BellPullData" = "local: writes this crate's own value; stamping the stored file is G8's"
+"impl::Serialize for ArcBend" = "local: writes this crate's own value; stamping the stored file is G8's"
+"impl::Serialize for ArcBendData" = "local: writes this crate's own value; stamping the stored file is G8's"
 "impl::Serialize for Interpolation" = "local: writes this crate's own value; stamping the stored file is G8's"
 "impl::Serialize for Keyframe" = "local: writes this crate's own value; stamping the stored file is G8's"
 "impl::Serialize for LodChainConfig" = "local: writes this crate's own value; stamping the stored file is G8's"
@@ -1153,6 +1155,7 @@ parser_crates = ["naga", "wgpu", "image", "alice-codec", "libasp", "vdb-rs"]
 # 1 local
 "impl::Deserialize for GridWarpData" = "local: authored grid maps the reader validates and recomputes the Lipschitz bound from; no stored value is one this crate computed under its arithmetic"
 "impl::Deserialize for BellPullData" = "local: the plain authored pulls and width, validated when converted into BellPull; no stored value is one this crate computed under its arithmetic"
+"impl::Deserialize for ArcBendData" = "local: the plain authored start, directions, length and angle, checked again when converted into ArcBend; no stored value is one this crate computed under its arithmetic"
 
 # 3 local: this crate's own device speed table; no Law value crosses it
 "fn::sheet_field::gpu::parse_adapter_speeds" = "local: this crate's own device speed table; no Law value crosses it"

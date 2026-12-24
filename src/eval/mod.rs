@@ -768,8 +768,7 @@ fn descend(node: &SdfNode, point: Vec3) -> Step<'_> {
             Step::One(child, x, [e, lam, fl])
         }
         SdfNode::BellPull { child, pull } => Step::One(child, pull.back(point), NONE),
-        // NOT FINISHED: the child is forwarded unbent
-        SdfNode::ArcBend { child, .. } => Step::One(child, point, NONE),
+        SdfNode::ArcBend { child, bend } => Step::One(child, bend.back(point), NONE),
 
         // === Modifiers ===
         SdfNode::Twist { child, strength } => {
@@ -983,8 +982,7 @@ fn finish(node: &SdfNode, d: f32, point: Vec3, extra: [f32; 3]) -> f32 {
         SdfNode::LatticeDeform { .. } => d / extra[0],
         SdfNode::GridWarp { warp, .. } => warp.finish(d, extra[0], extra[1], extra[2]),
         SdfNode::BellPull { pull, .. } => d / pull.lambda(),
-        // NOT FINISHED: the child is forwarded unbent
-        SdfNode::ArcBend { .. } => d,
+        SdfNode::ArcBend { bend, .. } => bend.finish(d, point),
         SdfNode::IFS { .. } => d / extra[0].law_max(1e-6),
         SdfNode::Noise {
             amplitude,
@@ -1609,8 +1607,7 @@ pub fn eval_rest_point(node: &SdfNode, point: Vec3) -> Option<Vec3> {
         SdfNode::Pose { child } => eval_rest_point_posed(child, point),
         SdfNode::GridWarp { child, warp } => eval_rest_point(child, warp.warp(point).0),
         SdfNode::BellPull { child, pull } => eval_rest_point(child, pull.back(point)),
-        // NOT FINISHED: the child is forwarded unbent
-        SdfNode::ArcBend { child, .. } => eval_rest_point(child, point),
+        SdfNode::ArcBend { child, bend } => eval_rest_point(child, bend.back(point)),
         n if crate::diff::node_children(n).is_empty() => Some(point),
         _ => None,
     }
@@ -1802,8 +1799,7 @@ pub fn eval_material(node: &SdfNode, point: Vec3) -> u32 {
         SdfNode::SurfaceRoughness { child, .. } => eval_material(child, point),
         SdfNode::GridWarp { child, warp } => eval_material(child, warp.warp(point).0),
         SdfNode::BellPull { child, pull } => eval_material(child, pull.back(point)),
-        // NOT FINISHED: the child is forwarded unbent
-        SdfNode::ArcBend { child, .. } => eval_material(child, point),
+        SdfNode::ArcBend { child, bend } => eval_material(child, bend.back(point)),
 
         // Primitives: no material assigned
         SdfNode::Sphere { .. }

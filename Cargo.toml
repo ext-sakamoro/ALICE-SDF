@@ -347,6 +347,10 @@ required-features = ["rust"]
 name = "bell_pull_live"
 required-features = ["glsl"]
 
+# a bar bent along an arc, the check that it is not cut, and the cut
+[[example]]
+name = "arc_bend"
+
 [[example]]
 name = "shader_export"
 required-features = ["glsl", "hlsl", "blinkscript"]
