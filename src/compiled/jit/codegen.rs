@@ -1189,6 +1189,9 @@ fn compile_node(
             Err(JitError::UnsupportedNode("ComplexModifier".to_string()))
         }
 
+        SdfNode::ArcBend { child, bend } if bend.is_straight() => {
+            compile_node(builder, child, x, y, z, emitter)
+        }
         SdfNode::ArcBend { .. } => Err(JitError::UnsupportedNode("ArcBend".to_string())),
 
         #[allow(unreachable_patterns)]

@@ -865,6 +865,20 @@ pub fn corpus() -> Vec<(&'static str, SdfNode)> {
                 .translate(0.1, 0.1, 0.1)
                 .round(0.05),
         ),
+        (
+            "arc_bend",
+            // the box straddles the start: part of it before the arc, on the arc and past its end
+            unit_box().arc_bend_cut_at_centre(
+                alice_sdf::transforms::ArcBend::new(
+                    Vec3::new(-0.2, 0.0, 0.0),
+                    Vec3::X,
+                    Vec3::Y,
+                    0.6,
+                    0.9,
+                )
+                .expect("the bend is in range"),
+            ),
+        ),
     ]
 }
 

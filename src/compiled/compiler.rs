@@ -1588,6 +1588,8 @@ impl Compiler {
 
             SdfNode::GridWarp { .. } => self.refuse("GridWarp"),
             SdfNode::BellPull { .. } => self.refuse("BellPull"),
+            // angle 0 is the child itself; any other bend has no bytecode
+            SdfNode::ArcBend { child, bend } if bend.is_straight() => step = Step::Pass(child),
             SdfNode::ArcBend { .. } => self.refuse("ArcBend"),
 
             SdfNode::SdfSkinning { child, bones } => {
@@ -1934,6 +1936,7 @@ fn depth_step(node: &SdfNode) -> DepthStep<'_> {
         | SdfNode::MetricBall { .. }
         | SdfNode::SectionStack { .. }
         | SdfNode::SmoothSectionStack { .. } => DepthStep::Leaf,
+        SdfNode::ArcBend { child, bend } if bend.is_straight() => DepthStep::Pass(child),
         // refused by the compiler (no bytecode)
         SdfNode::GridWarp { .. } | SdfNode::BellPull { .. } | SdfNode::ArcBend { .. } => {
             DepthStep::Leaf
@@ -2053,6 +2056,7 @@ fn validate_node(node: &SdfNode) -> Children<'_> {
         SdfNode::BellPull { .. } => {
             return Children::Refused(CompileError::UnsupportedPrimitive("BellPull".into()));
         }
+        SdfNode::ArcBend { child, bend } if bend.is_straight() => return Children::One(child),
         // Unsupported: evaluated by `eval` and written by the shader transpilers
         SdfNode::ArcBend { .. } => {
             return Children::Refused(CompileError::UnsupportedPrimitive("ArcBend".into()));

@@ -22,6 +22,12 @@
 //! The value is 0 on the centre line, where `f` is not: [`crate::eval::eval_scaled`] tells the line
 //! from a surface beside it, and on the line itself no finite scale can.
 //!
+//! Range: the start's coordinates and the length go up to [`MOST_SIZE`] (1e30) and the radius from
+//! [`LEAST_RADIUS`] (1e-6) to 1e30; [`ArcBend::new`], through which a stored bend is read too, refuses
+//! anything else by name. Within that range, at a point whose coordinates are within 1e30, no step of
+//! the arithmetic overflows: the largest is `κx`, `κy` ≤ 1e6 · 6e30. The value is then a number
+//! wherever the child's is.
+//!
 //! Author: Moroya Sakamoto
 
 use alice_det_math::{cos64, sin64, sqrt64};
@@ -30,6 +36,12 @@ use serde::{Deserialize, Serialize};
 
 /// The largest angle [`ArcBend::new`] accepts, in radians (just under a half turn)
 pub const MOST_ANGLE: f32 = 3.1;
+
+/// The largest coordinate of the start, length and radius [`ArcBend::new`] accepts
+pub const MOST_SIZE: f32 = 1e30;
+
+/// The smallest radius [`ArcBend::new`] accepts
+pub const LEAST_RADIUS: f32 = 1e-6;
 
 /// The most boxes [`ArcBend::clears_centre`] looks at before it gives up
 const MOST_BOXES: usize = 1 << 16;
@@ -68,7 +80,7 @@ pub struct ArcBendData {
     pub along: Vec3,
     /// The side the child bends towards
     pub toward: Vec3,
-    /// Length of the arc, measured on the line through `start`, > 0
+    /// Length of the arc, measured on the line through `start`, > 0 and at most [`MOST_SIZE`]
     pub length: f32,
     /// Angle the arc turns by, in radians, from 0 to [`MOST_ANGLE`]
     pub angle: f32,
@@ -77,15 +89,15 @@ pub struct ArcBendData {
 /// Why an arc bend was refused
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArcBendError {
-    /// The start point is not finite
+    /// A coordinate of the start point is not finite or beyond [`MOST_SIZE`]
     Start,
     /// A direction is not finite or zero, or the two are parallel
     Frame,
-    /// The length is not finite or not positive
+    /// The length is not a number, not positive or beyond [`MOST_SIZE`]
     Length,
     /// The angle is outside 0 to [`MOST_ANGLE`]
     Angle,
-    /// The curvature or the radius is not a normal f32
+    /// The radius, length / angle, is outside [`LEAST_RADIUS`] to [`MOST_SIZE`]
     Curvature,
     /// The child is not proven empty beyond the centre of the arc, where it would be cut
     CutsChild,
@@ -94,11 +106,11 @@ pub enum ArcBendError {
 impl std::fmt::Display for ArcBendError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::Start => "arc bend: the start point must be finite",
+            Self::Start => "arc bend: the start point must be within 1e30 of 0 on each axis",
             Self::Frame => "arc bend: the directions must be finite, not zero and not parallel",
-            Self::Length => "arc bend: the length must be finite and > 0",
+            Self::Length => "arc bend: the length must be > 0 and at most 1e30",
             Self::Angle => "arc bend: the angle must be from 0 to 3.1 rad",
-            Self::Curvature => "arc bend: angle / length is out of the f32 range",
+            Self::Curvature => "arc bend: the radius, length / angle, must be from 1e-6 to 1e30",
             Self::CutsChild => {
                 "arc bend: the child is not proven empty beyond the centre of the arc"
             }
@@ -216,12 +228,13 @@ impl ArcBend {
         length: f32,
         angle: f32,
     ) -> Result<Self, ArcBendError> {
-        if !start.is_finite() {
+        // false for a coordinate that is not a number
+        if !start.abs().cmple(Vec3::splat(MOST_SIZE)).all() {
             return Err(ArcBendError::Start);
         }
         let along = unit(along).ok_or(ArcBendError::Frame)?;
         let toward = square_to(along, toward).ok_or(ArcBendError::Frame)?;
-        if !length.is_finite() || length <= 0.0 {
+        if length.is_nan() || length <= 0.0 || length > MOST_SIZE {
             return Err(ArcBendError::Length);
         }
         if !(0.0..=MOST_ANGLE).contains(&angle) {
@@ -242,11 +255,11 @@ impl ArcBend {
         if !bend.is_straight() {
             let theta = f64::from(angle);
             let radius = f64::from(length) / theta;
-            bend.curvature = (theta / f64::from(length)) as f32;
-            bend.radius = radius as f32;
-            if !bend.curvature.is_normal() || !bend.radius.is_normal() {
+            if !(f64::from(LEAST_RADIUS)..=f64::from(MOST_SIZE)).contains(&radius) {
                 return Err(ArcBendError::Curvature);
             }
+            bend.curvature = (theta / f64::from(length)) as f32;
+            bend.radius = radius as f32;
             let (sin, cos) = (sin64(theta), cos64(theta));
             // 1 - cos as 2 sin²(θ/2), which keeps its digits at a small angle
             let half = sin64(theta / 2.0);

@@ -437,7 +437,7 @@ jobs:
         if: runner.os != 'Windows'
         env:
           ALICE_SDF_REQUIRE_CXX: "1"
-        run: cargo test --features glsl,hlsl,blinkscript,jit,rust --test test_arc_bend_oracle
+        run: cargo test --features glsl,hlsl,blinkscript,jit,rust --test test_arc_bend_oracle --test test_arc_bend_centre_oracle
 
       # Deep and wide trees through WGSL / GLSL / HLSL on the default test-thread stack,
       # every output's SHA-256 against the recorded list (file cfg needs gpu + glsl + hlsl)
@@ -523,9 +523,13 @@ jobs:
         if: matrix.os == 'macos-latest'
         run: cargo test --features msl --test test_gpu_dynamic_shape -- --nocapture
 
+      # MSL and WGSL, a missing device is a failure here
       - name: ArcBend oracle on Metal
         if: matrix.os == 'macos-latest'
-        run: cargo test --features msl --test test_arc_bend_oracle -- --nocapture
+        env:
+          ALICE_SDF_REQUIRE_METAL: "1"
+          ALICE_SDF_REQUIRE_GPU: "1"
+        run: cargo test --features msl --test test_arc_bend_oracle --test test_arc_bend_centre_oracle -- --nocapture
 
       # ALICE-Law G8: the msl arms of tests/test_shader_text_provenance.rs (MslShader::from_wgsl
       # and its pinned twin, the MSL of the transpiler, the Nanite header form), counted
@@ -1541,6 +1545,7 @@ jobs:
           --test test_shader_precise_temporaries
           --test test_grid_warp_oracle
           --test test_arc_bend_oracle
+          --test test_arc_bend_centre_oracle
           --test test_rest_point
           --test test_node_data_gpu_parity
           --test test_union_bound_oracle

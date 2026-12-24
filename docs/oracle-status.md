@@ -6,12 +6,12 @@ _Generated from `tests/*.rs` (no timestamp: the file changes only when its conte
 
 | Category | Count |
 |----------|-------|
-| 🟢 Not ignored | 1616 |
+| 🟢 Not ignored | 1622 |
 | 🔴 Red by design | 7 |
 | ⏱ Gated (runtime / diagnostic / manual) | 10 |
 | ⚪ Pending (bare `#[ignore]`) | 0 |
 | 🟠 Known defect in one arm (the test runs) | 2 |
-| **Total** | **1633** |
+| **Total** | **1639** |
 
 `Not ignored` means only that the test carries no `#[ignore]`: this report does not run it.
 CI's `cargo test` is what says whether it passes.
@@ -55,7 +55,7 @@ Run them with `python3 scripts/run_ignored.py` or `cargo test --release -- --ign
 - `this_crate_writes_what_the_alembic_library_writes_for_the_same_mesh` (test_alembic_oracle.rs) — needs the Alembic library programs of tests/oracle (the alembic-oracle CI job)
 - `write_bincode1_fixtures` (test_bincode1_fixtures.rs) — writes tests/fixtures/bincode1; run only to capture
 
-## 🟢 Not ignored (1616)
+## 🟢 Not ignored (1622)
 
 Per-file counts (the test names are in `tests/`):
 
@@ -73,14 +73,14 @@ Per-file counts (the test names are in `tests/`):
 | `test_smooth_ops_oracle.rs` | 21 |
 | `test_tight_aabb_fold_oracle.rs` | 21 |
 | `test_loft_oracle.rs` | 20 |
+| `test_arc_bend_oracle.rs` | 18 |
 | `test_grid_warp_oracle.rs` | 18 |
 | `test_shape_analysis_oracle.rs` | 18 |
 | `test_validity_gap.rs` | 18 |
 | `test_validity_verdict.rs` | 18 |
 | `test_shader_text_provenance.rs` | 17 |
-| `test_arc_bend_oracle.rs` | 16 |
+| `sdf_semantics_id.rs` | 16 |
 | `test_mesh_winding.rs` | 16 |
-| `sdf_semantics_id.rs` | 15 |
 | `test_compiled_bytecode_oracle.rs` | 15 |
 | `test_io_round_trip.rs` | 15 |
 | `test_repeat_cells_oracle.rs` | 15 |
@@ -222,6 +222,7 @@ Per-file counts (the test names are in `tests/`):
 | `test_soft_shadow_glsl_parity.rs` | 4 |
 | `test_svo_query_oracle.rs` | 4 |
 | `npr_bytecode_wgsl_validate.rs` | 3 |
+| `test_arc_bend_centre_oracle.rs` | 3 |
 | `test_bake_stored_forms.rs` | 3 |
 | `test_bvh_box_build.rs` | 3 |
 | `test_compile_stack_budget.rs` | 3 |

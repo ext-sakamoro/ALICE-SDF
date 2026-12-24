@@ -10,7 +10,9 @@
 //! crate version. The header's semantics identifier (bytes 16..48) is the one thing that follows the
 //! build: `scripts/restamp_asdf_fixtures.py` re-stamps it when `SDF_SEMANTICS_ID` moves (refusing a
 //! header that holds anything but the previous identifier) and `--verify-against` checks that the
-//! body bytes stayed the ones bincode wrote (the repeat_finite fix re-stamped d7389231… to 443238e4…).
+//! body bytes stayed the ones bincode wrote (the arc bend re-stamped 443238e4… to @ID8@…).
+//! The `arc_bend` scene came after bincode 2: its bytes were written by the encoder the other
+//! scenes pin.
 //!
 //! Author: Moroya Sakamoto
 
