@@ -1,0 +1,44 @@
+# Temporary: writes the rows a new corpus scene needs, each from its generator. Not for main
+name: Arc bend rows
+on:
+  push:
+    branches: [wip/20261224-arc-bend-rows]
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+jobs:
+  rows:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      ALICE_SDF_REQUIRE_CXX: "1"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - name: Rows
+        run: python3 .github/arc_bend_record.py
+      - uses: actions/upload-artifact@v6
+        with:
+          name: arc-bend-rows
+          path: arc_bend.patch
+          if-no-files-found: error
+      - name: Arc bend tests
+        if: always()
+        run: python3 .github/arc_bend_check.py cpu 33 --need glsl --need hlsl --need blinkscript -- cargo test --locked --no-fail-fast --features glsl,hlsl,blinkscript,jit,rust --test test_arc_bend_oracle --test test_arc_bend_centre_oracle -- --nocapture
+      - name: Tests that read the corpus or the identifier
+        if: always()
+        run: >
+          cargo test --locked --no-fail-fast --features glsl,hlsl,blinkscript,jit,rust,image,terrain
+          --lib --test sdf_semantics_id --test test_det_golden --test test_provenance --test test_bincode1_fixtures
+          --test test_lipschitz_golden --test test_compile_bytecode_golden --test test_bake_stored_forms --test test_live_sdf_oracle
+          --test test_g8_meaning_id --test test_trace_hit_scale --test test_node_backend_matrix --test test_evaluator_opcode_parity
+          --test test_compiled_bytecode_oracle --test test_rust_transpiler_oracle --test test_jit_dynamic_oracle --test test_det_parity
+          --test test_interval_soundness --test test_tight_aabb_cover_oracle --test test_degenerate_input_oracle --test test_binding_oracle
+          --test test_asdf_roundtrip_parity --test test_glsl_cpu_shim --test test_hlsl_blinkscript_parity --test test_shader_no_fused_multiply_add
+          --test test_shader_precise_temporaries --test test_shader_integer_wraps --test test_shader_text_provenance --test test_stored_variant_index
+      - name: Lints
+        if: always()
+        run: cargo clippy --locked --features glsl,hlsl,blinkscript,jit,rust,image,terrain --lib --tests -- -D warnings
