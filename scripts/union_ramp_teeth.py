@@ -104,7 +104,8 @@ def cpu_changes():
         ("h for 1 - h", "let left = 1.0 - self.fade.at(p);", "let left = self.fade.at(p);", law),
         ("share k for share (k - k0)", s, s.replace("(k - k0)", "k"), law),
         ("3/16 term dropped from the bound, first child", "up(DEEPEST * of_width)", "up(0.0 * of_width)", bound[1:]),
-        ("3/16 term dropped from the bound, second child", "share.law_max(DEEPEST) * of_width", "share * of_width", bound),
+        # at equal slopes of the children the first child's term is as large, so only unequal ones show it
+        ("3/16 term dropped from the bound, second child", "share.law_max(DEEPEST) * of_width", "share * of_width", bound[1:]),
         ("the move's growth dropped from the bound", "share.law_max(DEEPEST) * of_width", "DEEPEST * of_width", bound),
         ("the move's fade dropped from the bound", " * of_width + of_fade", " * of_width + 0.0 * of_fade", bound),
         (
