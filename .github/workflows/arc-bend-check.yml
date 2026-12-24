@@ -1,0 +1,34 @@
+# Temporary: the tests of the unfinished arc bend node. Not for main
+name: Arc bend check
+on:
+  push:
+    branches: [wip/20261224-arc-bend-check]
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+jobs:
+  cpu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Arc bend tests
+        run: python3 .github/arc_bend_check.py cpu 28 -- cargo test --locked --no-fail-fast --test test_arc_bend_oracle -- --nocapture
+      - name: Stored variant indices
+        if: always()
+        run: cargo test --locked --no-fail-fast --test test_stored_variant_index
+      - name: Library tests of the types
+        if: always()
+        run: "cargo test --locked --no-fail-fast --lib types::"
+  metal:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Arc bend tests with MSL
+        env:
+          ALICE_SDF_REQUIRE_METAL: "1"
+        run: python3 .github/arc_bend_check.py metal 28 --need msl -- cargo test --locked --no-fail-fast --features msl --test test_arc_bend_oracle -- --nocapture
