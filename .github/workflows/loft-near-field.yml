@@ -1,0 +1,78 @@
+# Temporary, not for main: a loft with a near field passes the tests of the field near a loft, and the
+# lofts without one stay as they were. Red if any listed suite fails, skips a test or does not start.
+name: Loft near field
+on:
+  push:
+    branches: [wip/20261225-loft-near-field-law]
+permissions:
+  contents: read
+concurrency:
+  group: loft-near-field
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_PROFILE_DEV_DEBUG: "0"
+jobs:
+  near-field:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Format
+        run: cargo fmt --all --check
+      - name: The near field tests pass, the old lofts are unchanged
+        run: |
+          wrong=0
+          # suite, tests that must pass, tests ignored on main
+          while read -r suite passed ignored; do
+            code=0
+            cargo test --locked --no-fail-fast --test "$suite" -- --nocapture --test-threads=1 > "$suite.log" 2>&1 < /dev/null || code=$?
+            cat "$suite.log"
+            ok=1
+            [ "$code" = 0 ] || ok=0
+            grep -q "^running $((passed + ignored)) tests\?\$" "$suite.log" || { echo "VERDICT $suite did not start its $((passed + ignored)) tests"; ok=0; }
+            grep -q "^test result: ok\. $passed passed; 0 failed; $ignored ignored; 0 measured; 0 filtered out" "$suite.log" || { echo "VERDICT $suite is not $passed passed"; ok=0; }
+            echo "VERDICT $suite exit $code ok $ok"
+            [ "$ok" = 1 ] || wrong=1
+          done <<'LIST'
+          test_loft_near_field 2 0
+          test_loft_near_field_values 2 0
+          test_loft_with_options 7 0
+          test_stored_variant_index 2 0
+          test_loft_oracle 20 2
+          test_loft_load 6 0
+          test_loft_lift_bits 1 0
+          test_loft_curve_oracle 21 1
+          test_loft_bend_refusal 4 0
+          test_det_golden 4 0
+          LIST
+          echo "VERDICT suites wrong $wrong"
+          exit "$wrong"
+      - name: Unit tests
+        if: always()
+        run: |
+          code=0
+          cargo test --locked --no-fail-fast --lib > lib.log 2>&1 || code=$?
+          cat lib.log
+          grep -q '^test primitives::loft::tests::the_join_of_a_near_field_is_its_formula \.\.\. ok$' lib.log || { echo "VERDICT the join's unit test did not pass"; code=1; }
+          echo "VERDICT lib exit $code"
+          exit "$code"
+      - name: The refusals by name
+        if: always()
+        run: |
+          code=0
+          cargo test --locked --features gpu,glsl,hlsl,jit,rust --test test_loft_with_options > refusals.log 2>&1 || code=$?
+          cat refusals.log
+          grep -q '^test result: ok\. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out' refusals.log || { echo "VERDICT refusals are not 7 passed"; code=1; }
+          echo "VERDICT refusals exit $code"
+          exit "$code"
+      - name: Clippy and the example
+        if: always()
+        run: |
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo run --locked --example loft_near_field
