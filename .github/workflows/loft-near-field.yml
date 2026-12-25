@@ -72,8 +72,9 @@ jobs:
           grep -q '^test result: ok\. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out' refusals.log || { echo "VERDICT refusals are not 9 passed"; code=1; }
           echo "VERDICT refusals exit $code"
           exit "$code"
-      - name: Clippy and the example
+      - name: Clippy
         if: always()
-        run: |
-          cargo clippy --locked --all-targets -- -D warnings
-          cargo run --locked --example loft_near_field
+        run: cargo clippy --locked --all-targets --keep-going -- -D warnings
+      - name: Example
+        if: always()
+        run: cargo run --locked --example loft_near_field
