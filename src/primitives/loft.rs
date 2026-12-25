@@ -144,6 +144,7 @@ pub enum LoftOption {
     /// The loft's own field stands out to this distance from its surface (above 0), and only beyond may
     /// the far bound take over. A smooth blend of width `K` above the loft reads the loft's values up
     /// to `K`; the widths of blends above one another add up
+    /// ([`near_field_shortfalls`](crate::near_field::near_field_shortfalls) reads the tree)
     NearField(f32),
 }
 
@@ -181,9 +182,14 @@ fn near_field(options: &[LoftOption]) -> Result<f32, LoftError> {
     }
 }
 
-/// `[τ, k]` of a loft whose own field stands out to `w` (see the module text): the one place these are
-/// computed. They are not stored
-fn near_join(rows: &[f32], harmonics: u32, caps: [f32; 2], b: &LoftBounds, w: f32) -> [f32; 2] {
+/// The near field distance the evaluator uses: 0 for a node written by hand without a valid option,
+/// which gives it the smallest join, never a wrong distance
+pub(crate) fn near_distance(options: &[LoftOption]) -> f32 {
+    near_field(options).unwrap_or(0.0)
+}
+
+/// `L_w`: outside, the surface is no farther than `L_w` times the loft's own field (see the module text)
+pub(crate) fn near_factor(rows: &[f32], harmonics: u32, caps: [f32; 2], b: &LoftBounds) -> f32 {
     let width = LoftSection::Polar(harmonics).width();
     // the stored reach is max(R, H0, H1): R itself, unless a dome is higher
     let radius = if b.reach > caps[0].law_max(caps[1]) {
@@ -200,6 +206,13 @@ fn near_join(rows: &[f32], harmonics: u32, caps: [f32; 2], b: &LoftBounds, w: f3
             lw = lw.law_max((1.0 + x * x).sqrt());
         }
     }
+    lw
+}
+
+/// `[τ, k]` of a loft whose own field stands out to `w` (see the module text): the one place these are
+/// computed. They are not stored
+fn near_join(rows: &[f32], harmonics: u32, caps: [f32; 2], b: &LoftBounds, w: f32) -> [f32; 2] {
+    let lw = near_factor(rows, harmonics, caps, b);
     let k = 0.0125 * b.reach;
     [k.law_max(w * (1.0 - 1.0 / lw)), k]
 }
@@ -688,8 +701,7 @@ pub(crate) fn flatten_with_options(
     let mut v = flatten(axis, up, LoftSection::Polar(harmonics), rows, &[], caps, b);
     v[15] = MODE_NEAR;
     // a node written by hand without a valid option gets the smallest join, never a wrong distance
-    let w = near_field(options).unwrap_or(0.0);
-    v.extend(near_join(rows, harmonics, caps, b, w));
+    v.extend(near_join(rows, harmonics, caps, b, near_distance(options)));
     v
 }
 

@@ -154,6 +154,7 @@ pub mod material;
 pub mod mesh;
 pub mod modifiers;
 pub mod morphology;
+pub mod near_field;
 pub mod neural;
 pub mod npr;
 pub mod operations;

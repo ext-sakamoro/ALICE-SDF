@@ -62,6 +62,7 @@ this file or listed twice, or when a linked file does not exist.
 | `fidelity` | what a field's distance claim is worth: where it is a true distance and where only a bound |  |  |
 | `raycast` | sphere tracing, including relaxed and Lipschitz-adaptive stepping |  |  |
 | `coplanar` | coplanar, overlapping faces across CSG operators (union seams, flush cuts, contacts), each candidate classified by the final field as a zero-thickness sheet or a real surface |  |  |
+| `near_field` | the lofts of a tree whose near field is too narrow for the smooth blends above them |  | [`loft_near_field`](../examples/loft_near_field.rs) |
 | `neural` | small MLP trained to approximate a tree, in pure Rust |  |  |
 
 ## Analysis and validation

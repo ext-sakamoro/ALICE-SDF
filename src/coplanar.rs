@@ -803,7 +803,7 @@ fn overlap(x: &Face, y: &Face) -> Option<(f32, Vec3, Vec<Vec3>)> {
 
 /// The variant name of a node (`"SmoothUnion"`, `"RoundedBox"`, ...), read from its `Debug` output
 /// without formatting the subtree: the writer stops at the first character after the name.
-fn variant_name(node: &SdfNode) -> String {
+pub(crate) fn variant_name(node: &SdfNode) -> String {
     struct Name(String);
     impl core::fmt::Write for Name {
         fn write_str(&mut self, s: &str) -> core::fmt::Result {
