@@ -397,9 +397,9 @@ impl SdfNode {
 
     /// [`SdfNode::loft_capped`] on an axis of exactly two points, with options.
     ///
-    /// [`LoftOption::NearField`](crate::primitives::loft::LoftOption::NearField)`(w)` keeps the loft's own
-    /// field, with one divisor, out to the distance `w` from its surface: every outside point no farther
-    /// than `w` reads it, and only beyond does the far bound take over. The slope is at most 1
+    /// [`LoftOption::NearField`](crate::primitives::loft::LoftOption::NearField) with `w` keeps the loft's
+    /// own field, with one divisor, out to the distance `w` from its surface: every outside point no
+    /// farther than `w` reads it, and only beyond does the far bound take over. The slope is at most 1
     /// everywhere, and no value is above the distance.
     ///
     /// # Errors

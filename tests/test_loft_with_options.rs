@@ -4,7 +4,8 @@
 //!   that is not finite and above 0, no option or one given twice, and all that a plain loft refuses,
 //!   in the same words.
 //! - A stored loft is rebuilt on loading: changed bounds, a missing, unknown or doubled option and a
-//!   wrong distance are refused.
+//!   wrong distance are refused. Another valid distance is another loft: it loads as the loft built
+//!   with it, and the tree's identifiers tell the two apart.
 //! - The divisor `L = 1 + 1.1 x step x (rows - 1) / length` is the closed form of a straight axis. It
 //!   is compared with that formula in f64 on oblique axes, where a curvature sampled along the axis
 //!   would come out of the rounding instead of being 0.
@@ -239,6 +240,65 @@ fn a_stored_loft_loads_back_unchanged() {
     }
 }
 
+/// The unchanged input's stored form with another near field distance written into it
+fn stored_with(w: f32) -> Value {
+    let mut v = serde_json::to_value(Input::valid().build().expect("a loft")).expect("serialise");
+    variant(&mut v).insert("options".into(), json!([{"NearField": w}]));
+    v
+}
+
+#[test]
+fn another_valid_distance_in_the_file_is_the_loft_built_with_it() {
+    let before = Input::valid().build().expect("a loft");
+    let mut compared = 0;
+    for w in [0.05f32, 0.3, 1.2, 4.0] {
+        let read = load(&stored_with(w)).expect("a valid distance loads");
+        let built = Input::changed(|i| i.options = vec![NearField(w)])
+            .build()
+            .expect("a loft");
+        assert_eq!(
+            serde_json::to_value(&read).expect("serialise"),
+            serde_json::to_value(&built).expect("serialise"),
+            "w {w}"
+        );
+        // out to 6 from the axis: inside, in the near field, and where the far bound acts
+        let mut moved = 0;
+        for i in 0..20 {
+            for j in 0..20 {
+                let p = Vec3::new(
+                    -6.0 + 0.6 * i as f32,
+                    0.55 + 0.1 * j as f32,
+                    -5.2 + 0.6 * j as f32,
+                );
+                let value = eval(&read, p).to_bits();
+                assert_eq!(value, eval(&built, p).to_bits(), "w {w}, {p}");
+                moved += usize::from(value != eval(&before, p).to_bits());
+                compared += 1;
+            }
+        }
+        // else a reader that keeps the old distance would pass
+        assert!(moved > 0, "w {w}: no place tells it from the first loft");
+    }
+    assert_eq!(compared, 1600);
+}
+
+#[test]
+fn another_distance_is_another_identifier() {
+    let ids = |w: f32| {
+        let node = SdfNode::sphere(0.4).union(load(&stored_with(w)).expect("a valid distance"));
+        (tree_hash(&node), alice_sdf::cache::hash_sdf_node(&node))
+    };
+    // neighbours in f32 too
+    let all = [0.05, 0.6, 0.6f32.next_up(), 1.2].map(ids);
+    for (i, a) in all.iter().enumerate() {
+        for b in &all[i + 1..] {
+            assert_ne!(a.0, b.0, "tree_hash");
+            assert_ne!(a.1, b.1, "hash_sdf_node");
+        }
+    }
+    assert_eq!(ids(0.6), all[1], "the same distance, the same identifiers");
+}
+
 #[test]
 fn a_changed_stored_loft_is_refused() {
     let stored = serde_json::to_value(Input::valid().build().expect("a loft")).expect("serialise");
@@ -250,7 +310,19 @@ fn a_changed_stored_loft_is_refused() {
             json!([{"NearField": 0.6}, {"NearField": 0.7}]),
             "given more than once",
         ),
+        (
+            "the same option twice",
+            json!([{"NearField": 0.6}, {"NearField": 0.6}]),
+            "given more than once",
+        ),
         ("an unknown option", json!([{"FarField": 0.6}]), "FarField"),
+        (
+            "an unknown option beside a valid one",
+            json!([{"NearField": 0.6}, {"FarField": 0.6}]),
+            "FarField",
+        ),
+        // JSON has no infinity; a number past f32 becomes one on reading
+        ("not finite", json!([{"NearField": 1e39}]), distance),
         ("0", json!([{"NearField": 0.0}]), distance),
         (
             "a negative distance",
