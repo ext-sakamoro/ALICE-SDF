@@ -533,7 +533,7 @@ impl Scene {
                     if now != before {
                         let (mut lo, mut hi) = (x - STEP, x);
                         for _ in 0..40 {
-                            let mid = 0.5 * (lo + hi);
+                            let mid = f64::midpoint(lo, hi);
                             if inside(mid) == before {
                                 lo = mid;
                             } else {
