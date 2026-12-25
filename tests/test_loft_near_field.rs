@@ -129,7 +129,7 @@ fn blend(a: f64, b: f64, k: f64) -> f64 {
     a.min(b) - k * q * q * q * (4.0 - q) / 16.0
 }
 
-fn at(p: DVec2) -> Vec3 {
+const fn at(p: DVec2) -> Vec3 {
     Vec3::new(p.x as f32, p.y as f32, 0.0)
 }
 
@@ -184,14 +184,14 @@ fn hardest_fold(contour: &[(DVec2, DVec2)], chord: f64) -> (f64, DVec2, usize) {
 fn root_of_falling(f: &dyn Fn(f64) -> f64, mut lo: f64, mut hi: f64) -> f64 {
     assert!(f(lo) > 0.0 && f(hi) < 0.0, "no root between {lo} and {hi}");
     for _ in 0..60 {
-        let mid = 0.5 * (lo + hi);
+        let mid = f64::midpoint(lo, hi);
         if f(mid) > 0.0 {
             lo = mid;
         } else {
             hi = mid;
         }
     }
-    0.5 * (lo + hi)
+    f64::midpoint(lo, hi)
 }
 
 #[test]
