@@ -37,7 +37,7 @@ impl SdfCategory {
     /// `tests/test_node_backend_matrix.rs::category_counts_match_one_node_per_variant`.
     pub const fn count(self) -> u32 {
         match self {
-            Self::Primitive => 78,
+            Self::Primitive => 79,
             Self::Operation => 26,
             Self::Transform => 10,
             Self::Modifier => 26,
@@ -1463,6 +1463,29 @@ pub enum SdfNode {
         #[serde(deserialize_with = "crate::transforms::arc_bend::deserialize_bend")]
         bend: crate::transforms::ArcBend,
     },
+    /// [`Self::Loft`] on an axis of exactly two points, with options (see
+    /// [`crate::primitives::loft::LoftOption`]): its own field stands, with one divisor, out to a given
+    /// distance from its surface. Built by [`SdfNode::loft_with_options`], which checks the input and
+    /// computes `bounds`; loading recomputes the bounds and refuses stored ones that differ.
+    /// Evaluated by the tree evaluator; the bytecode, the JIT and the shader and Rust sources refuse it.
+    /// Appended last (stored indices of earlier variants are fixed).
+    #[serde(deserialize_with = "crate::primitives::loft::deserialize_polar_with_options")]
+    LoftWithOptions {
+        /// Axis points, two
+        axis: Vec<Vec3>,
+        /// The direction the section frame's first axis leans toward
+        up: Vec3,
+        /// Harmonics per section (K)
+        harmonics: u32,
+        /// Coefficient rows, `2K + 1` each (`a0, a1, b1, …, aK, bK`), row after row
+        rows: Vec<f32>,
+        /// Dome heights at the start and the end (0 = flat)
+        caps: [f32; 2],
+        /// The bounds the field is divided by
+        bounds: Box<crate::primitives::loft::LoftBounds>,
+        /// The options, each kind at most once
+        options: Vec<crate::primitives::loft::LoftOption>,
+    },
 }
 
 impl SdfNode {
@@ -1543,6 +1566,7 @@ impl SdfNode {
             | Self::Polygon2D { .. }
             | Self::Loft { .. }
             | Self::LoftCurves { .. }
+            | Self::LoftWithOptions { .. }
             | Self::RoundedRect2D { .. }
             | Self::Annular2D { .. }
             | Self::Terrain { .. }
@@ -1833,7 +1857,7 @@ mod tests {
 
     #[test]
     fn test_category_total() {
-        assert_eq!(SdfCategory::total(), 140);
+        assert_eq!(SdfCategory::total(), 141);
     }
 
     #[test]

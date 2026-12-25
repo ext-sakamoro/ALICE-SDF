@@ -91,6 +91,7 @@
 )]
 
 use alice_sdf::prelude::*;
+use alice_sdf::primitives::loft::LoftOption;
 use glam::{DVec2, DVec3};
 use std::f64::consts::TAU;
 
@@ -155,13 +156,13 @@ impl Shape {
     }
 
     fn node(&self) -> SdfNode {
-        // The loft as the crate has it today: it takes no distance, so both tests are red
-        SdfNode::loft_capped(
+        SdfNode::loft_with_options(
             self.ends.to_vec(),
             self.up,
             self.harmonics,
             self.rows.clone(),
             self.caps,
+            vec![LoftOption::NearField(NEAR)],
         )
         .expect("a straight loft")
     }

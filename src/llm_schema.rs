@@ -237,6 +237,7 @@ fn validate_node_dimensions(node: &SdfNode) -> Result<(), String> {
         | SdfNode::Terrain { .. }
         | SdfNode::Loft { .. }
         | SdfNode::LoftCurves { .. }
+        | SdfNode::LoftWithOptions { .. }
         | SdfNode::SectionStack { .. }
         | SdfNode::SmoothSectionStack { .. }
         | SdfNode::SmoothBlend { .. }

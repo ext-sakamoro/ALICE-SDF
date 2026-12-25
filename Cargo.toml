@@ -347,6 +347,11 @@ required-features = ["rust"]
 name = "bell_pull_live"
 required-features = ["glsl"]
 
+# a stem whose own field stands out to the width of the blend above it
+[[example]]
+name = "loft_near_field"
+path = "examples/loft_near_field.rs"
+
 # a bar bent along an arc, the check that it is not cut, and the cut
 [[example]]
 name = "arc_bend"

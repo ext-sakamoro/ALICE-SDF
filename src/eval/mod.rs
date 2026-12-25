@@ -917,6 +917,7 @@ fn descend(node: &SdfNode, point: Vec3) -> Step<'_> {
         | SdfNode::Terrain { .. }
         | SdfNode::Loft { .. }
         | SdfNode::LoftCurves { .. }
+        | SdfNode::LoftWithOptions { .. }
         | SdfNode::SectionStack { .. }
         | SdfNode::SmoothSectionStack { .. } => Step::Leaf(eval_leaf(node, point)),
     }
@@ -1142,6 +1143,7 @@ fn finish(node: &SdfNode, d: f32, point: Vec3, extra: [f32; 3]) -> f32 {
         | SdfNode::Terrain { .. }
         | SdfNode::Loft { .. }
         | SdfNode::LoftCurves { .. }
+        | SdfNode::LoftWithOptions { .. }
         | SdfNode::SectionStack { .. }
         | SdfNode::SmoothSectionStack { .. }
         | SdfNode::SmoothBlend { .. }
@@ -1285,6 +1287,17 @@ fn eval_leaf(node: &SdfNode, point: Vec3) -> f32 {
             knots,
             [caps[0][0], caps[1][0]],
             bounds,
+        ),
+        SdfNode::LoftWithOptions {
+            axis,
+            up,
+            harmonics,
+            rows,
+            caps,
+            bounds,
+            options,
+        } => crate::primitives::loft::sdf_loft_with_options(
+            point, axis, *up, *harmonics, rows, *caps, bounds, options,
         ),
         SdfNode::MetricBall {
             radius,
@@ -1878,6 +1891,7 @@ pub fn eval_material(node: &SdfNode, point: Vec3) -> u32 {
         | SdfNode::Terrain { .. }
         | SdfNode::Loft { .. }
         | SdfNode::LoftCurves { .. }
+        | SdfNode::LoftWithOptions { .. }
         | SdfNode::SectionStack { .. }
         | SdfNode::SmoothSectionStack { .. } => 0,
         // interpolates its operands: the nearer operand, as `Morph` and the unions

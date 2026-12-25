@@ -187,6 +187,7 @@ macro_rules! for_each_child {
             | Self::Terrain { .. }
             | Self::Loft { .. }
             | Self::LoftCurves { .. }
+            | Self::LoftWithOptions { .. }
             | Self::SectionStack { .. }
             | Self::SmoothSectionStack { .. } => {}
         }

@@ -391,6 +391,7 @@ parser_crates = ["naga", "wgpu", "image", "alice-codec", "libasp", "vdb-rs"]
 "impl::Serialize for CellNeighbours" = "local: writes this crate's own value; stamping the stored file is G8's"
 "impl::Serialize for SdfTree" = "local: writes this crate's own value; stamping the stored file is G8's"
 "impl::Serialize for LoftBounds" = "local: writes this crate's own value; stamping the stored file is G8's"
+"impl::Serialize for LoftOption" = "local: writes this crate's own value; stamping the stored file is G8's"
 "impl::Serialize for SectionStack" = "local: writes this crate's own value; stamping the stored file is G8's"
 "impl::Serialize for SmoothSectionStack" = "local: writes this crate's own value; stamping the stored file is G8's"
 "impl::Serialize for TextureSlot" = "local: writes this crate's own value; stamping the stored file is G8's"

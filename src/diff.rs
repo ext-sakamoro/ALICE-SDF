@@ -342,6 +342,7 @@ fn get_children(node: &SdfNode) -> Vec<&SdfNode> {
         | SdfNode::Terrain { .. }
         | SdfNode::Loft { .. }
         | SdfNode::LoftCurves { .. }
+        | SdfNode::LoftWithOptions { .. }
         | SdfNode::SectionStack(..)
         | SdfNode::SmoothSectionStack(..) => vec![],
     }

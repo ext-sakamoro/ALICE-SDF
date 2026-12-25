@@ -800,6 +800,7 @@ impl WgslShader {
             | SdfNode::Terrain { .. }
             | SdfNode::Loft { .. }
             | SdfNode::LoftCurves { .. }
+            | SdfNode::LoftWithOptions { .. }
             | SdfNode::SectionStack { .. }
             | SdfNode::SmoothSectionStack { .. } => {}
             // 二つの被演算子を補間する: 両方の子を再帰探索

@@ -40,6 +40,22 @@
 //!   hemispherical dome on it). Elsewhere it is a bound: never past the surface, but the march
 //!   slows where `L` is large.
 //!
+//! # A near field (`SdfNode::LoftWithOptions`)
+//!
+//! A polar loft on an axis of exactly two points whose own field `f` stands, with one divisor, out to
+//! a distance `w` from its surface ([`LoftOption::NearField`]); only beyond may the far bound take
+//! over. A smooth blend reads its children's fields away from their surfaces; there this loft gives it
+//! one smooth field.
+//! - `L = 1 + 1.1·G`, `G` the rows' largest step times `(k − 1)` over the axis length. The curve
+//!   through two points has a constant derivative, so curvature and frame turn are 0 and nothing is
+//!   sampled along the axis. `|∇F| ≤ √(1 + G²) ≤ L`, so `f = F / L` is 1-Lipschitz.
+//! - The distance `d` to the solid is at most `L_w f`, `L_w` the largest of `L₂ L` and, for each dome,
+//!   `√(1 + (L_q max(R, H))²)`: beside the body `d ≤ ρ − r = L₂ L f`; past a dome the surface lies on
+//!   the ray to its centre.
+//! - The far bound `b` joins as in every loft, `f + φ(b − τ − f)`, with the width `k = R_b/80` and
+//!   `τ = max(k, w (1 − 1/L_w))`. As `b ≤ d`, for `d ≤ w` the argument is at most
+//!   `d (1 − 1/L_w) − τ ≤ 0`: the value is `f`.
+//!
 //! Every bound is taken over the rows (the B-spline weights are convex, so the radius and its
 //! angular derivative at any `s` lie within the rows' extremes), each row sampled at
 //! `64(K + 1)` angles and widened by the sampling step times the next derivative's bound.
@@ -119,6 +135,73 @@ pub struct LoftBounds {
     /// Curve-mode caps per end: `[o_u, o_v, w, σ]` (apex offset in the end frame, the end section's
     /// erosion depth, the shear's Lipschitz factor); zeros for a flat end and in polar mode
     pub cap_curve: [[f32; 4]; 2],
+}
+
+/// What a loft is asked for beyond its shape (`SdfNode::LoftWithOptions`), each kind at most once
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+pub enum LoftOption {
+    /// The loft's own field stands out to this distance from its surface (above 0), and only beyond may
+    /// the far bound take over. A smooth blend of width `K` above the loft reads the loft's values up
+    /// to `K`; the widths of blends above one another add up
+    NearField(f32),
+}
+
+/// The stored form of [`LoftOption`], checked on load
+#[derive(serde::Deserialize)]
+enum LoftOptionStored {
+    NearField(f32),
+}
+
+impl From<LoftOptionStored> for LoftOption {
+    fn from(o: LoftOptionStored) -> Self {
+        match o {
+            LoftOptionStored::NearField(w) => Self::NearField(w),
+        }
+    }
+}
+
+/// The near field distance `w` of an option list
+fn near_field(options: &[LoftOption]) -> Result<f32, LoftError> {
+    let err = |s: String| Err(LoftError(s));
+    let LoftOption::NearField(w) = match options {
+        [] => return err(
+            "a loft with options needs an option (a near field); without one it is a plain loft"
+                .into(),
+        ),
+        [one] => *one,
+        _ => return err("the near field is given more than once".into()),
+    };
+    if w.is_finite() && w > 0.0 {
+        Ok(w)
+    } else {
+        err(format!(
+            "a near field needs a finite distance above 0, it has {w}"
+        ))
+    }
+}
+
+/// `[τ, k]` of a loft whose own field stands out to `w` (see the module text): the one place these are
+/// computed. They are not stored
+fn near_join(rows: &[f32], harmonics: u32, caps: [f32; 2], b: &LoftBounds, w: f32) -> [f32; 2] {
+    let width = LoftSection::Polar(harmonics).width();
+    // the stored reach is max(R, H0, H1): R itself, unless a dome is higher
+    let radius = if b.reach > caps[0].law_max(caps[1]) {
+        b.reach
+    } else {
+        rows.chunks(width)
+            .map(|row| row_bounds(row).1)
+            .fold(0.0f32, f32::law_max)
+    };
+    let mut lw = b.l2 * b.l;
+    for (cap, lq) in caps.into_iter().zip(b.lq) {
+        if cap > 0.0 {
+            let x = lq * radius.law_max(cap);
+            lw = lw.law_max((1.0 + x * x).sqrt());
+        }
+    }
+    let k = 0.0125 * b.reach;
+    [k.law_max(w * (1.0 - 1.0 / lw)), k]
 }
 
 /// The stored form of [`LoftBounds`], checked on load
@@ -282,6 +365,75 @@ pub fn deserialize_polar<'de, D: serde::Deserializer<'de>>(
     Ok((s.axis, s.up, s.harmonics, flat, s.caps, Box::new(b)))
 }
 
+/// The stored polar loft with options (`SdfNode::LoftWithOptions`), rebuilt on load
+#[derive(serde::Deserialize)]
+struct PolarWithOptionsStored {
+    axis: Vec<Vec3>,
+    up: Vec3,
+    harmonics: u32,
+    rows: Vec<f32>,
+    caps: [f32; 2],
+    #[serde(deserialize_with = "deserialize_bounds")]
+    bounds: LoftBounds,
+    options: Vec<LoftOptionStored>,
+}
+
+/// The fields of a polar loft with options read back from a stored tree, rebuilt as
+/// [`deserialize_polar`]
+///
+/// # Errors
+/// As [`deserialize_polar`], an axis that is not two points, an unknown option, no option, an option
+/// given twice, or a near field distance that is not finite and above 0
+#[allow(
+    clippy::type_complexity,
+    reason = "the variant's fields, as serde's deserialize_with takes them"
+)]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "stored form other-type: the loft is read as a field of an SdfNode, whose stored tree goes through the checked loader"
+)]
+// ALLOW-UNWIRED: called by the derived Deserialize of SdfNode through #[serde(deserialize_with = "crate::primitives::loft::deserialize_polar_with_options")]
+pub(crate) fn deserialize_polar_with_options<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<
+    (
+        Vec<Vec3>,
+        Vec3,
+        u32,
+        Vec<f32>,
+        [f32; 2],
+        Box<LoftBounds>,
+        Vec<LoftOption>,
+    ),
+    D::Error,
+> {
+    use serde::de::Error;
+    let s = <PolarWithOptionsStored as serde::Deserialize>::deserialize(d)?;
+    let w = 2 * s.harmonics as usize + 1;
+    if s.rows.len() % w != 0 {
+        return Err(D::Error::custom(format!(
+            "loft: {} stored row values are not rows of 2K + 1 = {w}; {REBUILD}",
+            s.rows.len()
+        )));
+    }
+    let rows: Vec<Vec<f32>> = s.rows.chunks(w).map(<[f32]>::to_vec).collect();
+    let options: Vec<LoftOption> = s.options.into_iter().map(LoftOption::from).collect();
+    let (flat, b) = validate_with_options(&s.axis, s.up, s.harmonics, &rows, s.caps, &options)
+        .map_err(|e| D::Error::custom(e.to_string()))?;
+    if !same_bits(&flat, &s.rows) || !b.same_bits(&s.bounds) {
+        return Err(D::Error::custom(format!("loft: stored bounds differ from the bounds recomputed from its axis, rows and caps; {REBUILD}")));
+    }
+    Ok((
+        s.axis,
+        s.up,
+        s.harmonics,
+        flat,
+        s.caps,
+        Box::new(b),
+        options,
+    ))
+}
+
 /// The stored curve loft (`SdfNode::LoftCurves`), rebuilt on load
 #[derive(serde::Deserialize)]
 struct CurvesStored {
@@ -437,7 +589,8 @@ pub fn far_bound(p: Vec3, pieces: &[f32]) -> f32 {
 /// `[n, K or M, k, up.x, up.y, up.z, H₀, H₁, L_g, L₂, c, L_q0, L_q1, B, R_b, mode, pieces, fade₀, fade₁,
 /// axis (3n), rows (k w), knots (k)]`, fade₀ < 0 meaning no fade (both −1)
 /// with mode 0 (polar: `K` harmonics, rows of `w = 2K + 1` coefficients) or 1 (curve: `M` control points,
-/// rows of `w = 2M` coordinates `u₀, v₀, u₁, v₁, …`, then the section knots `K₀ … K_M`)
+/// rows of `w = 2M` coordinates `u₀, v₀, u₁, v₁, …`, then the section knots `K₀ … K_M`), or 2 (polar with
+/// a near field: as 0, and `[τ, k]` of the far bound's join after the pieces)
 pub const HEAD: usize = 27;
 
 /// What a section is: the polar curve of `K` harmonics, or the closed periodic uniform cubic
@@ -519,6 +672,27 @@ pub fn flatten(
     v
 }
 
+/// Mode of the flat block of a polar loft with a near field
+const MODE_NEAR: f32 = 2.0;
+
+/// The flat block of a polar loft with options
+pub(crate) fn flatten_with_options(
+    axis: &[Vec3],
+    up: Vec3,
+    harmonics: u32,
+    rows: &[f32],
+    caps: [f32; 2],
+    b: &LoftBounds,
+    options: &[LoftOption],
+) -> Vec<f32> {
+    let mut v = flatten(axis, up, LoftSection::Polar(harmonics), rows, &[], caps, b);
+    v[15] = MODE_NEAR;
+    // a node written by hand without a valid option gets the smallest join, never a wrong distance
+    let w = near_field(options).unwrap_or(0.0);
+    v.extend(near_join(rows, harmonics, caps, b, w));
+    v
+}
+
 /// The loft's data, read by the tree (slices) and the bytecode (the flat block) alike, so the two
 /// run the same arithmetic
 struct Loft<'a> {
@@ -548,6 +722,8 @@ struct Loft<'a> {
     sknots: &'a [f32],
     /// the far bound's pieces
     pieces: &'a [f32],
+    /// `[τ, k]` of the far bound's join, given by a near field
+    near: Option<[f32; 2]>,
 }
 
 impl<'a> Loft<'a> {
@@ -555,8 +731,15 @@ impl<'a> Loft<'a> {
         let n = f[0] as usize;
         let kh = f[1] as usize;
         let kr = f[2] as usize;
-        let curve = f[15] != 0.0;
+        let curve = f[15] == 1.0;
         let w = if curve { 2 * kh } else { 2 * kh + 1 };
+        let pieces_at = HEAD
+            + 3 * n
+            + kr * w
+            + kr
+            + if f[13] > 0.0 { kr } else { 0 }
+            + if curve { kh + 1 } else { 0 };
+        let pieces_end = pieces_at + f[16] as usize * PIECE_FLOATS;
         Self {
             n,
             curve,
@@ -593,15 +776,8 @@ impl<'a> Loft<'a> {
                     &[]
                 }
             },
-            pieces: {
-                let at = HEAD
-                    + 3 * n
-                    + kr * w
-                    + kr
-                    + if f[13] > 0.0 { kr } else { 0 }
-                    + if curve { kh + 1 } else { 0 };
-                &f[at..at + f[16] as usize * PIECE_FLOATS]
-            },
+            pieces: &f[pieces_at..pieces_end],
+            near: (f[15] == MODE_NEAR).then(|| [f[pieces_end], f[pieces_end + 1]]),
         }
     }
 
@@ -1023,8 +1199,9 @@ impl<'a> Loft<'a> {
             // joined C1: f + φ(b − f) with φ(x) = 0 (x ≤ 0), x²/(2k) (x ≤ k), x − k/2 (beyond):
             // 0 ≤ φ(x) ≤ max(0, x) keeps the result ≤ max(f, b) ≤ the distance, and φ' ∈ [0, 1]
             // makes its gradient a convex mix of the two (1-Lipschitz)
-            let tau = self.m.law_max(0.0125 * self.reach);
-            let k = self.m.law_max(0.0125 * self.reach);
+            let [tau, k] = self
+                .near
+                .unwrap_or_else(|| [self.m.law_max(0.0125 * self.reach); 2]);
             let x = far_bound(p, self.pieces) - tau - f;
             let phi = if x <= 0.0 {
                 0.0
@@ -1207,6 +1384,24 @@ pub fn sdf_loft(
     sdf_loft_flat(p, &flatten(axis, up, section, rows, section_knots, caps, b))
 }
 
+/// The tree's distance of a polar loft with options
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn sdf_loft_with_options(
+    p: Vec3,
+    axis: &[Vec3],
+    up: Vec3,
+    harmonics: u32,
+    rows: &[f32],
+    caps: [f32; 2],
+    b: &LoftBounds,
+    options: &[LoftOption],
+) -> f32 {
+    sdf_loft_flat(
+        p,
+        &flatten_with_options(axis, up, harmonics, rows, caps, b, options),
+    )
+}
+
 /// A box holding the loft's surface, from the flat block
 ///
 /// Each axis segment is the cubic Bézier
@@ -1269,14 +1464,29 @@ fn row_bounds(row: &[f32]) -> (f32, f32, f32) {
     (lo - half * s1, hi + half * s1, dmax + half * s2)
 }
 
-/// Checks a loft's input and computes its bounds
-pub fn validate(
+/// What the rows and caps of a polar loft give, whatever its axis
+struct PolarRows {
+    flat: Vec<f32>,
+    /// per pair of consecutive rows, a bound of the radius's change between them
+    steps: Vec<f32>,
+    rmax: f32,
+    dmax: f32,
+    /// the end rows' least radius and largest `|∂r/∂θ|`
+    end: [(f32, f32); 2],
+    l2: f32,
+    core: f32,
+    lq: [f32; 2],
+    reach: f32,
+}
+
+/// The input checks common to every polar loft, and the bounds of its rows
+fn check_polar(
     axis: &[Vec3],
     up: Vec3,
     harmonics: u32,
     rows: &[Vec<f32>],
     caps: [f32; 2],
-) -> Result<(Vec<f32>, LoftBounds), LoftError> {
+) -> Result<PolarRows, LoftError> {
     let err = |s: String| Err(LoftError(s));
     if axis.len() < 2 || axis.len() > 257 {
         return err(format!(
@@ -1350,23 +1560,112 @@ pub fn validate(
         }
     }
     let reach = rmax.law_max(caps[0]).law_max(caps[1]);
+    Ok(PolarRows {
+        flat: flat_rows,
+        steps,
+        rmax,
+        dmax,
+        end,
+        l2,
+        core,
+        lq,
+        reach,
+    })
+}
+
+/// Checks a loft's input and computes its bounds
+pub fn validate(
+    axis: &[Vec3],
+    up: Vec3,
+    harmonics: u32,
+    rows: &[Vec<f32>],
+    caps: [f32; 2],
+) -> Result<(Vec<f32>, LoftBounds), LoftError> {
+    let r = check_polar(axis, up, harmonics, rows, caps)?;
     let b = finish(
         axis,
         up,
         LoftSection::Polar(harmonics),
-        &flat_rows,
+        &r.flat,
         caps,
-        &steps,
-        rmax,
-        (l2, core, lq, reach),
-        (
-            &[],
-            rmax + dmax,
-            [(end[0].0, end[0].1), (end[1].0, end[1].1)],
-            [[0.0; 4]; 2],
-        ),
+        &r.steps,
+        r.rmax,
+        (r.l2, r.core, r.lq, r.reach),
+        (&[], r.rmax + r.dmax, r.end, [[0.0; 4]; 2]),
     )?;
-    Ok((flat_rows, b))
+    Ok((r.flat, b))
+}
+
+/// Checks the input of a polar loft with options and computes its bounds
+///
+/// The bounds are the closed forms of a two-point axis (see the module text): nothing is sampled along
+/// it, so they carry no rounding of a sampled curvature or frame turn.
+pub(crate) fn validate_with_options(
+    axis: &[Vec3],
+    up: Vec3,
+    harmonics: u32,
+    rows: &[Vec<f32>],
+    caps: [f32; 2],
+    options: &[LoftOption],
+) -> Result<(Vec<f32>, LoftBounds), LoftError> {
+    let err = |s: String| Err(LoftError(s));
+    let w = near_field(options)?;
+    let r = check_polar(axis, up, harmonics, rows, caps)?;
+    if axis.len() != 2 {
+        return err(format!(
+            "a near field needs a straight axis of two points, it has {}",
+            axis.len()
+        ));
+    }
+    let der = axis[1] - axis[0];
+    let length = der.length();
+    let t = der / length;
+    if (up - t * up.dot(t)).length() <= 1e-3 * up.length() {
+        return err("up is parallel to the axis".into());
+    }
+    let step_max = r.steps.iter().copied().fold(0.0f32, f32::law_max);
+    let l = 1.0 + 1.1 * (step_max * (rows.len() - 1) as f32 / length);
+    let mut b = LoftBounds {
+        law: LOFT_LAW_VERSION,
+        l,
+        l2: r.l2,
+        core: r.core,
+        lq: r.lq,
+        m: 0.0,
+        fade: None,
+        knots: vec![l; rows.len()],
+        bknots: Vec::new(),
+        reach: r.reach,
+        pieces: Vec::new(),
+        cap_curve: [[0.0; 4]; 2],
+    };
+    let section = LoftSection::Polar(harmonics);
+    let block = flatten(axis, up, section, &r.flat, &[], caps, &b);
+    b.pieces = piece_planes(
+        &Loft::from_flat(&block),
+        r.rmax,
+        r.rmax + r.dmax,
+        0.0,
+        caps,
+        r.end,
+        0.0,
+        length,
+        Some(frame(der, up)),
+    );
+    let join = near_join(&r.flat, harmonics, caps, &b, w);
+    if [b.l, b.l2, b.lq[0], b.lq[1], b.reach]
+        .iter()
+        .chain(&join)
+        .chain(&b.pieces)
+        .all(|x| x.is_finite())
+    {
+        Ok((r.flat, b))
+    } else {
+        err(format!(
+            "the bounds leave the range of f32 (axis length {length}, largest radius {})",
+            r.rmax
+        ))
+    }
 }
 
 /// Checks a curve-section loft's input and computes its bounds
@@ -1915,6 +2214,7 @@ fn finish(
         ends,
         kappa,
         slow,
+        None,
     );
     Ok(LoftBounds {
         law: LOFT_LAW_VERSION,
@@ -1961,6 +2261,9 @@ fn bezier_sub(c: [f32; 4], ta: f32, tb: f32) -> [f32; 4] {
 ///   half times `|a| (R + max |∂r/∂θ|)`, which bounds that function's rate.
 ///
 /// A dome adds `√((H n·out)² + S²)` to `n·C_end`, `S` the end row's support in `a` (exact frame).
+///
+/// `straight`: the frame of a two-point axis, the same all along it. Then `δ = 0`, the segment is the
+/// hull of its two ends, and nothing is read from the axis curve.
 #[allow(clippy::too_many_arguments)]
 fn piece_planes(
     d: &Loft,
@@ -1971,6 +2274,7 @@ fn piece_planes(
     ends: [(f32, f32); 2],
     kappa: f32,
     slow: f32,
+    straight: Option<(Vec3, Vec3, Vec3)>,
 ) -> Vec<f32> {
     let _ = (rs_per_s, kappa);
     let mut out = Vec::new();
@@ -2032,13 +2336,20 @@ fn piece_planes(
             (pc + 1) as f32 / PIECES_PER_SEGMENT as f32,
         );
         let (sa, sb) = (sa.law_min(last), sb.law_min(last));
-        // this rounding, not `midpoint`'s: the same in every evaluator
-        #[allow(clippy::manual_midpoint)]
-        let (_, dmid) = d.axis_at(0.5 * (sa + sb));
-        let (t, n, b) = frame(dmid, d.up);
-        let delta = frame_rate(seg) * 0.5 * (sb - sa);
         let ii = seg as isize;
-        let bez = {
+        let ((t, n, b), delta) = straight.map_or_else(
+            || {
+                // this rounding, not `midpoint`'s: the same in every evaluator
+                #[allow(clippy::manual_midpoint)]
+                let (_, dmid) = d.axis_at(0.5 * (sa + sb));
+                (frame(dmid, d.up), frame_rate(seg) * 0.5 * (sb - sa))
+            },
+            |f| (f, 0.0),
+        );
+        let bez = if straight.is_some() {
+            let (start, end) = (d.axis_pt(ii), d.axis_pt(ii + 1));
+            [start, start, end, end]
+        } else {
             let (a, bb, c, e) = (
                 d.axis_pt(ii - 1),
                 d.axis_pt(ii),
@@ -2097,8 +2408,13 @@ fn piece_planes(
             continue;
         }
         let s = if e == 0 { 0.0 } else { last };
-        let (c, der) = d.axis_at(s);
-        let (tt, n, b) = frame(der, d.up);
+        let (c, (tt, n, b)) = straight.map_or_else(
+            || {
+                let (c, der) = d.axis_at(s);
+                (c, frame(der, d.up))
+            },
+            |f| (d.axis_pt(s as isize), f),
+        );
         let outv = if e == 0 { -tt } else { tt };
         let row = if e == 0 { 0 } else { d.kr - 1 };
         let _ = ends;
@@ -2298,6 +2614,92 @@ mod tests {
             }
             assert_eq!(compared, 1_000_000);
         }
+    }
+
+    /// The join of a near field against its formulas in f64 over the stored bounds:
+    /// `L_w = max(L₂ L, √(1 + (L_q max(R, H))²) per dome)`, `k = R_b/80`, `τ = max(k, w (1 − 1/L_w))`.
+    ///
+    /// Tolerances in units of 2⁻²⁴, first order. `L_w`: a product 1, or `x = L_q R` 1, `x²` 3, the sum 4,
+    /// the root 2 + 1 = 3. `1/L_w` (at most 1) then 4, the difference 1 more, times `w` 1 more: `6 w`. `k`: the
+    /// constant and the product, 2; one more for what first order leaves out
+    #[test]
+    fn the_join_of_a_near_field_is_its_formula() {
+        const UNIT: f64 = 1.0 / 16_777_216.0;
+        let plain = |r: f32| vec![r];
+        let wavy = |r: f32| vec![r, 0.12 * r, -0.08 * r, 0.10 * r, 0.05 * r];
+        let mut from_w = 0;
+        let mut compared = 0;
+        for (harmonics, row) in [
+            (0, &plain as &dyn Fn(f32) -> Vec<f32>),
+            (2, &wavy as &dyn Fn(f32) -> Vec<f32>),
+        ] {
+            let rows = [row(1.0), row(1.0), row(0.8), row(0.5)];
+            // flat, one low dome, two low domes, one dome higher than the radius beside a low one
+            for caps in [[0.0, 0.0], [0.1, 0.0], [0.4, 0.3], [0.3, 2.0f32]] {
+                for w in [1e-3f32, 0.6, 7.5] {
+                    let axis = [Vec3::new(0.5, 0.9, 0.5), Vec3::new(-0.3, 0.2, 1.1)];
+                    let options = [LoftOption::NearField(w)];
+                    let (flat, b) =
+                        validate_with_options(&axis, Vec3::X, harmonics, &rows, caps, &options)
+                            .expect("valid");
+                    let block =
+                        flatten_with_options(&axis, Vec3::X, harmonics, &flat, caps, &b, &options);
+                    let [tau, k] = Loft::from_flat(&block)
+                        .near
+                        .expect("a near field")
+                        .map(f64::from);
+                    let highest = f64::from(caps[0].max(caps[1]));
+                    let reach = f64::from(b.reach);
+                    // the stored reach is the largest radius, unless a dome is higher; then the largest
+                    // radius over the angles `row_bounds` reads, with its margin
+                    let largest = if reach > highest {
+                        reach
+                    } else {
+                        let count = 64 * (harmonics + 1);
+                        let half = std::f64::consts::PI / f64::from(count);
+                        let c: Vec<f64> = rows[0].iter().map(|&x| f64::from(x)).collect();
+                        let at = |th: f64| -> f64 {
+                            c[0] + (1..=harmonics as usize)
+                                .map(|k| {
+                                    let (s1, c1) = alice_det_math::sin_cos((k as f64 * th) as f32);
+                                    c[2 * k - 1] * f64::from(c1) + c[2 * k] * f64::from(s1)
+                                })
+                                .sum::<f64>()
+                        };
+                        let slope: f64 = (1..=harmonics as usize)
+                            .map(|k| k as f64 * (c[2 * k - 1].abs() + c[2 * k].abs()))
+                            .sum();
+                        (0..count)
+                            .map(|j| at(2.0 * half * f64::from(j)))
+                            .fold(0.0, f64::max)
+                            + half * slope
+                    };
+                    let mut lw = f64::from(b.l2) * f64::from(b.l);
+                    for (cap, lq) in caps.into_iter().zip(b.lq) {
+                        if cap > 0.0 {
+                            let x = f64::from(lq) * largest.max(f64::from(cap));
+                            lw = lw.max((1.0 + x * x).sqrt());
+                        }
+                    }
+                    let (w, width) = (f64::from(w), reach / 80.0);
+                    let asked = w * (1.0 - 1.0 / lw);
+                    assert!(
+                        (k - width).abs() <= 3.0 * UNIT * width,
+                        "k {k}, not {width}"
+                    );
+                    let tolerance = (6.0 * w).max(3.0 * width) * UNIT;
+                    assert!(
+                        (tau - asked.max(width)).abs() <= tolerance,
+                        "K {harmonics}, caps {caps:?}, w {w}: tau {tau}, not {}",
+                        asked.max(width)
+                    );
+                    from_w += usize::from(asked > width);
+                    compared += 1;
+                }
+            }
+        }
+        // the smallest w leaves the join at its width, the others move it
+        assert_eq!((compared, from_w), (24, 16));
     }
 
     /// The section curve's first derivative (de Boor on the derivative control points) against

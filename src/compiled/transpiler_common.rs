@@ -691,6 +691,7 @@ fn scale_kind(node: &SdfNode) -> ScaleKind {
         | SdfNode::Terrain { .. }
         | SdfNode::Loft { .. }
         | SdfNode::LoftCurves { .. }
+        | SdfNode::LoftWithOptions { .. }
         | SdfNode::SectionStack { .. }
         | SdfNode::SmoothSectionStack { .. }
         | SdfNode::SmoothBlend { .. }
@@ -4043,6 +4044,17 @@ impl<L: ShaderLang> GenericTranspiler<L> {
                 self.loft_globals(&arr, &func, &flat);
                 let var = self.next_var();
                 code.push_str(&L::decl_float(&var, &format!("{func}({point_var})")));
+                var
+            }
+
+            SdfNode::LoftWithOptions { .. } => {
+                // refused: the emit's error, and a call of a function no language declares for a
+                // caller that does not read the error
+                self.read_errors
+                    .push("LoftWithOptions has no shader form".to_owned());
+                let var = self.next_var();
+                let call = format!("alice_loft_with_options_has_no_shader_form({point_var})");
+                code.push_str(&L::decl_float(&var, &call));
                 var
             }
 

@@ -1591,6 +1591,7 @@ impl Compiler {
             // angle 0 is the child itself; any other bend has no bytecode
             SdfNode::ArcBend { child, bend } if bend.is_straight() => step = Step::Pass(child),
             SdfNode::ArcBend { .. } => self.refuse("ArcBend"),
+            SdfNode::LoftWithOptions { .. } => self.refuse("LoftWithOptions"),
 
             SdfNode::SdfSkinning { child, bones } => {
                 // Serialize: [bone_count, (inv_bind_pose[16], current_pose[16], weight) × N]
@@ -1938,9 +1939,10 @@ fn depth_step(node: &SdfNode) -> DepthStep<'_> {
         | SdfNode::SmoothSectionStack { .. } => DepthStep::Leaf,
         SdfNode::ArcBend { child, bend } if bend.is_straight() => DepthStep::Pass(child),
         // refused by the compiler (no bytecode)
-        SdfNode::GridWarp { .. } | SdfNode::BellPull { .. } | SdfNode::ArcBend { .. } => {
-            DepthStep::Leaf
-        }
+        SdfNode::GridWarp { .. }
+        | SdfNode::BellPull { .. }
+        | SdfNode::ArcBend { .. }
+        | SdfNode::LoftWithOptions { .. } => DepthStep::Leaf,
         // compiled as a binary operator: inner first, outer second
         SdfNode::MetricBlend { inner, outer, .. } => DepthStep::Two(inner, outer),
     }
@@ -2060,6 +2062,10 @@ fn validate_node(node: &SdfNode) -> Children<'_> {
         // Unsupported: evaluated by `eval` and written by the shader transpilers
         SdfNode::ArcBend { .. } => {
             return Children::Refused(CompileError::UnsupportedPrimitive("ArcBend".into()));
+        }
+        // Unsupported: evaluated by `eval` alone
+        SdfNode::LoftWithOptions { .. } => {
+            return Children::Refused(CompileError::UnsupportedPrimitive("LoftWithOptions".into()));
         }
         // Unsupported: no bytecode law (previously compiled to a silent sphere)
         SdfNode::Terrain { .. } => {
@@ -2367,13 +2373,25 @@ mod tests {
                         .expect("a valid arc"),
                 ),
             ),
+            (
+                "LoftWithOptions",
+                SdfNode::loft_with_options(
+                    vec![Vec3::ZERO, Vec3::Y],
+                    Vec3::Z,
+                    0,
+                    vec![vec![0.4], vec![0.3]],
+                    [0.0, 0.0],
+                    vec![crate::primitives::loft::LoftOption::NearField(0.5)],
+                )
+                .expect("a straight loft"),
+            ),
         ]
     }
 
     #[test]
     fn every_refused_variant_is_an_unsupported_primitive_error() {
         let trees = refused_trees();
-        assert_eq!(trees.len(), 8);
+        assert_eq!(trees.len(), 9);
         for (name, node) in trees {
             // alone and under a union: the whole tree is refused
             for tree in [node.clone(), SdfNode::sphere(0.3).union(node)] {

@@ -271,6 +271,7 @@ pub fn eval_scaled(node: &SdfNode, point: Vec3) -> (f32, f32) {
         | SdfNode::Terrain { .. }
         | SdfNode::Loft { .. }
         | SdfNode::LoftCurves { .. }
+        | SdfNode::LoftWithOptions { .. }
         | SdfNode::SectionStack { .. }
         | SdfNode::SmoothSectionStack { .. }
         | SdfNode::SmoothBlend { .. }

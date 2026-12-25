@@ -2,12 +2,13 @@
 //!
 //! A blend of width k reads a child's value and slope wherever the two values differ by less than
 //! k, so up to k off the surface. A loft whose field changes its divisor, or goes over to another
-//! bound, inside that range gives the blend a harder fold than the blend's width asks for.
+//! bound, inside that range gives the blend a harder fold than the blend's width asks for. A loft with a
+//! near field as wide as the blend needs keeps one field there.
 //!
 //! Two made-up scenes, each a straight loft of circles (axis from the origin to (0, 2, 0), flat
 //! ends) blended with a sphere, read in the plane z = 0:
-//! - `the_fold_of_a_blend_is_as_round_as_with_one_divisor`: rows of unequal slope, so the loft's
-//!   divisor changes along the axis and away from the surface;
+//! - `the_fold_of_a_blend_is_as_round_as_with_one_divisor`: rows of unequal slope, so the divisor of a
+//!   loft without a near field changes along the axis and away from the surface;
 //! - `the_far_bound_leaves_the_field_a_blend_reads`: rows whose bounds are all equal, so there is one
 //!   divisor already and only the far bound can change the value.
 //!
@@ -24,6 +25,7 @@
 
 use alice_sdf::operations::{BlendMode, SmoothKernel};
 use alice_sdf::prelude::*;
+use alice_sdf::primitives::loft::LoftOption;
 use glam::DVec2;
 
 /// The loft's length along y
@@ -108,11 +110,15 @@ impl Reference<'_> {
     }
 
     fn node(&self) -> SdfNode {
-        SdfNode::loft(
+        // A blend of width WIDTH reads the loft's values up to WIDTH, and a circle's skin is no farther
+        // than the divisor times the value
+        SdfNode::loft_with_options(
             vec![Vec3::ZERO, Vec3::new(0.0, LENGTH as f32, 0.0)],
             Vec3::Z,
             0,
             self.rows.iter().map(|&r| vec![r as f32]).collect(),
+            [0.0, 0.0],
+            vec![LoftOption::NearField((self.divisor() * WIDTH) as f32)],
         )
         .expect("a straight loft of circles")
     }

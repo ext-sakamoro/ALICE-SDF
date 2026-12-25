@@ -395,6 +395,38 @@ impl SdfNode {
         })
     }
 
+    /// [`SdfNode::loft_capped`] on an axis of exactly two points, with options.
+    ///
+    /// [`LoftOption::NearField`](crate::primitives::loft::LoftOption::NearField)`(w)` keeps the loft's own
+    /// field, with one divisor, out to the distance `w` from its surface: every outside point no farther
+    /// than `w` reads it, and only beyond does the far bound take over. The slope is at most 1
+    /// everywhere, and no value is above the distance.
+    ///
+    /// # Errors
+    /// As [`SdfNode::loft_capped`]; an axis of more than two points, also when they lie on one line; no
+    /// option, or one given twice; a near field distance that is not finite and above 0
+    pub fn loft_with_options(
+        axis: Vec<Vec3>,
+        up: Vec3,
+        harmonics: u32,
+        rows: Vec<Vec<f32>>,
+        caps: [f32; 2],
+        options: Vec<crate::primitives::loft::LoftOption>,
+    ) -> Result<Self, crate::primitives::loft::LoftError> {
+        let (rows, bounds) = crate::primitives::loft::validate_with_options(
+            &axis, up, harmonics, &rows, caps, &options,
+        )?;
+        Ok(Self::LoftWithOptions {
+            axis,
+            up,
+            harmonics,
+            rows,
+            caps,
+            bounds: Box::new(bounds),
+            options,
+        })
+    }
+
     /// Curve sections swept along a spline axis, both ends flat: each row is the control points of
     /// a closed counter-clockwise periodic uniform cubic B-spline in the frame's plane (see
     /// [`crate::primitives::loft`]).

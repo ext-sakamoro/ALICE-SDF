@@ -516,6 +516,9 @@ cargo test --features msl,glsl,hlsl,blinkscript --test test_shader_no_fused_mult
 step "test: ArcBend oracle (glsl + hlsl + blinkscript + jit + rust、ci.yml と対)"
 ALICE_SDF_REQUIRE_CXX=1 cargo test --features glsl,hlsl,blinkscript,jit,rust --test test_arc_bend_oracle --test test_arc_bend_centre_oracle
 
+step "test: loft options refused by name (glsl + hlsl + jit + rust、ci.yml と対)"
+cargo test --features glsl,hlsl,jit,rust --test test_loft_with_options
+
 step "test: deep and wide trees through WGSL / GLSL / HLSL, output SHA-256 vs recorded list (gpu + glsl + hlsl、ci.yml と対)"
 cargo test --features gpu,glsl,hlsl --test transpile_deep_tree --test transpile_deep_nest
 
@@ -637,7 +640,7 @@ step "gpu-parity: GPU <-> CPU law parity, shader validation, GPU marching cubes 
 ALICE_SDF_REQUIRE_GPU=1 cargo test --features "gpu,glsl,gpu-mesh,texture-fit" \
   --test test_gpu_law_parity --test test_gpu_workgroup_size --test test_gpu_noise_parity --test test_round_tie_parity \
   --test test_transpiler_naga_validate --test noise_shader_validate --test test_mesh_orientation --test test_mc_shared_vertex_oracle \
-  --test test_texture_shader_gpu_parity --test test_npr_bytecode_gpu_parity --test test_instanced_wgsl_gpu_parity --test sdf2d_wgsl_oracle --test test_grid_warp_oracle --test test_arc_bend_oracle --test test_arc_bend_centre_oracle \
+  --test test_texture_shader_gpu_parity --test test_npr_bytecode_gpu_parity --test test_instanced_wgsl_gpu_parity --test sdf2d_wgsl_oracle --test test_grid_warp_oracle --test test_arc_bend_oracle --test test_arc_bend_centre_oracle --test test_loft_with_options \
   --test test_gpu_eval_api_oracle --test test_glsl_export_oracle --test test_soft_shadow_glsl_parity --test test_shader_precise_temporaries \
   --test test_rest_point --test test_node_data_gpu_parity --test test_union_bound_oracle --test test_gpu_lifecycle_oracle --test test_one_call_site
 

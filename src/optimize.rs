@@ -377,6 +377,7 @@ fn optimize_children(node: &SdfNode) -> SdfNode {
         | SdfNode::Terrain { .. }
         | SdfNode::Loft { .. }
         | SdfNode::LoftCurves { .. }
+        | SdfNode::LoftWithOptions { .. }
         | SdfNode::SectionStack { .. }
         | SdfNode::SmoothSectionStack { .. } => node.clone(),
         // these have children, but their subtrees are returned as they are

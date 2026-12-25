@@ -867,7 +867,9 @@ pub fn eval_interval(node: &SdfNode, bounds: Vec3Interval) -> Interval {
         // divided by its own local Lipschitz bound at construction: 1-Lipschitz
         SdfNode::SmoothSectionStack(_) => ia_lipschitz(node, bounds, 1.0),
         // the field is already divided by its bound: 1-Lipschitz
-        SdfNode::Loft { .. } | SdfNode::LoftCurves { .. } => ia_lipschitz(node, bounds, 1.0),
+        SdfNode::Loft { .. } | SdfNode::LoftCurves { .. } | SdfNode::LoftWithOptions { .. } => {
+            ia_lipschitz(node, bounds, 1.0)
+        }
         SdfNode::RoundedRect2D { .. } | SdfNode::Annular2D { .. } => {
             ia_lipschitz(node, bounds, 1.0)
         }
@@ -1839,6 +1841,7 @@ fn lipschitz_visit(node: &SdfNode) -> LVisit<'_> {
         | SdfNode::Polygon2D { .. }
         | SdfNode::Loft { .. }
         | SdfNode::LoftCurves { .. }
+        | SdfNode::LoftWithOptions { .. }
         | SdfNode::RoundedRect2D { .. }
         | SdfNode::Annular2D { .. }
         | SdfNode::Egg { .. }
