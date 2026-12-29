@@ -27,6 +27,7 @@ pub(crate) fn clamp_total(x: f32, lo: f32, hi: f32) -> f32 {
 
 mod arc_shape;
 mod barrel;
+pub(crate) mod bent_section_stack;
 mod bezier;
 mod blobby_cross;
 mod box3d;
@@ -102,6 +103,9 @@ mod vesica;
 
 pub use arc_shape::sdf_arc_shape;
 pub use barrel::sdf_barrel;
+pub use bent_section_stack::{
+    BentLine, BentSectionStack, BentSectionStackData, BentSectionStackError, SectionRow, SoftFar,
+};
 pub use bezier::sdf_bezier;
 pub use blobby_cross::sdf_blobby_cross;
 pub use box3d::{sdf_box3d, sdf_box3d_at, sdf_box3d_r, sdf_rounded_box3d};

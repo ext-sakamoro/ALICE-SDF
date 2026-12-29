@@ -48,6 +48,19 @@ impl SdfNode {
         crate::primitives::ProfiledBarLaw::new(bar).map(Self::ProfiledBar)
     }
 
+    /// Flat sections along a line that is straight, bends once and is straight again, closed at both ends
+    ///
+    /// # Errors
+    ///
+    /// [`crate::primitives::BentSectionStackError`] when a parameter is out of range
+    pub fn bent_section_stack(
+        data: crate::primitives::BentSectionStackData,
+    ) -> Result<Self, crate::primitives::BentSectionStackError> {
+        crate::primitives::BentSectionStack::from_data(data)
+            .map(Box::new)
+            .map(Self::BentSectionStack)
+    }
+
     /// Create an axis-aligned box with the given **full** dimensions
     /// (`width` × `height` × `depth`; the node stores half of each).
     ///

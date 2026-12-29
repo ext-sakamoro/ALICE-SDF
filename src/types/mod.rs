@@ -21,7 +21,10 @@ pub use crate::modifiers::{
 pub use crate::operations::{
     BranchCleft, BranchFade, BranchJoin, BranchJoinError, BranchSide, BranchSwell,
 };
-pub use crate::primitives::{BarDivisor, ProfiledBar, ProfiledBarError};
+pub use crate::primitives::{
+    BarDivisor, BentLine, BentSectionStack, BentSectionStackData, BentSectionStackError, ProfiledBar,
+    ProfiledBarError, SectionRow, SoftFar,
+};
 pub use containers::{Aabb, Hit, Ray, SdfMetadata, SdfTree};
 
 /// Category of an SDF node variant
@@ -1512,6 +1515,10 @@ pub enum SdfNode {
         #[serde(deserialize_with = "crate::operations::branch_join::deserialize_join")]
         join: Box<crate::operations::BranchJoinLaw>,
     },
+    /// Flat sections along a middle line that bends once, closed by a plane at both ends (see
+    /// [`crate::primitives::BentSectionStack`])
+    #[serde(deserialize_with = "crate::primitives::bent_section_stack::deserialize_stack")]
+    BentSectionStack(Box<crate::primitives::BentSectionStack>),
 }
 
 impl SdfNode {
@@ -1597,7 +1604,8 @@ impl SdfNode {
             | Self::Terrain { .. }
             | Self::SectionStack(_)
             | Self::SmoothSectionStack(_)
-            | Self::ProfiledBar(_) => SdfCategory::Primitive,
+            | Self::ProfiledBar(_)
+            | Self::BentSectionStack(_) => SdfCategory::Primitive,
 
             // === Operations ===
             Self::Union { .. }

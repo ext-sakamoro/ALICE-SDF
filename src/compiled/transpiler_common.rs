@@ -57,6 +57,7 @@ const fn unsupported_name(node: &SdfNode) -> Option<&'static str> {
     // child of a node that changes the distance and this list is silent.
     match node {
         SdfNode::ProfiledBar(..) => Some("ProfiledBar"),
+        SdfNode::BentSectionStack(..) => Some("BentSectionStack"),
         SdfNode::JoinAround { .. } => Some("JoinAround"),
         SdfNode::BranchJoin { .. } => Some("BranchJoin"),
         SdfNode::TwistStop { .. } => Some("TwistStop"),
@@ -700,6 +701,7 @@ fn scale_kind(node: &SdfNode) -> ScaleKind {
         | SdfNode::SmoothSectionStack { .. }
         | SdfNode::SmoothBlend { .. }
         | SdfNode::ProfiledBar(..)
+        | SdfNode::BentSectionStack(..)
         | SdfNode::JoinAround { .. }
         | SdfNode::TwistStop { .. }
         | SdfNode::RotationByHeight { .. }
@@ -3828,6 +3830,7 @@ impl<L: ShaderLang> GenericTranspiler<L> {
 
             // no shader text yet: the tree is refused by name (`try_transpile*`)
             SdfNode::ProfiledBar(..)
+            | SdfNode::BentSectionStack(..)
             | SdfNode::JoinAround { .. }
             | SdfNode::BranchJoin { .. }
             | SdfNode::TwistStop { .. }

@@ -199,7 +199,8 @@ macro_rules! for_each_child {
             | Self::LoftCurves { .. }
             | Self::SectionStack { .. }
             | Self::SmoothSectionStack { .. }
-            | Self::ProfiledBar(..) => {}
+            | Self::ProfiledBar(..)
+            | Self::BentSectionStack(..) => {}
         }
     }};
 }

@@ -242,6 +242,7 @@ fn validate_node_dimensions(node: &SdfNode) -> Result<(), String> {
         | SdfNode::SmoothBlend { .. }
         // their numbers are checked when the JSON is read
         | SdfNode::ProfiledBar(..)
+        | SdfNode::BentSectionStack(..)
         | SdfNode::JoinAround { .. }
         | SdfNode::BranchJoin { .. }
         | SdfNode::TwistStop { .. }
