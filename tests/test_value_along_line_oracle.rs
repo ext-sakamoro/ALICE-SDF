@@ -413,6 +413,42 @@ fn value_is_the_closed_form() {
     assert!(zones.iter().all(|&n| n > 300), "places {zones:?}");
 }
 
+/// Fades of one line look from it once; a fade of another line looks from its own
+#[test]
+fn two_lines_in_one_product_are_read_each_by_itself() {
+    let mut g = Lcg(151);
+    let one = line(1.0, 0.25);
+    let two = BentLine {
+        angle: 2.5,
+        depth: -0.2,
+        ..one
+    };
+    let (laid, other) = (Laid::new(one), Laid::new(two));
+    let depth = |line: BentLine| Fade {
+        of: FadeOf::LineDepth { line },
+        from: -0.8,
+        to: 0.8,
+    };
+    let (f, h) = (depth(one), depth(two));
+    let add = AddByPlaceData {
+        amount: 0.5,
+        fades: vec![f, h],
+        other: None,
+    };
+    let tree = ball().add_by_place(add).expect("needs no closing");
+    let mut apart = 0;
+    for _ in 0..1500 {
+        let p = laid.place(&mut g);
+        let (a, b) = (laid.read(p), other.read(p));
+        let want = ball_at(p) + 0.5 * fade(&f, p, &a) * fade(&h, p, &b);
+        let got = f64::from(eval(&tree, p));
+        assert!((got - want).abs() < 2e-6, "{p}: {got} vs {want}");
+        // where the first line's foot would give the second fade another value
+        apart += usize::from((fade(&h, p, &a) - fade(&h, p, &b)).abs() > 0.05);
+    }
+    assert!(apart > 1000, "places that tell the two apart: {apart}");
+}
+
 /// Without a bend the two are plain lengths along the axes
 #[test]
 fn a_straight_line_reads_the_axes() {
@@ -552,6 +588,64 @@ fn boxes_hold_every_value() {
         }
     }
     assert!(boxes.iter().all(|&n| n > 100), "boxes {boxes:?}");
+}
+
+/// The height alone in small boxes before the centre, where it is steepest, and in large ones round the centre
+///
+/// Before the centre its range is its slope there times the box's reach, and the span stays short of the whole
+/// amount. Beyond the centre the foot lies on the far side of the bend, so a box that reaches past the closing has
+/// to take every height.
+#[test]
+fn boxes_near_the_centre_hold_the_height() {
+    let mut g = Lcg(157);
+    let l = line(PI, 0.0);
+    let laid = Laid::new(l);
+    let bend = l.length / l.angle;
+    for (share, off, wide) in [
+        (0.89_f32, [0.5, 0.75], [0.02, 0.08]),
+        (0.6, [1.1, 1.4], [0.5, 0.7]),
+    ] {
+        let shut = Fade {
+            of: FadeOf::LineDepth { line: l },
+            from: l.depth + share * bend,
+            to: l.depth + (share - 0.05) * bend,
+        };
+        let fall = Fade {
+            from: 0.4,
+            to: -0.4,
+            ..height(l)
+        };
+        let add = AddByPlaceData {
+            amount: 5.0,
+            fades: vec![shut, fall],
+            other: None,
+        };
+        let tree = ball().add_by_place(add).expect("closed in time");
+        let mut added = 0;
+        for _ in 0..300 {
+            let way = g.range(0.15, 0.45);
+            let (y, z) = laid.beside(way, g.range(off[0], off[1]) * bend);
+            let centre = Vec3::new(0.0, y, z);
+            let half = Vec3::splat(g.range(wide[0], wide[1]) * bend);
+            let bounds = Vec3Interval::from_bounds(centre - half, centre + half);
+            let span = eval_interval(&tree, bounds);
+            for _ in 0..60 {
+                let p = centre + half * g.place(1.0);
+                let v = eval(&tree, p);
+                assert!(
+                    span.lo <= v && v <= span.hi,
+                    "{v} outside [{}, {}]",
+                    span.lo,
+                    span.hi
+                );
+                added += usize::from((f64::from(v) - ball_at(p)).abs() > 1e-3);
+            }
+            if share > 0.8 {
+                assert!(span.hi - span.lo < 4.9, "{span:?} over {half}");
+            }
+        }
+        assert!(added > 3_000, "places with an amount: {added}");
+    }
 }
 
 #[test]
