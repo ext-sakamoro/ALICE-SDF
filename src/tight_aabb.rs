@@ -568,6 +568,18 @@ fn level_region(node: &SdfNode, xf: &Affine, delta: f32) -> Region {
             let d = delta + join.deepest();
             level_region(a, xf, d).hull(level_region(b, xf, d))
         }
+        // the join is at least the smallest of the three − a sixth of the widths − the larger swell
+        SdfNode::BranchJoin {
+            trunk,
+            left,
+            right,
+            join,
+        } => {
+            let d = delta + join.deepest();
+            level_region(trunk, xf, d)
+                .hull(level_region(left, xf, d))
+                .hull(level_region(right, xf, d))
+        }
         // child + amount · F, F in [0, 1]: a positive amount only takes away
         SdfNode::AddByPlace { child, add } => {
             level_region(child, xf, delta + (-add.data().amount).law_max(0.0))

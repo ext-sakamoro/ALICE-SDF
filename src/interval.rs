@@ -14,6 +14,7 @@ use crate::compiled::real::law_max_f32;
 use crate::compiled::real::law_min_f32;
 use crate::compiled::real::LawMinMax;
 use crate::crispy::round_half_up;
+use crate::operations::BranchJoinLaw;
 use crate::types::SdfNode;
 use crate::work_stack::WorkStack;
 use glam::{Quat, Vec3};
@@ -870,6 +871,16 @@ pub fn eval_interval(node: &SdfNode, bounds: Vec3Interval) -> Interval {
         SdfNode::JoinAround { a, b, join } => {
             join.over(eval_interval(a, bounds), eval_interval(b, bounds), bounds)
         }
+        SdfNode::BranchJoin {
+            trunk,
+            left,
+            right,
+            join,
+        } => join.over(
+            eval_interval(trunk, bounds),
+            [eval_interval(left, bounds), eval_interval(right, bounds)],
+            bounds,
+        ),
         SdfNode::TwistStop { child, stop } => eval_interval(child, stop.over(bounds)),
         SdfNode::RotationByHeight { child, law } => eval_interval(child, law.over(bounds)),
         SdfNode::AddByPlace { child, add } => add.over(eval_interval(child, bounds), bounds),
@@ -1727,6 +1738,10 @@ pub(crate) fn lipschitz_rec(node: &SdfNode, depth: u32, native_levels: u32) -> f
             let lb = lipschitz_rec(b, depth + 1, native_levels);
             bin_law(law, la, lb)
         }
+        LVisit::Three(children, join) => {
+            let [t, a, b] = children.map(|c| lipschitz_rec(c, depth + 1, native_levels));
+            join.slope(t, [a, b])
+        }
     }
 }
 
@@ -1750,6 +1765,10 @@ fn lipschitz_iter(node: &SdfNode) -> f32 {
                     owed.push(LOwed::Second(b, law));
                     node = a;
                 }
+                LVisit::Three([trunk, left, right], join) => {
+                    owed.push(LOwed::Left(left, right, join));
+                    node = trunk;
+                }
             }
         };
         loop {
@@ -1763,6 +1782,17 @@ fn lipschitz_iter(node: &SdfNode) -> f32 {
                 }
                 Some(LOwed::Bin(law, la)) => l = bin_law(law, la, l),
                 Some(LOwed::Un(law)) => l = un_law(law, l),
+                Some(LOwed::Left(left, right, join)) => {
+                    owed.push(LOwed::Right(right, join, l));
+                    node = left;
+                    break;
+                }
+                Some(LOwed::Right(right, join, trunk)) => {
+                    owed.push(LOwed::Branches(join, trunk, l));
+                    node = right;
+                    break;
+                }
+                Some(LOwed::Branches(join, trunk, left)) => l = join.slope(trunk, [left, l]),
             }
         }
     }
@@ -1776,6 +1806,12 @@ enum LOwed<'a> {
     Bin(BinLaw, f32),
     /// apply a one-child law
     Un(UnLaw),
+    /// the trunk's bound is under way: bound the first branch, then the second
+    Left(&'a SdfNode, &'a SdfNode, &'a BranchJoinLaw),
+    /// bound the second branch (the trunk's bound carried here)
+    Right(&'a SdfNode, &'a BranchJoinLaw, f32),
+    /// apply the join's law to the trunk's and the first branch's bounds and the second's
+    Branches(&'a BranchJoinLaw, f32, f32),
 }
 
 /// One node of `eval_lipschitz`: a leaf's bound, or the children and the law that combines their
@@ -1973,6 +2009,12 @@ fn lipschitz_visit(node: &SdfNode) -> LVisit<'_> {
             let (sum, most, add) = join.slope_law();
             LVisit::Two(a, b, BinLaw::Around { sum, most, add })
         }
+        SdfNode::BranchJoin {
+            trunk,
+            left,
+            right,
+            join,
+        } => LVisit::Three([trunk, left, right], join),
         SdfNode::AddByPlace { child, add } => {
             let (times, plus) = add.slope_law();
             LVisit::One(child, UnLaw::MulAdd(times, plus))
@@ -2122,6 +2164,8 @@ enum LVisit<'a> {
     One(&'a SdfNode, UnLaw),
     /// two operands, whose bounds the law combines
     Two(&'a SdfNode, &'a SdfNode, BinLaw),
+    /// a trunk and two branches, whose bounds the join combines
+    Three([&'a SdfNode; 3], &'a BranchJoinLaw),
 }
 
 /// The law of a one-child node on its child's bound `l`

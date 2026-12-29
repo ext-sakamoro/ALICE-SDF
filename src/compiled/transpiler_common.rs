@@ -58,6 +58,7 @@ const fn unsupported_name(node: &SdfNode) -> Option<&'static str> {
     match node {
         SdfNode::ProfiledBar(..) => Some("ProfiledBar"),
         SdfNode::JoinAround { .. } => Some("JoinAround"),
+        SdfNode::BranchJoin { .. } => Some("BranchJoin"),
         SdfNode::TwistStop { .. } => Some("TwistStop"),
         SdfNode::RotationByHeight { .. } => Some("RotationByHeight"),
         SdfNode::AddByPlace { .. } => Some("AddByPlace"),
@@ -3828,6 +3829,7 @@ impl<L: ShaderLang> GenericTranspiler<L> {
             // no shader text yet: the tree is refused by name (`try_transpile*`)
             SdfNode::ProfiledBar(..)
             | SdfNode::JoinAround { .. }
+            | SdfNode::BranchJoin { .. }
             | SdfNode::TwistStop { .. }
             | SdfNode::RotationByHeight { .. }
             | SdfNode::AddByPlace { .. } => {

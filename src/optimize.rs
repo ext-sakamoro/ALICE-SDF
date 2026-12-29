@@ -396,6 +396,7 @@ fn optimize_children(node: &SdfNode) -> SdfNode {
         | SdfNode::SmoothBlend { .. }
         | SdfNode::BellPull { .. }
         | SdfNode::JoinAround { .. }
+        | SdfNode::BranchJoin { .. }
         | SdfNode::TwistStop { .. }
         | SdfNode::RotationByHeight { .. }
         | SdfNode::AddByPlace { .. } => node.clone(),

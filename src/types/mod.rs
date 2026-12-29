@@ -18,6 +18,9 @@ mod transforms;
 pub use crate::modifiers::{
     HeightAxis, RotationByHeight, RotationByHeightError, TwistStop, TwistStopError,
 };
+pub use crate::operations::{
+    BranchCleft, BranchFade, BranchJoin, BranchJoinError, BranchSide, BranchSwell,
+};
 pub use crate::primitives::{BarDivisor, ProfiledBar, ProfiledBarError};
 pub use containers::{Aabb, Hit, Ray, SdfMetadata, SdfTree};
 
@@ -1497,6 +1500,18 @@ pub enum SdfNode {
         /// The axis, its centre, the angle and the two heights
         law: crate::modifiers::RotationByHeightLaw,
     },
+    /// A trunk and two branches joined in one operation (see [`crate::operations::BranchJoinLaw`])
+    BranchJoin {
+        /// The trunk
+        trunk: Arc<Self>,
+        /// The branch of the first side
+        left: Arc<Self>,
+        /// The branch of the second side
+        right: Arc<Self>,
+        /// The two sides and the cleft between them
+        #[serde(deserialize_with = "crate::operations::branch_join::deserialize_join")]
+        join: Box<crate::operations::BranchJoinLaw>,
+    },
 }
 
 impl SdfNode {
@@ -1611,7 +1626,8 @@ impl SdfNode {
             | Self::ExpSmoothIntersection { .. }
             | Self::ExpSmoothSubtraction { .. }
             | Self::SmoothBlend { .. }
-            | Self::JoinAround { .. } => SdfCategory::Operation,
+            | Self::JoinAround { .. }
+            | Self::BranchJoin { .. } => SdfCategory::Operation,
 
             // === Transforms ===
             Self::Translate { .. }
@@ -1756,6 +1772,9 @@ impl SdfNode {
             | Self::Engrave { a, b, .. }
             | Self::Groove { a, b, .. }
             | Self::Tongue { a, b, .. } => 1 + a.node_count() + b.node_count(),
+            Self::BranchJoin {
+                trunk, left, right, ..
+            } => 1 + trunk.node_count() + left.node_count() + right.node_count(),
 
             // Transforms and modifiers: 1 + child
             Self::Translate { child, .. }

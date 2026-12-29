@@ -224,6 +224,9 @@ fn get_children(node: &SdfNode) -> Vec<&SdfNode> {
         | SdfNode::ExpSmoothSubtraction { a, b, .. }
         | SdfNode::SmoothBlend { a, b, .. }
         | SdfNode::JoinAround { a, b, .. } => vec![a.as_ref(), b.as_ref()],
+        SdfNode::BranchJoin {
+            trunk, left, right, ..
+        } => vec![trunk.as_ref(), left.as_ref(), right.as_ref()],
         // `inner` first, as the evaluators read them
         SdfNode::MetricBlend { inner, outer, .. } => vec![inner.as_ref(), outer.as_ref()],
 
@@ -996,6 +999,22 @@ fn replace_child(node: &SdfNode, child_idx: usize, new_child: Arc<SdfNode>) -> S
             SdfNode::JoinAround {
                 a,
                 b,
+                join: join.clone(),
+            }
+        }
+        SdfNode::BranchJoin {
+            trunk,
+            left,
+            right,
+            join,
+        } => {
+            let mut children = [trunk.clone(), left.clone(), right.clone()];
+            children[child_idx] = new_child;
+            let [trunk, left, right] = children;
+            SdfNode::BranchJoin {
+                trunk,
+                left,
+                right,
                 join: join.clone(),
             }
         }
