@@ -314,6 +314,26 @@ impl SdfNode {
         })
     }
 
+    /// A trunk and two branches joined in one operation, with a cleft between the branches and an
+    /// optional swell beside each
+    ///
+    /// # Errors
+    ///
+    /// [`crate::operations::BranchJoinError`] when a parameter is out of range
+    pub fn branch_join(
+        trunk: Self,
+        left: Self,
+        right: Self,
+        join: crate::operations::BranchJoin,
+    ) -> Result<Self, crate::operations::BranchJoinError> {
+        Ok(Self::BranchJoin {
+            trunk: Arc::new(trunk),
+            left: Arc::new(left),
+            right: Arc::new(right),
+            join: Box::new(crate::operations::BranchJoinLaw::new(join)?),
+        })
+    }
+
     /// Adds a value where a product of fades says so
     ///
     /// # Errors

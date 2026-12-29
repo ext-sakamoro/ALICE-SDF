@@ -70,6 +70,13 @@ macro_rules! for_each_child {
                 visit(inner);
                 visit(outer);
             }
+            Self::BranchJoin {
+                trunk, left, right, ..
+            } => {
+                visit(trunk);
+                visit(left);
+                visit(right);
+            }
 
             // 単項 transform (7) + modifier (23) + Animated
             Self::Translate { child, .. }

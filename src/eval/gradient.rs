@@ -335,6 +335,7 @@ pub fn eval_gradient(node: &SdfNode, point: Vec3) -> Vec3 {
         | SdfNode::GridWarp { .. }
         | SdfNode::BellPull { .. }
         | SdfNode::JoinAround { .. }
+        | SdfNode::BranchJoin { .. }
         | SdfNode::TwistStop { .. }
         | SdfNode::RotationByHeight { .. }
         | SdfNode::AddByPlace { .. } => numerical_gradient_of(node, point),

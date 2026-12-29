@@ -12,7 +12,10 @@ use alice_sdf::operations::{
     AddByPlaceData, BlendMode, Fade, FadeOf, JoinAroundData, SmoothKernel, Swell,
 };
 use alice_sdf::tight_aabb::{analytic_aabb, AnalyticAabb};
-use alice_sdf::types::{BarDivisor, ProfiledBar, SdfNode, TwistStop};
+use alice_sdf::types::{
+    BarDivisor, BranchCleft, BranchFade, BranchJoin, BranchSide, BranchSwell, ProfiledBar, SdfNode,
+    TwistStop,
+};
 use glam::Vec3;
 
 const ROOM: f32 = 2.5;
@@ -60,6 +63,50 @@ fn bar(flatten: f32, bow: f32) -> SdfNode {
         divisor: BarDivisor::Full,
     })
     .expect("a valid bar")
+}
+
+/// A ball with two balls below it, every fade open in the room.
+fn branched(amount: f32) -> SdfNode {
+    let open = BranchFade {
+        from: 80.0,
+        to: 90.0,
+    };
+    let side = |x| BranchSide {
+        point: Vec3::new(x, 0.0, 0.0),
+        width: 0.6,
+        fade: open,
+        forward: Vec3::Z,
+        front: open,
+        cut: 0.0,
+        swell: BranchSwell {
+            amount,
+            reach: 0.8,
+            skin: 9.0,
+            towards: Vec3::Y,
+            turned: BranchFade {
+                from: -90.0,
+                to: -80.0,
+            },
+            fade: open,
+        },
+    };
+    SdfNode::branch_join(
+        ball(0.0, 0.7),
+        SdfNode::sphere(0.5).translate(0.5, -0.7, 0.0),
+        SdfNode::sphere(0.5).translate(-0.5, -0.7, 0.0),
+        BranchJoin {
+            sides: [side(0.4), side(-0.4)],
+            cleft: BranchCleft {
+                width: 0.5,
+                full: 0.05,
+                soften: 0.001,
+                turn: 0.5,
+                meet: 0.1,
+                fade: open,
+            },
+        },
+    )
+    .expect("a valid join")
 }
 
 /// `spare`: how much longer than the spread of the inside places the box may be, in each direction
@@ -115,6 +162,9 @@ fn the_box_holds_the_inside() {
     check("join", &joined(None), 0.4);
     check("join with a swell", &joined(Some(0.1)), 0.6);
     check("join with a hollow", &joined(Some(-0.1)), 0.4);
+    // three balls grow by (.6 + .5)/6 each way, the swell adds its amount
+    check("two branches", &branched(0.0), 0.6);
+    check("two branches with swells", &branched(0.1), 0.8);
     // a turned bar: its box is that of the ring it turns in
     check(
         "turn that stops",

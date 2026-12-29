@@ -1590,6 +1590,7 @@ impl Compiler {
             SdfNode::BellPull { .. } => self.refuse("BellPull"),
             SdfNode::ProfiledBar(..) => self.refuse("ProfiledBar"),
             SdfNode::JoinAround { .. } => self.refuse("JoinAround"),
+            SdfNode::BranchJoin { .. } => self.refuse("BranchJoin"),
             SdfNode::TwistStop { .. } => self.refuse("TwistStop"),
             SdfNode::RotationByHeight { .. } => self.refuse("RotationByHeight"),
             SdfNode::AddByPlace { .. } => self.refuse("AddByPlace"),
@@ -2067,6 +2068,9 @@ fn validate_node(node: &SdfNode) -> Children<'_> {
         SdfNode::JoinAround { .. } => {
             return Children::Refused(CompileError::UnsupportedPrimitive("JoinAround".into()));
         }
+        SdfNode::BranchJoin { .. } => {
+            return Children::Refused(CompileError::UnsupportedPrimitive("BranchJoin".into()));
+        }
         SdfNode::TwistStop { .. } => {
             return Children::Refused(CompileError::UnsupportedPrimitive("TwistStop".into()));
         }
@@ -2312,6 +2316,34 @@ mod tests {
             fade,
             swell: None,
         };
+        let span = |from, to| crate::operations::BranchFade { from, to };
+        let side = |x| crate::operations::BranchSide {
+            point: Vec3::new(x, 0.0, 0.0),
+            width: 0.1,
+            fade: span(0.5, 1.0),
+            forward: Vec3::Z,
+            front: span(0.0, 0.3),
+            cut: 0.5,
+            swell: crate::operations::BranchSwell {
+                amount: 0.01,
+                reach: 0.2,
+                skin: 0.2,
+                towards: Vec3::Y,
+                turned: span(-0.1, 0.1),
+                fade: span(0.5, 1.0),
+            },
+        };
+        let branches = crate::operations::BranchJoin {
+            sides: [side(0.3), side(-0.3)],
+            cleft: crate::operations::BranchCleft {
+                width: 0.1,
+                full: 0.05,
+                soften: 0.001,
+                turn: 0.5,
+                meet: 0.05,
+                fade: span(0.3, 0.6),
+            },
+        };
         vec![
             (
                 "Triangle",
@@ -2408,6 +2440,16 @@ mod tests {
                 SdfNode::sphere(0.3)
                     .join_around(SdfNode::box3d(0.5, 0.5, 0.5), around)
                     .expect("a valid join"),
+            ),
+            (
+                "BranchJoin",
+                SdfNode::branch_join(
+                    SdfNode::sphere(0.5),
+                    SdfNode::box3d(0.2, 0.9, 0.2).translate(0.3, -0.5, 0.0),
+                    SdfNode::box3d(0.2, 0.9, 0.2).translate(-0.3, -0.5, 0.0),
+                    branches,
+                )
+                .expect("a valid join"),
             ),
             (
                 "TwistStop",

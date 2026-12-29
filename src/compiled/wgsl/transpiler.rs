@@ -685,6 +685,13 @@ impl WgslShader {
                 Self::collect_materials(a, out);
                 Self::collect_materials(b, out);
             }
+            SdfNode::BranchJoin {
+                trunk, left, right, ..
+            } => {
+                Self::collect_materials(trunk, out);
+                Self::collect_materials(left, out);
+                Self::collect_materials(right, out);
+            }
             // 単項（子持ち）: 子を再帰探索
             SdfNode::Translate { child, .. }
             | SdfNode::Rotate { child, .. }
