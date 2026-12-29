@@ -12,6 +12,7 @@
 use alice_det_math::{powf64, sin_cos64, sqrt64};
 use std::f64::consts::FRAC_PI_2;
 
+use super::line::{eased, Bend, Line};
 use super::BentSectionStackData;
 use crate::compiled::real::LawMinMax;
 
@@ -181,15 +182,7 @@ pub(super) struct Second {
 #[derive(Debug, Clone)]
 pub(super) struct Skin {
     pub(super) exponent: f64,
-    pub(super) depth: f64,
-    start: f64,
-    length: f64,
-    ease: f64,
-    angle: f64,
-    turned: (f64, f64),
-    /// the arc's first place, and where the line is straight again: way below `start`, height, depth
-    arc: [f64; 3],
-    pub(super) after: [f64; 3],
+    pub(super) line: Line,
     pub(super) pieces: Vec<Piece>,
     /// the unit section over a quarter turn, one more place than cells
     table: Vec<[f64; 4]>,
@@ -197,64 +190,13 @@ pub(super) struct Skin {
     pub(super) round: f64,
 }
 
-/// The nodes and weights of Gauss's rule with eight places on `[−1, 1]`, one half
-const GAUSS: [(f64, f64); 4] = [
-    (0.183_434_642_495_649_8, 0.362_683_783_378_362),
-    (0.525_532_409_916_329, 0.313_706_645_877_887_3),
-    (0.796_666_477_413_626_7, 0.222_381_034_453_374_48),
-    (0.960_289_856_497_536_3, 0.101_228_536_290_376_26),
-];
-
-/// The integral of an eased rate `u²(3 − 2u)` from 0 to `u`
-fn eased(u: f64) -> f64 {
-    u * u * u * (1.0 - 0.5 * u)
-}
-
-/// `(∫ cos a, ∫ sin a)` over `u` from 0 to `to`, `a(u) = first + rate · eased(u)`
-fn swept(first: f64, rate: f64, to: f64) -> (f64, f64) {
-    let half = 0.5 * to;
-    let (mut c, mut s) = (0.0, 0.0);
-    for (x, w) in GAUSS {
-        for x in [-x, x] {
-            let (sin, cos) = sin_cos64(first + rate * eased(half * (1.0 + x)));
-            c += w * cos;
-            s += w * sin;
-        }
-    }
-    (c * half, s * half)
-}
-
-/// `sin(x)/x`
-fn sinc(x: f64) -> f64 {
-    if x.abs() < 1e-4 {
-        1.0 - x * x / 6.0
-    } else {
-        sin_cos64(x).0 / x
-    }
-}
-
 impl Skin {
     /// The skin of data that has passed every check of the node
     pub(super) fn new(data: &BentSectionStackData) -> Self {
-        let line = data.line;
-        let of = f64::from;
-        let exponent = of(data.exponent);
-        let (start, length, ease, angle) = (
-            of(line.start),
-            of(line.length),
-            of(line.ease),
-            of(line.angle),
-        );
+        let exponent = f64::from(data.exponent);
         let mut skin = Self {
             exponent,
-            depth: of(line.depth),
-            start,
-            length,
-            ease,
-            angle,
-            turned: sin_cos64(angle),
-            arc: [0.0; 3],
-            after: [0.0; 3],
+            line: Line::new(&data.line),
             pieces: Vec::new(),
             table: (0..=CELLS)
                 .map(|i| {
@@ -264,7 +206,6 @@ impl Skin {
                 .collect(),
             round: 0.0,
         };
-        skin.lay_line();
         skin.cut(data);
         skin
     }
@@ -281,42 +222,6 @@ impl Skin {
         } else {
             changes(&self.pieces[last], self.pieces[last].to).then_some(1)
         }
-    }
-
-    pub(super) fn is_bent(&self) -> bool {
-        self.angle > 0.0
-    }
-
-    /// Curving of the line between its two eases
-    fn curving(&self) -> f64 {
-        self.angle / self.length
-    }
-
-    fn lay_line(&mut self) {
-        if !self.is_bent() {
-            return;
-        }
-        let e = self.ease;
-        let k = self.curving();
-        // the first ease, from its first place on
-        let (c, s) = swept(0.0, k * e, 1.0);
-        self.arc = [0.5 * e, self.start + 0.5 * e - e * c, self.depth + e * s];
-        let way = self.length - 0.5 * e;
-        let (y, z, _) = self.on_arc(way);
-        // the last ease, the way run backwards from its last place, where the line is straight again
-        let (c, s) = swept(self.angle, -k * e, 1.0);
-        self.after = [self.length + 0.5 * e, y - e * c, z + e * s];
-    }
-
-    /// Height, depth and angle on the arc, `way` below the bend's start
-    fn on_arc(&self, way: f64) -> (f64, f64, f64) {
-        let k = self.curving();
-        let [w0, y0, z0] = self.arc;
-        let (run, a) = (way - w0, k * way);
-        let mean = 0.5 * k * (way + w0);
-        let chord = run * sinc(0.5 * k * run);
-        let (s, c) = sin_cos64(mean);
-        (y0 - chord * c, z0 + chord * s, a)
     }
 
     /// The row's piece of the spline that holds the heights from `g0` to `g1`
@@ -361,9 +266,9 @@ impl Skin {
                 ends[1] + 0.5 * rest[1],
             ])
             .collect();
-        if self.is_bent() {
-            let (e, foot) = (0.5 * self.ease, self.start - self.length);
-            cuts.extend([self.start + e, self.start - e, foot + e, foot - e]);
+        if self.line.is_bent() {
+            let (e, foot) = (0.5 * self.line.ease, self.line.start - self.line.length);
+            cuts.extend([self.line.start + e, self.line.start - e, foot + e, foot - e]);
         }
         cuts.retain(|h| *h >= low && *h <= high);
         cuts.sort_by(f64::total_cmp);
@@ -417,17 +322,17 @@ impl Skin {
     }
 
     fn part(&self, h: f64) -> Part {
-        if !self.is_bent() {
+        if !self.line.is_bent() {
             return Part::Above;
         }
-        let (way, e) = (self.start - h, 0.5 * self.ease);
+        let (way, e) = (self.line.start - h, 0.5 * self.line.ease);
         if way <= -e {
             Part::Above
         } else if way < e {
             Part::EaseIn
-        } else if way <= self.length - e {
+        } else if way <= self.line.length - e {
             Part::Arc
-        } else if way < self.length + e {
+        } else if way < self.line.length + e {
             Part::EaseOut
         } else {
             Part::Below
@@ -452,8 +357,8 @@ impl Skin {
         let most = |f: &dyn Fn(usize) -> f64| (0..3).fold(0.0_f64, |m, i| m.law_max(f(i).abs()));
         let wide = most(&|i| near[0][i]);
         let deep = most(&|i| near[edge][i] - near[3][i]);
-        let reach =
-            most(&|i| near[edge][i] - self.depth).law_max(most(&|i| near[3][i] - self.depth));
+        let reach = most(&|i| near[edge][i] - self.line.depth)
+            .law_max(most(&|i| near[3][i] - self.line.depth));
         // the rate over the rows is linear in a piece, so its largest value stands at an end
         let (g0, g1) = (
             paced(piece.pace, piece.from).0,
@@ -474,8 +379,11 @@ impl Skin {
         let (n1, n2) = (e1.law_max(m1), e2.law_max(m2));
         let (bend, bend1) = match piece.part {
             Part::Above | Part::Below => (0.0, 0.0),
-            Part::Arc => (self.curving(), 0.0),
-            Part::EaseIn | Part::EaseOut => (self.curving(), 1.5 * self.curving() / self.ease),
+            Part::Arc => (self.line.curving(), 0.0),
+            Part::EaseIn | Part::EaseOut => (
+                self.line.curving(),
+                1.5 * self.line.curving() / self.line.ease,
+            ),
         };
         let stretch = 1.0 + reach * bend;
         let rates = Rates {
@@ -529,53 +437,30 @@ impl Skin {
             bend: 0.0,
             bend1: 0.0,
         };
-        let (way, k, e) = (self.start - h, self.curving(), self.ease);
-        let bent = |y: f64, z: f64, a: f64, bend: f64, bend1: f64| {
-            let (sin, cos) = sin_cos64(a);
+        let way = self.line.start - h;
+        let bent = |b: Bend| {
+            let (sin, cos) = sin_cos64(b.angle);
             Level {
                 values,
-                y,
-                z,
+                y: b.y,
+                z: b.z,
                 sin,
                 cos,
-                bend,
-                bend1,
+                bend: b.curving,
+                bend1: b.rate,
             }
         };
         match piece.part {
-            Part::Above => straight(h, self.depth, (0.0, 1.0)),
+            Part::Above => straight(h, self.line.depth, (0.0, 1.0)),
             Part::Below => {
-                let [w, y, z] = self.after;
+                let [w, y, z] = self.line.after;
                 let run = way - w;
-                let (sin, cos) = self.turned;
-                straight(y - run * cos, z + run * sin, self.turned)
+                let (sin, cos) = self.line.turned;
+                straight(y - run * cos, z + run * sin, self.line.turned)
             }
-            Part::Arc => {
-                let (y, z, a) = self.on_arc(way);
-                bent(y, z, a, k, 0.0)
-            }
-            Part::EaseIn => {
-                let u = way / e + 0.5;
-                let (c, s) = swept(0.0, k * e, u);
-                bent(
-                    self.start + 0.5 * e - e * c,
-                    self.depth + e * s,
-                    k * e * eased(u),
-                    k * u * u * (3.0 - 2.0 * u),
-                    -6.0 * k * u * (1.0 - u) / e,
-                )
-            }
-            Part::EaseOut => {
-                let u = (self.length - way) / e + 0.5;
-                let (c, s) = swept(self.angle, -k * e, u);
-                bent(
-                    self.after[1] + e * c,
-                    self.after[2] - e * s,
-                    self.angle - k * e * eased(u),
-                    k * u * u * (3.0 - 2.0 * u),
-                    6.0 * k * u * (1.0 - u) / e,
-                )
-            }
+            Part::Arc => bent(self.line.on_arc(way)),
+            Part::EaseIn => bent(self.line.on_ease_in(way)),
+            Part::EaseOut => bent(self.line.on_ease_out(way)),
         }
     }
 
@@ -599,7 +484,7 @@ impl Skin {
         let [w, w1, _] = l.values[0];
         let [e, e1, _] = l.values[1 + half];
         let [m, m1, _] = l.values[3];
-        let n = m + (e - m) * u[1] - self.depth;
+        let n = m + (e - m) * u[1] - self.line.depth;
         let n1 = m1 + (e1 - m1) * u[1];
         let space = |x: f64, up: f64, front: f64| {
             [x, up * l.cos + front * l.sin, front * l.cos - up * l.sin]
@@ -618,7 +503,7 @@ impl Skin {
         let [e, e1, e2] = l.values[1 + half];
         let [m, m1, m2] = l.values[3];
         let deep = e - m;
-        let n = m + deep * u.z - self.depth;
+        let n = m + deep * u.z - self.line.depth;
         let n1 = m1 + (e1 - m1) * u.z;
         let n2 = m2 + (e2 - m2) * u.z;
         let k = l.bend;

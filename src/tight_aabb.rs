@@ -580,9 +580,9 @@ fn level_region(node: &SdfNode, xf: &Affine, delta: f32) -> Region {
                 .hull(level_region(left, xf, d))
                 .hull(level_region(right, xf, d))
         }
-        // child + amount · F, F in [0, 1]: a positive amount only takes away
+        // child + amount · F, F in [0, 1]: positive amounts only take away
         SdfNode::AddByPlace { child, add } => {
-            level_region(child, xf, delta + (-add.data().amount).law_max(0.0))
+            level_region(child, xf, delta + add.outward())
         }
         // every place lies within the bow and the widest radius of the axis: a ball round it, and a reach along
         // each axis that is stretched only where the bar is; both hold, the first is the shorter one when turned

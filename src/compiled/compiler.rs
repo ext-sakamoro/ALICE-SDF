@@ -2507,6 +2507,7 @@ mod tests {
                     .add_by_place(crate::operations::AddByPlaceData {
                         amount: 0.05,
                         fades: vec![fade],
+                        other: None,
                     })
                     .expect("a valid fade"),
             ),

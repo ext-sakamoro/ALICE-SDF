@@ -27,7 +27,7 @@ mod tongue;
 mod union;
 mod xor;
 
-pub use add_by_place::{AddByPlace, AddByPlaceData};
+pub use add_by_place::{AddByPlace, AddByPlaceData, OtherAmount};
 pub use branch_join::{
     BranchCleft, BranchFade, BranchJoin, BranchJoinError, BranchJoinLaw, BranchSide, BranchSwell,
     MOST_TURN,
