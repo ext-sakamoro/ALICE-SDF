@@ -108,6 +108,8 @@ type Profile = [f64; 4];
 pub struct ProfiledBarLaw {
     data: ProfiledBar,
     profile: [f32; 4],
+    /// At least the largest radius on the bar
+    widest: f32,
     across: Vec3,
     /// `(b − a)`, and `(b − a) / L²`; both 0 for a ball
     axis: Vec3,
@@ -154,22 +156,61 @@ fn profile(radii: [f32; 4]) -> Profile {
     [r0, d, 2.0 * one - two, 2.0 * two - one]
 }
 
+/// The six Bernstein coefficients of `r(t)`: on the bar it lies between the least and the largest of them
+fn coefficients(p: Profile) -> [f64; 6] {
+    let [r0, d, c, e] = p;
+    [
+        r0,
+        r0,
+        r0 + 0.3 * d + c / 10.0,
+        r0 + 0.7 * d + e / 10.0,
+        r0 + d,
+        r0 + d,
+    ]
+}
+
+/// The coefficients of the two halves (de Casteljau at the middle); the value there is the last of the first half
+fn halves(k: [f64; 6]) -> ([f64; 6], [f64; 6]) {
+    let (mut row, mut left, mut right) = (k, [0.0; 6], [0.0; 6]);
+    for i in 0..6 {
+        left[i] = row[0];
+        right[5 - i] = row[5 - i];
+        for j in 0..5 - i {
+            row[j] = 0.5 * (row[j] + row[j + 1]);
+        }
+    }
+    (left, right)
+}
+
+/// A bound on the largest `r(t)` of the whole bar, at most `1e-6 · size` above it
+///
+/// The coefficients of the whole bar can lie far above the curve (0.77 for a largest radius of 0.494 with
+/// 0.2, 0.45, 0.4, 0.15), those of its pieces close in on it: a piece is halved while one of its coefficients is
+/// above the largest value met so far.
+fn widest(p: Profile, size: f64) -> f64 {
+    let k = coefficients(p);
+    let mut met = k[0].law_max(k[5]);
+    let mut bound = met;
+    let mut pieces = vec![(k, 0)];
+    while let Some((k, depth)) = pieces.pop() {
+        let top = k.iter().fold(k[0], |m, &v| m.law_max(v));
+        if top <= met + 1e-6 * size || depth == 24 {
+            bound = bound.law_max(top);
+            continue;
+        }
+        let (left, right) = halves(k);
+        met = met.law_max(left[5]);
+        pieces.push((left, depth + 1));
+        pieces.push((right, depth + 1));
+    }
+    bound
+}
+
 /// Whether `r(t)` is at least 0 on the whole bar
 fn stays_above(p: Profile, size: f64) -> bool {
     // rounding of the coefficients themselves: a radius of exactly 0 is allowed
     let least = -1e-12 * size;
-    let [r0, d, c, e] = p;
-    let mut pieces = vec![(
-        [
-            r0,
-            r0,
-            r0 + 0.3 * d + c / 10.0,
-            r0 + 0.7 * d + e / 10.0,
-            r0 + d,
-            r0 + d,
-        ],
-        0,
-    )];
+    let mut pieces = vec![(coefficients(p), 0)];
     while let Some((k, depth)) = pieces.pop() {
         if k.iter().all(|&v| v >= least) {
             continue;
@@ -177,15 +218,7 @@ fn stays_above(p: Profile, size: f64) -> bool {
         if k[0] < least || k[5] < least || depth == 24 {
             return false;
         }
-        // de Casteljau at the middle: the two halves' coefficients
-        let (mut row, mut left, mut right) = (k, [0.0; 6], [0.0; 6]);
-        for i in 0..6 {
-            left[i] = row[0];
-            right[5 - i] = row[5 - i];
-            for j in 0..5 - i {
-                row[j] = 0.5 * (row[j] + row[j + 1]);
-            }
-        }
+        let (left, right) = halves(k);
         pieces.push((left, depth + 1));
         pieces.push((right, depth + 1));
     }
@@ -300,6 +333,7 @@ impl ProfiledBarLaw {
         };
         Ok(Self {
             profile: full.map(|v| v as f32),
+            widest: crate::interval::next_up(widest(full, size) as f32),
             across,
             axis,
             foot,
@@ -323,25 +357,30 @@ impl ProfiledBarLaw {
         self.slope
     }
 
-    /// `(centre, seg, ball)`: every place whose value is at most `level` lies within `ball` of the stretch
-    /// `centre ± seg`
+    /// `(centre, seg, ball, reach)`: every place whose value is at most `level` lies within `ball` of the stretch
+    /// `centre ± seg`, and within `seg.abs() + reach` of `centre` along each axis
     ///
-    /// `value ≤ level` is `sqrt(across² + (bent/s)²) ≤ r(t) + level/factor`, so the place lies within
-    /// `max(1, s)` times that of the bowed axis, which is within `|bow|` of the straight one. `r` is at most its
-    /// largest Bernstein coefficient.
-    pub(crate) fn around(&self, level: f32) -> (Vec3, Vec3, f32) {
-        let [r0, d, c, e] = self.profile;
-        let most = [r0 + 0.3 * d + c / 10.0, r0 + 0.7 * d + e / 10.0, r0 + d]
-            .iter()
-            .fold(r0, |m, &r| m.law_max(r));
-        let wide = (most + level / self.factor) * self.data.flatten.law_max(1.0);
-        let ball = if wide < 0.0 {
-            wide
-        } else {
-            (wide + self.data.bow.abs()) * 1.000_01
-        };
+    /// `value ≤ level` is `sqrt(flat² + (bent/s)²) ≤ r(t) + level/factor =: ρ`, and `r` is at most `widest`: the
+    /// place lies off the bowed axis by a step inside the ball of radius `ρ` stretched `s` times along `across`.
+    /// That step is at most `max(1, s) ρ` long, and along a unit `u` with `c = u · across` at most
+    /// `ρ sqrt(1 + (s² − 1) c²)`. The bowed axis is off the straight one by between 0 and `bow` along `across`:
+    /// by at most half of it from the middle, where `centre` is put.
+    pub(crate) fn around(&self, level: f32) -> (Vec3, Vec3, f32, Vec3) {
+        let wide = self.widest + level / self.factor;
+        let s = self.data.flatten;
         let half = self.axis * 0.5;
-        (self.data.a + half, half, ball)
+        let lean = self.across * (0.5 * self.data.bow);
+        let centre = self.data.a + half + lean;
+        if wide < 0.0 {
+            return (centre, half, wide, Vec3::splat(wide));
+        }
+        // the sums round to nearest: 1e-5 of the size covers them
+        let over = 1.000_01;
+        let ball = (wide * s.law_max(1.0) + lean.length()) * over;
+        let along = |c: f32| wide * (1.0 + (s * s - 1.0) * (c * c)).law_max(0.0).sqrt();
+        let n = self.across;
+        let reach = (Vec3::new(along(n.x), along(n.y), along(n.z)) + lean.abs()) * over;
+        (centre, half, ball, reach)
     }
 
     /// The value at `p`
