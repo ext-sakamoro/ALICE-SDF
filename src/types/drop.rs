@@ -86,6 +86,7 @@ macro_rules! for_each_child {
             | Self::Elongate { child, .. }
             | Self::Twist { child, .. }
             | Self::TwistStop { child, .. }
+            | Self::RotationByHeight { child, .. }
             | Self::AddByPlace { child, .. }
             | Self::Bend { child, .. }
             | Self::Taper { child, .. }

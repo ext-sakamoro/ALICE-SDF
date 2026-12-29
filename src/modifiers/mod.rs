@@ -28,6 +28,7 @@ mod shear;
 mod surface_roughness;
 #[cfg(feature = "glsl")]
 pub(crate) use surface_roughness::glsl_precise_macro;
+pub(crate) mod rotation_by_height;
 mod sweep;
 mod taper;
 mod twist;
@@ -55,6 +56,9 @@ pub use repeat_cells::{
     modifier_repeat_cells, CellNeighbours, CellVariation, RepeatCellsError, MAX_CELL_COUNT,
 };
 pub use revolution::modifier_revolution;
+pub use rotation_by_height::{
+    HeightAxis, RotationByHeight, RotationByHeightError, RotationByHeightLaw,
+};
 pub use shear::modifier_shear;
 #[cfg(feature = "texture-fit")]
 pub(crate) use surface_roughness::hash3_xyz as surface_roughness_hash3;

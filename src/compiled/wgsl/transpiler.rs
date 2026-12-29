@@ -720,6 +720,7 @@ impl WgslShader {
             | SdfNode::GridWarp { child, .. }
             | SdfNode::BellPull { child, .. }
             | SdfNode::TwistStop { child, .. }
+            | SdfNode::RotationByHeight { child, .. }
             | SdfNode::AddByPlace { child, .. }
             | SdfNode::Pose { child } => {
                 Self::collect_materials(child, out);
