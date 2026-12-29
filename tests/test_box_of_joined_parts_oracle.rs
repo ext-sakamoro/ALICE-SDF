@@ -376,7 +376,7 @@ fn the_box_ends_at_the_far_skin_of_a_bar() {
                             shortest: 1e-3,
                             divisor: BarDivisor::Full,
                         };
-                        let bar = SdfNode::profiled_bar(data).expect("a valid bar");
+                        let bar = SdfNode::profiled_bar(data.clone()).expect("a valid bar");
                         // a turn of the whole node about `up`, which keeps the reach along it
                         let turns = [Quat::IDENTITY, Quat::from_axis_angle(up, 0.7)];
                         for (way, turn) in turns.into_iter().enumerate() {
