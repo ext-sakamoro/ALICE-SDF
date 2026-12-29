@@ -584,10 +584,11 @@ fn level_region(node: &SdfNode, xf: &Affine, delta: f32) -> Region {
         SdfNode::AddByPlace { child, add } => {
             level_region(child, xf, delta + (-add.data().amount).law_max(0.0))
         }
-        // every place lies within the bow and the widest radius of the axis
+        // every place lies within the bow and the widest radius of the axis: a ball round it, and a reach along
+        // each axis that is stretched only where the bar is; both hold, the first is the shorter one when turned
         SdfNode::ProfiledBar(bar) => {
-            let (centre, seg, ball) = bar.around(delta);
-            round_leaf(xf, centre, seg, 0.0, ball)
+            let (centre, seg, ball, reach) = bar.around(delta);
+            round_leaf(xf, centre, seg, 0.0, ball).meet(leaf_box(xf, centre, seg.abs() + reach))
         }
         // the skin's own patches between the two end planes
         SdfNode::BentSectionStack(stack) => {
