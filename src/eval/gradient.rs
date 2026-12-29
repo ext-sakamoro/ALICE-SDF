@@ -336,6 +336,7 @@ pub fn eval_gradient(node: &SdfNode, point: Vec3) -> Vec3 {
         | SdfNode::BellPull { .. }
         | SdfNode::JoinAround { .. }
         | SdfNode::TwistStop { .. }
+        | SdfNode::RotationByHeight { .. }
         | SdfNode::AddByPlace { .. } => numerical_gradient_of(node, point),
 
         // === Modifiers with analytic Jacobians ===

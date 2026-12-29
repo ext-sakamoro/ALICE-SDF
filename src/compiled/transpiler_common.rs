@@ -59,6 +59,7 @@ const fn unsupported_name(node: &SdfNode) -> Option<&'static str> {
         SdfNode::ProfiledBar(..) => Some("ProfiledBar"),
         SdfNode::JoinAround { .. } => Some("JoinAround"),
         SdfNode::TwistStop { .. } => Some("TwistStop"),
+        SdfNode::RotationByHeight { .. } => Some("RotationByHeight"),
         SdfNode::AddByPlace { .. } => Some("AddByPlace"),
         _ => None,
     }
@@ -700,6 +701,7 @@ fn scale_kind(node: &SdfNode) -> ScaleKind {
         | SdfNode::ProfiledBar(..)
         | SdfNode::JoinAround { .. }
         | SdfNode::TwistStop { .. }
+        | SdfNode::RotationByHeight { .. }
         | SdfNode::AddByPlace { .. }
         | SdfNode::RepeatCells { .. } => ScaleKind::One,
     }
@@ -3827,6 +3829,7 @@ impl<L: ShaderLang> GenericTranspiler<L> {
             SdfNode::ProfiledBar(..)
             | SdfNode::JoinAround { .. }
             | SdfNode::TwistStop { .. }
+            | SdfNode::RotationByHeight { .. }
             | SdfNode::AddByPlace { .. } => {
                 let name = unsupported_name(node).unwrap_or("node");
                 self.read_errors.push(format!("{name}: no shader text"));

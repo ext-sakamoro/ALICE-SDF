@@ -1591,6 +1591,7 @@ impl Compiler {
             SdfNode::ProfiledBar(..) => self.refuse("ProfiledBar"),
             SdfNode::JoinAround { .. } => self.refuse("JoinAround"),
             SdfNode::TwistStop { .. } => self.refuse("TwistStop"),
+            SdfNode::RotationByHeight { .. } => self.refuse("RotationByHeight"),
             SdfNode::AddByPlace { .. } => self.refuse("AddByPlace"),
 
             SdfNode::SdfSkinning { child, bones } => {
@@ -1943,6 +1944,7 @@ fn depth_step(node: &SdfNode) -> DepthStep<'_> {
         | SdfNode::ProfiledBar(..)
         | SdfNode::JoinAround { .. }
         | SdfNode::TwistStop { .. }
+        | SdfNode::RotationByHeight { .. }
         | SdfNode::AddByPlace { .. } => DepthStep::Leaf,
         // compiled as a binary operator: inner first, outer second
         SdfNode::MetricBlend { inner, outer, .. } => DepthStep::Two(inner, outer),
@@ -2067,6 +2069,11 @@ fn validate_node(node: &SdfNode) -> Children<'_> {
         }
         SdfNode::TwistStop { .. } => {
             return Children::Refused(CompileError::UnsupportedPrimitive("TwistStop".into()));
+        }
+        SdfNode::RotationByHeight { .. } => {
+            return Children::Refused(CompileError::UnsupportedPrimitive(
+                "RotationByHeight".into(),
+            ));
         }
         SdfNode::AddByPlace { .. } => {
             return Children::Refused(CompileError::UnsupportedPrimitive("AddByPlace".into()));
@@ -2422,13 +2429,25 @@ mod tests {
                     })
                     .expect("a valid fade"),
             ),
+            (
+                "RotationByHeight",
+                SdfNode::box3d(0.5, 0.5, 0.5)
+                    .rotation_by_height(crate::modifiers::RotationByHeight {
+                        axis: crate::modifiers::HeightAxis::Level,
+                        centre: Vec3::ZERO,
+                        angle: 0.3,
+                        from: -0.4,
+                        to: 0.6,
+                    })
+                    .expect("a valid nod"),
+            ),
         ]
     }
 
     #[test]
     fn every_refused_variant_is_an_unsupported_primitive_error() {
         let trees = refused_trees();
-        assert_eq!(trees.len(), 11);
+        assert_eq!(trees.len(), 12);
         for (name, node) in trees {
             // alone and under a union: the whole tree is refused
             for tree in [node.clone(), SdfNode::sphere(0.3).union(node)] {
