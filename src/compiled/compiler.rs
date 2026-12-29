@@ -2320,6 +2320,7 @@ mod tests {
             width: 0.1,
             kernel: crate::operations::SmoothKernel::Cubic,
             fade,
+            least: None,
             swell: None,
         };
         let span = |from, to| crate::operations::BranchFade { from, to };

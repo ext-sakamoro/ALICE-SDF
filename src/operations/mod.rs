@@ -40,7 +40,7 @@ pub use engrave::sdf_engrave;
 pub use fade::{Fade, FadeError, FadeOf, MOST_FADES};
 pub use groove::sdf_groove;
 pub use intersection::{sdf_intersection, sdf_intersection_multi};
-pub use join_around::{JoinAround, JoinAroundData, JoinAroundError, Swell};
+pub use join_around::{JoinAround, JoinAroundData, JoinAroundError, LeastWidth, Swell};
 pub use morph::sdf_morph;
 pub use pipe::sdf_pipe;
 pub use smooth::{

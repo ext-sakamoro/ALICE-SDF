@@ -2,6 +2,7 @@
 //!
 //! oracle (f64, written out here, never the crate's own function), over two balls:
 //! - `k = width · F(|p − c|)`, deficit `k h³/6` (cubic) or `k h³(4 − h)/16` (quartic), `h = 1 − |a − b|/k`
+//! - with a least width `z`: `k' = max(k, z) + t h³/6`, `h = max(1 − |k − z|/t, 0)`, in place of `k`
 //! - swell `H · 16 u²(1 − u)² · Π F`, `u = |a − b|/reach`
 //! - slope: `max(La, Lb) + c · width · 1.5/|to − from| + H (3.0793 (La + Lb)/reach + Σ 1.5/|to − from|)`
 //!
@@ -11,7 +12,7 @@
 use alice_sdf::eval::eval;
 use alice_sdf::interval::{eval_interval, eval_lipschitz, Vec3Interval};
 use alice_sdf::operations::{
-    Fade, FadeError, FadeOf, JoinAroundData, JoinAroundError, SmoothKernel, Swell,
+    Fade, FadeError, FadeOf, JoinAroundData, JoinAroundError, LeastWidth, SmoothKernel, Swell,
 };
 use alice_sdf::types::SdfNode;
 use glam::{DVec3, Vec3};
@@ -53,6 +54,7 @@ fn plain(kernel: SmoothKernel) -> JoinAroundData {
             from: 1.1,
             to: 0.3,
         },
+        least: None,
         swell: None,
     }
 }
@@ -91,6 +93,28 @@ fn swollen(kernel: SmoothKernel) -> JoinAroundData {
     }
 }
 
+/// The width falls from .5 to .1 and no further
+fn held(kernel: SmoothKernel) -> JoinAroundData {
+    JoinAroundData {
+        least: Some(LeastWidth {
+            least: 0.1,
+            turn: 0.08,
+        }),
+        ..plain(kernel)
+    }
+}
+
+/// The soft larger of `k` and the least width
+fn widened(k: f64, l: LeastWidth) -> f64 {
+    let (z, t) = (f64::from(l.least), f64::from(l.turn));
+    let h = if t > 0.0 {
+        (1.0 - (k - z).abs() / t).max(0.0)
+    } else {
+        0.0
+    };
+    k.max(z) + t * h.powi(3) / 6.0
+}
+
 fn node(join: &JoinAroundData) -> SdfNode {
     ball(LEFT)
         .join_around(ball(RIGHT), join.clone())
@@ -117,6 +141,7 @@ fn law(j: &JoinAroundData, p: DVec3) -> (f64, f64, f64) {
     let (a, b) = (p.distance(LEFT) - RADIUS, p.distance(RIGHT) - RADIUS);
     let (near, x) = (a.min(b), (a - b).abs());
     let k = f64::from(j.width) * fade(&j.fade, p, near);
+    let k = j.least.map_or(k, |l| widened(k, l));
     let h = if k > 0.0 { (1.0 - x / k).max(0.0) } else { 0.0 };
     let blend = match j.kernel {
         SmoothKernel::Cubic => k * h.powi(3) / 6.0,
@@ -176,13 +201,147 @@ fn no_width_and_no_height_are_the_plain_union() {
 }
 
 #[test]
+fn a_least_width_holds_the_join_open() {
+    let mut g = Lcg(59);
+    for kernel in [SmoothKernel::Cubic, SmoothKernel::Quartic] {
+        // the fading width above the least one, at once in place of softly, and never above it
+        let mut hard = held(kernel);
+        hard.least.as_mut().expect("a least width").turn = 0.0;
+        let mut under = held(kernel);
+        under.width = 0.05;
+        // a turn above the least width: with the fade at 0 the join is still a little wider than it
+        let mut wide = held(kernel);
+        wide.least = Some(LeastWidth {
+            least: 0.05,
+            turn: 0.1,
+        });
+        for (name, join, need) in [
+            ("soft", held(kernel), [true; 3]),
+            ("hard", hard, [true, false, true]),
+            ("under", under, [false, true, true]),
+            ("wide", wide, [true, true, false]),
+        ] {
+            let l = join.least.expect("a least width");
+            let tree = node(&join);
+            // joined places where the fading width is far above the least one, near it, far below it
+            let (mut seen, mut closed) = ([0_usize; 3], 0);
+            for _ in 0..60_000 {
+                let p = g.place(1.0);
+                // half of them close to the crease, where a narrow join is
+                let p = if g.next() < 0.5 {
+                    Vec3::new(p.x * 0.08, p.y, p.z)
+                } else {
+                    p
+                };
+                let (want, blend, _) = law(&join, p.as_dvec3());
+                let k = f64::from(join.width) * fade(&join.fade, p.as_dvec3(), 0.0);
+                let above = k - f64::from(l.least);
+                let zone = if above >= f64::from(l.turn) {
+                    0
+                } else if above > -f64::from(l.turn) {
+                    1
+                } else {
+                    2
+                };
+                seen[zone] += usize::from(blend > 1e-4);
+                closed += usize::from(blend > 1e-4 && k == 0.0);
+                let got = f64::from(eval(&tree, p));
+                assert!(
+                    (got - want).abs() < 1e-6,
+                    "{kernel:?} {name} at {p}: {got} vs {want}"
+                );
+            }
+            for (zone, (&n, &due)) in seen.iter().zip(&need).enumerate() {
+                assert!(!due || n > 1000, "{name}: zone {zone}, places {seen:?}");
+            }
+            assert!(
+                closed > 1000,
+                "{name}: joined where the fade is 0: {closed}"
+            );
+        }
+    }
+}
+
+/// Two half spaces in one place, the width falling along their common normal: the steepest a join can be
+#[test]
+fn the_slope_comes_near_its_bound_and_not_above() {
+    for (kernel, c) in [
+        (SmoothKernel::Cubic, 1.0 / 6.0),
+        (SmoothKernel::Quartic, 3.0 / 16.0),
+    ] {
+        // the least width far below the middle of the fade, and just at it, where the weight changes
+        for (least, share) in [(0.1, 0.9), (0.24, 0.5)] {
+            let join = JoinAroundData {
+                fade: Fade {
+                    of: FadeOf::Along {
+                        point: Vec3::ZERO,
+                        direction: Vec3::Y,
+                    },
+                    from: 0.2,
+                    to: -0.2,
+                },
+                least: Some(LeastWidth { least, turn: 0.08 }),
+                ..plain(kernel)
+            };
+            let half = || SdfNode::plane(Vec3::Y, 0.0);
+            let tree = half().join_around(half(), join).expect("a join in range");
+            // c · width · 1.5 / stretch
+            let term = c * 0.5 * 1.5 / 0.4;
+            let said = f64::from(eval_lipschitz(&tree));
+            assert!((said - 1.0 - term).abs() < 1e-5, "said {said}, term {term}");
+            let (mut steepest, step) = (0.0_f64, 0.002_f32);
+            for i in -200..=200 {
+                let y = i as f32 * 0.001;
+                let at = |y| f64::from(eval(&tree, Vec3::new(0.3, y, 0.1)));
+                steepest = steepest.max((at(y + step) - at(y - step)) / f64::from(2.0 * step));
+            }
+            let reached = (steepest - 1.0) / term;
+            println!("{kernel:?}, least width {least}: {reached} of the width's term");
+            assert!(
+                reached > share && reached < 1.0 + 1e-3,
+                "{kernel:?}, least width {least}: {reached}"
+            );
+        }
+    }
+}
+
+/// Two balls in one place with the least width above the width: the value is `r − R − least/6` everywhere
+#[test]
+fn a_box_reads_the_depth_of_the_least_width() {
+    let mut join = held(SmoothKernel::Cubic);
+    join.width = 0.05;
+    join.least.as_mut().expect("a least width").least = 0.5;
+    let tree = ball(LEFT)
+        .join_around(ball(LEFT), join)
+        .expect("a join in range");
+    let mut g = Lcg(61);
+    for _ in 0..500 {
+        let (centre, half) = (g.place(0.9), Vec3::splat(0.002));
+        let span = eval_interval(
+            &tree,
+            Vec3Interval::from_bounds(centre - half, centre + half),
+        );
+        let want = centre.as_dvec3().distance(LEFT) - RADIUS - 0.5 / 6.0;
+        let v = eval(&tree, centre);
+        assert!((f64::from(v) - want).abs() < 1e-6, "{v} vs {want}");
+        assert!(
+            span.lo <= v && v <= span.hi,
+            "{v} outside [{}, {}]",
+            span.lo,
+            span.hi
+        );
+    }
+}
+
+#[test]
 fn slope_and_boxes_hold() {
     let mut g = Lcg(47);
     for (kernel, c) in [
         (SmoothKernel::Cubic, 1.0 / 6.0),
         (SmoothKernel::Quartic, 3.0 / 16.0),
     ] {
-        for join in [plain(kernel), swollen(kernel)] {
+        // a least width adds nothing to the slope
+        for join in [plain(kernel), swollen(kernel), held(kernel)] {
             let tree = node(&join);
             let mut bound = 1.0 + c * 0.5 * 1.5 / 0.8;
             if join.swell.is_some() {
@@ -246,6 +405,30 @@ fn what_has_no_bound_is_refused_by_name() {
     for width in [-0.1, f32::NAN, f32::INFINITY] {
         assert_eq!(with(&|j| j.width = width), JoinAroundError::Width);
     }
+    for (least, turn) in [
+        (0.0, 0.1),
+        (-0.1, 0.1),
+        (f32::NAN, 0.1),
+        (f32::INFINITY, 0.1),
+        (0.1, -0.1),
+        (0.1, f32::NAN),
+        (0.1, f32::INFINITY),
+        (0.1, 1e-40),
+    ] {
+        assert_eq!(
+            with(&|j| j.least = Some(LeastWidth { least, turn })),
+            JoinAroundError::LeastWidth
+        );
+    }
+    // each number is finite, the width they give is not
+    let huge = LeastWidth {
+        least: 3e38,
+        turn: 3e38,
+    };
+    assert_eq!(
+        with(&|j| (j.width, j.least) = (3e38, Some(huge))),
+        JoinAroundError::LeastWidth
+    );
     for kernel in [SmoothKernel::Circular, SmoothKernel::Sigmoid] {
         assert_eq!(with(&|j| j.kernel = kernel), JoinAroundError::Kernel);
     }
@@ -276,7 +459,9 @@ fn what_has_no_bound_is_refused_by_name() {
 fn a_stored_join_is_read_back_and_checked_again() {
     use alice_sdf::io::{from_json_string, to_json_string};
     use alice_sdf::types::SdfTree;
-    let tree = SdfTree::new(node(&swollen(SmoothKernel::Cubic)));
+    let mut join = swollen(SmoothKernel::Cubic);
+    join.least = held(SmoothKernel::Cubic).least;
+    let tree = SdfTree::new(node(&join));
     let text = to_json_string(&tree).expect("written");
     let back = from_json_string(&text).expect("read");
     let mut g = Lcg(53);
@@ -288,4 +473,8 @@ fn a_stored_join_is_read_back_and_checked_again() {
     assert_ne!(broken, text, "the width is in the text");
     let said = from_json_string(&broken).expect_err("refused").to_string();
     assert!(said.contains("width"), "{said}");
+    let broken = text.replace("\"turn\": 0.08", "\"turn\": -0.08");
+    assert_ne!(broken, text, "the turn is in the text");
+    let said = from_json_string(&broken).expect_err("refused").to_string();
+    assert!(said.contains("least width"), "{said}");
 }
