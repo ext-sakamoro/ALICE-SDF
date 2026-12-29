@@ -1,8 +1,9 @@
-//! A bar whose radius passes through four values, with a bow and a flattening.
+//! A bar whose radius passes through four values or runs in a straight line, with a bow and a flattening.
 //!
 //! ```text
 //! t = R((p − a)·(b − a) / L²),   S(t) = t²(3 − 2t),   B(t) = 16 t²(1 − t)²,   L = |b − a|
-//! r(t) = r0 + d S(t) + t²(1 − t)² (c (1 − t) + e t)      through the four radii, level at both ends
+//! r(t) = r0 + l t + d S(t) + t²(1 − t)² (c (1 − t) + e t)
+//!        through four radii, level at both ends: l = 0      straight between two: l = r1 − r0, d = c = e = 0
 //! q = p − a − t (b − a),   h = q·n
 //! v = y ( sqrt(|q − h n|² + (h − bow B)² / s²) − r(t) )
 //! y = min(s, 1) / sqrt(1 + M²),   M = max over t of (|r'| + |bow B'|) / L
@@ -12,11 +13,18 @@
 //! `ease`, at most half the bar, centred on each end ([`crate::modifiers`]'s `settle`). A foot that stops
 //! dead makes the skin's curving jump at each end plane by `1/r + r''/L²`.
 //!
+//! A straight radius is not level at its ends: on a foot that stops dead the skin itself has a corner of
+//! `atan(|r1 − r0| / L)` all round each end plane, so that pair is refused ([`ProfiledBarError::DeadStraight`]).
+//! An easing spreads the same turn over its length; a very short one leaves next to a corner.
+//!
 //! # Slope
 //!
 //! At most 1: the divisor `y` is part of the value. With [`BarDivisor::Flattening`] `y` is `min(s, 1)` and the
 //! slope is at most `sqrt(1 + (max over t of (m |r'| + (m/s) |bow B'|) / L)²)`, `m = min(s, 1)`, which
-//! [`crate::interval::eval_lipschitz`] reports.
+//! [`crate::interval::eval_lipschitz`] reports. With [`BarDivisor::Profile`] `y` is `1 / sqrt(1 + M²)` and the
+//! slope is at most `1 / min(s, 1)`, reported in the same way: the rate of the bow comes out over `s`, and `1/s`
+//! is at most that. Of this bound a bar without a bow reaches `sqrt((u² + M²) / (1 + M²)) / u`,
+//! `u = 1 / min(s, 1)`.
 //!
 //! # Range
 //!
@@ -34,6 +42,26 @@ use serde::{Deserialize, Serialize};
 use crate::compiled::real::LawMinMax;
 use crate::modifiers::twist_stop::settle;
 
+/// How the radius runs along a bar
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum BarRadii {
+    /// Through the radii at 0, 1/3, 2/3 and 1 of the axis, level at both ends
+    Through([f32; 4]),
+    /// In a straight line from the first end's radius to the second's; the bar needs an easing above 0
+    Linear([f32; 2]),
+}
+
+impl BarRadii {
+    /// The radii as they were given
+    #[must_use]
+    pub const fn given(&self) -> &[f32] {
+        match self {
+            Self::Through(r) => r,
+            Self::Linear(r) => r,
+        }
+    }
+}
+
 /// What the value of a bar is divided by
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum BarDivisor {
@@ -42,6 +70,8 @@ pub enum BarDivisor {
     Full,
     /// The flattening alone: the slope is above 1 where the radius or the bow changes, and reported
     Flattening,
+    /// The steepest place of radius and bow alone: a flattened bar's slope is above 1, and reported
+    Profile,
 }
 
 /// The parameters of a [`ProfiledBarLaw`], and its stored form: checked again on load
@@ -51,8 +81,8 @@ pub struct ProfiledBar {
     pub a: Vec3,
     /// The second end of the axis
     pub b: Vec3,
-    /// The radii at 0, 1/3, 2/3 and 1 of the axis
-    pub radii: [f32; 4],
+    /// The radii along the axis
+    pub radii: BarRadii,
     /// How far the middle of the bar is moved along `across`
     pub bow: f32,
     /// The direction of the bow and of the flattening (made a unit vector)
@@ -80,6 +110,8 @@ pub enum ProfiledBarError {
     Flatten,
     /// The easing is below 0
     Ease,
+    /// A straight radius on a foot that stops dead: the skin would have a corner at each end plane
+    DeadStraight,
     /// The shortest length is not above 0
     Shortest,
 }
@@ -92,6 +124,9 @@ impl std::fmt::Display for ProfiledBarError {
             Self::Across => "profiled bar: the direction across must not be zero",
             Self::Flatten => "profiled bar: the flattening must be above 0",
             Self::Ease => "profiled bar: the easing must be at least 0",
+            Self::DeadStraight => {
+                "profiled bar: a straight radius needs an easing above 0, without one the skin has a corner at each end"
+            }
             Self::Shortest => "profiled bar: the shortest length must be above 0",
         })
     }
@@ -99,15 +134,15 @@ impl std::fmt::Display for ProfiledBarError {
 
 impl std::error::Error for ProfiledBarError {}
 
-/// `r0, d, c, e` of `r(t)`
-type Profile = [f64; 4];
+/// `r0, l, d, c, e` of `r(t)`
+type Profile = [f64; 5];
 
 /// A checked [`ProfiledBar`]: the law of `SdfNode::ProfiledBar`
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(into = "ProfiledBar")]
 pub struct ProfiledBarLaw {
     data: ProfiledBar,
-    profile: [f32; 4],
+    profile: [f32; 5],
     /// At least the largest radius on the bar
     widest: f32,
     across: Vec3,
@@ -146,26 +181,33 @@ impl From<ProfiledBarLaw> for ProfiledBar {
     }
 }
 
-/// The profile through the four radii
-fn profile(radii: [f32; 4]) -> Profile {
-    let [r0, r1, r2, r3] = radii.map(f64::from);
+/// The profile through the four radii, or straight between the two
+fn profile(radii: BarRadii) -> Profile {
+    let [r0, r1, r2, r3] = match radii {
+        BarRadii::Through(r) => r.map(f64::from),
+        BarRadii::Linear(r) => {
+            let [r0, r1] = r.map(f64::from);
+            return [r0, r1 - r0, 0.0, 0.0, 0.0];
+        }
+    };
     let d = r3 - r0;
     // S(1/3) = 7/27, S(2/3) = 20/27, t²(1 − t)² = 4/81 at both, times (2c + e)/3 and (c + 2e)/3
     let one = (r1 - r0 - d * 7.0 / 27.0) * 81.0 / 4.0;
     let two = (r2 - r0 - d * 20.0 / 27.0) * 81.0 / 4.0;
-    [r0, d, 2.0 * one - two, 2.0 * two - one]
+    [r0, 0.0, d, 2.0 * one - two, 2.0 * two - one]
 }
 
 /// The six Bernstein coefficients of `r(t)`: on the bar it lies between the least and the largest of them
 fn coefficients(p: Profile) -> [f64; 6] {
-    let [r0, d, c, e] = p;
+    let [r0, l, d, c, e] = p;
+    // `t` itself has the coefficients i/5
     [
         r0,
-        r0,
-        r0 + 0.3 * d + c / 10.0,
-        r0 + 0.7 * d + e / 10.0,
-        r0 + d,
-        r0 + d,
+        r0 + l / 5.0,
+        r0 + 2.0 * l / 5.0 + 0.3 * d + c / 10.0,
+        r0 + 3.0 * l / 5.0 + 0.7 * d + e / 10.0,
+        r0 + 4.0 * l / 5.0 + d,
+        r0 + l + d,
     ]
 }
 
@@ -231,11 +273,11 @@ fn stays_above(p: Profile, size: f64) -> bool {
 /// refined in each cell beside a largest grid value, then raised by 1e-9 of itself
 fn steepest(p: Profile, bow: f64) -> f64 {
     const CELLS: u32 = 512;
-    let [_, d, c, e] = p;
+    let [_, l, d, c, e] = p;
     let at = |t: f64| {
         let v = 1.0 - t;
         let bell = 2.0 * t * v * (1.0 - 2.0 * t);
-        let r = 6.0 * d * t * v + bell * (c * v + e * t) + t * t * v * v * (e - c);
+        let r = l + 6.0 * d * t * v + bell * (c * v + e * t) + t * t * v * v * (e - c);
         r.abs() + (16.0 * bow * bell).abs()
     };
     let grid = |i: u32| at(f64::from(i) / f64::from(CELLS));
@@ -278,7 +320,12 @@ impl ProfiledBarLaw {
         let finite = data.a.is_finite()
             && data.b.is_finite()
             && data.across.is_finite()
-            && data.radii.iter().chain(&numbers).all(|v| v.is_finite());
+            && data
+                .radii
+                .given()
+                .iter()
+                .chain(&numbers)
+                .all(|v| v.is_finite());
         if !finite {
             return Err(E::NotFinite);
         }
@@ -288,16 +335,19 @@ impl ProfiledBarLaw {
         if data.ease < 0.0 {
             return Err(E::Ease);
         }
+        if data.ease == 0.0 && matches!(data.radii, BarRadii::Linear(_)) {
+            return Err(E::DeadStraight);
+        }
         if data.shortest <= 0.0 {
             return Err(E::Shortest);
         }
         let across = crate::operations::fade::unit(data.across).ok_or(E::Across)?;
-        let size = data
-            .radii
+        let given = data.radii.given();
+        let size = given
             .iter()
             .fold(0.0_f64, |m, &r| m.law_max(f64::from(r).abs()));
         let full = profile(data.radii);
-        if data.radii.iter().any(|&r| r < 0.0) || !stays_above(full, size) {
+        if given.iter().any(|&r| r < 0.0) || !stays_above(full, size) {
             return Err(E::NegativeRadius);
         }
         let axis = data.b.as_dvec3() - data.a.as_dvec3();
@@ -330,6 +380,14 @@ impl ProfiledBarLaw {
                 let said = sqrt64(1.0 + rate * rate) as f32;
                 (least, crate::interval::next_up(said))
             }
+            BarDivisor::Profile => {
+                let said = if flatten < 1.0 {
+                    crate::interval::next_up((1.0 / flatten) as f32)
+                } else {
+                    1.0
+                };
+                (1.0 / sqrt64(1.0 + steep * steep), said)
+            }
         };
         Ok(Self {
             profile: full.map(|v| v as f32),
@@ -351,7 +409,7 @@ impl ProfiledBarLaw {
         &self.data
     }
 
-    /// The bound on the value's slope: 1, or the larger one of [`BarDivisor::Flattening`]
+    /// The bound on the value's slope: 1, or the larger one of [`BarDivisor::Flattening`] and [`BarDivisor::Profile`]
     #[must_use]
     pub const fn slope(&self) -> f32 {
         self.slope
@@ -391,9 +449,10 @@ impl ProfiledBarLaw {
         let raw = q.x * self.foot.x + q.y * self.foot.y + q.z * self.foot.z;
         let t = settle(raw, self.share);
         let v = 1.0 - t;
-        let [r0, d, c, e] = self.profile;
+        let [r0, l, d, c, e] = self.profile;
         let bell = t * t * v * v;
-        let radius = r0 + d * (t * t * (3.0 - 2.0 * t)) + bell * (c * v + e * t);
+        // `l` is 0 on a bar through four radii: `r0 + 0` leaves its value as it is, bit for bit
+        let radius = r0 + l * t + d * (t * t * (3.0 - 2.0 * t)) + bell * (c * v + e * t);
         let q = q - self.axis * t;
         let n = self.across;
         let h = q.x * n.x + q.y * n.y + q.z * n.z;

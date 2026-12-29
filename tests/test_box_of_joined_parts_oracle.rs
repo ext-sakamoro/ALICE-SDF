@@ -13,8 +13,8 @@ use alice_sdf::operations::{
 };
 use alice_sdf::tight_aabb::{analytic_aabb, AnalyticAabb};
 use alice_sdf::types::{
-    BarDivisor, BranchCleft, BranchFade, BranchJoin, BranchSide, BranchSwell, ProfiledBar, SdfNode,
-    TwistStop,
+    BarDivisor, BarRadii, BranchCleft, BranchFade, BranchJoin, BranchSide, BranchSwell,
+    ProfiledBar, SdfNode, TwistStop,
 };
 use glam::{Quat, Vec3};
 
@@ -72,7 +72,7 @@ fn bar(flatten: f32, bow: f32) -> SdfNode {
     SdfNode::profiled_bar(ProfiledBar {
         a: Vec3::new(-0.6, -0.4, 0.1),
         b: Vec3::new(0.7, 0.5, -0.2),
-        radii: [0.2, 0.45, 0.4, 0.15],
+        radii: BarRadii::Through([0.2, 0.45, 0.4, 0.15]),
         bow,
         across: Vec3::Z,
         flatten,
@@ -360,10 +360,14 @@ fn the_box_ends_at_the_far_skin_of_a_bar() {
                 let across = up * lean.cos() + side * lean.sin();
                 for flatten in [0.4_f32, 1.0, 1.6, 2.5] {
                     // the bowed ones are widest in the middle, where the bow is
-                    for (bow, radii) in [
-                        (0.0, [0.2, 0.45, 0.4, 0.15]),
-                        (0.25, [0.2, 0.45, 0.45, 0.2]),
-                        (-0.25, [0.2, 0.45, 0.45, 0.2]),
+                    // a straight radius is widest at an end, where the easing holds the foot back by .09375 e:
+                    // 5.4e-5 of radius with e = 0.004, up to 2.5 times that along the thickened direction
+                    let waisted = BarRadii::Through([0.2, 0.45, 0.45, 0.2]);
+                    for (bow, radii, ease) in [
+                        (0.0, BarRadii::Through([0.2, 0.45, 0.4, 0.15]), 0.1),
+                        (0.25, waisted, 0.1),
+                        (-0.25, waisted, 0.1),
+                        (0.0, BarRadii::Linear([0.2, 0.4]), 0.004),
                     ] {
                         let data = ProfiledBar {
                             a: axis * -0.7 + up * 0.1,
@@ -372,7 +376,7 @@ fn the_box_ends_at_the_far_skin_of_a_bar() {
                             bow,
                             across,
                             flatten,
-                            ease: 0.1,
+                            ease,
                             shortest: 1e-3,
                             divisor: BarDivisor::Full,
                         };
@@ -409,7 +413,7 @@ fn the_box_ends_at_the_far_skin_of_a_bar() {
         }
     }
     println!("{read} ends read");
-    assert!(read == 3 * 3 * 4 * 4 * 3 * 2 * 2, "{read} ends read");
+    assert!(read == 3 * 3 * 4 * 4 * 4 * 2 * 2, "{read} ends read");
     assert!(
         failed.is_empty(),
         "{} of {read} failed:\n{}",
