@@ -168,7 +168,10 @@ impl From<FadeError> for BranchJoinError {
         match e {
             FadeError::NotFinite => Self::NotFinite,
             FadeError::Direction => Self::Direction,
-            FadeError::Stretch | FadeError::TooMany => Self::Fade,
+            // the join makes its fades itself, none along a line
+            FadeError::Stretch | FadeError::TooMany | FadeError::Line | FadeError::LineCentre => {
+                Self::Fade
+            }
         }
     }
 }

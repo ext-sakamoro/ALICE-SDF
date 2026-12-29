@@ -130,6 +130,7 @@ fn fade(f: &Fade, p: DVec3, value: f64) -> f64 {
         FadeOf::Aside { point, direction } => along(point, direction).abs(),
         FadeOf::Distance { point } => p.distance(point.as_dvec3()),
         FadeOf::Value => value,
+        FadeOf::LineDepth { .. } | FadeOf::LineHeight { .. } => unreachable!("not used here"),
     };
     let (from, to) = (f64::from(f.from), f64::from(f.to));
     let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
