@@ -1121,18 +1121,24 @@ pub fn eval_interval(node: &SdfNode, bounds: Vec3Interval) -> Interval {
             };
             Interval::new(lo, hi)
         }
+        // `eval` reads the child at `q = (M⁻¹ (p, 1)).xyz / w` and multiplies by
+        // `min(|1 / w|, bound)`: the child over the box's image, times the range of that factor
         SdfNode::ProjectiveTransform {
             child,
+            inv_matrix,
             lipschitz_bound,
-            ..
-        } => {
-            // Conservative: scale by Lipschitz bound
-            let child_interval = eval_interval(child, bounds);
-            Interval::new(
-                child_interval.lo / lipschitz_bound,
-                child_interval.hi / lipschitz_bound,
-            )
-        }
+        } => match projective_image(bounds, inv_matrix, *lipschitz_bound) {
+            Some((image, factor)) => {
+                let d = eval_interval(child, image);
+                // a factor that may be 0 times a child without a bound says nothing
+                if factor.lo > 0.0 || (d.lo.is_finite() && d.hi.is_finite()) {
+                    d * factor
+                } else {
+                    Interval::entire()
+                }
+            }
+            None => Interval::entire(),
+        },
         // Outside the lattice bbox the deformation is the identity (1.9.2); inside it
         // the trilinear warp has no usable Jacobian bound, so only the identity
         // region gets a finite interval.
@@ -2255,6 +2261,53 @@ fn taper_bound_interval(d: Interval, p: Vec3Interval, factor: f32, reach: [f32; 
     } else {
         d_j.hull(d_j.max(d_region))
     }
+}
+
+/// The box's image under the projective map `q = (m (p, 1)).xyz / w` and the range of the factor
+/// `min(|1 / w|, bound)` over the box (`m` column-major), in the operation order of
+/// [`crate::transforms::projective::projective_transform`], so that every rounded value of the
+/// point evaluator lies inside.
+///
+/// `None` where nothing can be said: `w` may be 0 in the box, or a number is not finite.
+fn projective_image(
+    bounds: Vec3Interval,
+    m: &[f32; 16],
+    bound: f32,
+) -> Option<(Vec3Interval, Interval)> {
+    if !(bound.is_finite() && m.iter().all(|v| v.is_finite())) {
+        return None;
+    }
+    // a coefficient of 0 contributes exactly 0, also where the box has no end
+    let term = |k: f32, x: Interval| if k == 0.0 { Interval::ZERO } else { x * k };
+    let row = |r: usize| {
+        term(m[r], bounds.x)
+            + term(m[4 + r], bounds.y)
+            + term(m[8 + r], bounds.z)
+            + Interval::point(m[12 + r])
+    };
+    let w = row(3);
+    // written so that a NaN end is refused as well
+    if !(w.lo > 0.0 || w.hi < 0.0) {
+        return None;
+    }
+    // 1 / w falls on each side of 0
+    let inv_w = Interval::outward(1.0 / w.hi, 1.0 / w.lo);
+    let (x, y, z) = (row(0), row(1), row(2));
+    if [inv_w, x, y, z]
+        .iter()
+        .any(|i| i.lo.is_nan() || i.hi.is_nan())
+    {
+        return None;
+    }
+    let size = if inv_w.lo > 0.0 { inv_w } else { -inv_w };
+    let factor = Interval::outward(size.lo.law_min(bound), size.hi.law_min(bound));
+    let image = Vec3Interval {
+        x: x * inv_w,
+        y: y * inv_w,
+        z: z * inv_w,
+    };
+    let ordered = [image.x, image.y, image.z].iter().all(|i| i.lo <= i.hi);
+    ordered.then_some((image, factor))
 }
 
 /// The single affine map `q = A p + b` a fixed-pose skinning node applies
