@@ -871,6 +871,7 @@ pub fn eval_interval(node: &SdfNode, bounds: Vec3Interval) -> Interval {
             join.over(eval_interval(a, bounds), eval_interval(b, bounds), bounds)
         }
         SdfNode::TwistStop { child, stop } => eval_interval(child, stop.over(bounds)),
+        SdfNode::RotationByHeight { child, law } => eval_interval(child, law.over(bounds)),
         SdfNode::AddByPlace { child, add } => add.over(eval_interval(child, bounds), bounds),
         // the field is already divided by its bound: 1-Lipschitz
         SdfNode::Loft { .. } | SdfNode::LoftCurves { .. } => ia_lipschitz(node, bounds, 1.0),
@@ -1983,6 +1984,16 @@ fn lipschitz_visit(node: &SdfNode) -> LVisit<'_> {
                 stop.rate() * child_radius(child, Axis::Y),
             )),
         ),
+        // the map's largest stretch over the places of the child's box; a child without a known box can
+        // only have come in later (the constructor refuses it) and counts as the other unbounded ones
+        SdfNode::RotationByHeight { child, law } => {
+            let wide = Vec3::splat(UNBOUNDED_CHILD_RADIUS);
+            let (lo, hi) = crate::tight_aabb::known_box(child).unwrap_or((-wide, wide));
+            LVisit::One(
+                child,
+                UnLaw::Mul(law.stretch(lo, hi).unwrap_or(f32::INFINITY)),
+            )
+        }
         // SDF Skinning: LBS preserves distance (approximately)
         // One affine map: L(child) · ‖A‖ (Frobenius ≥ spectral norm).
         SdfNode::SdfSkinning { child, bones } => match skinning_affine(bones) {

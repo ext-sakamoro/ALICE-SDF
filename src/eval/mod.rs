@@ -125,6 +125,7 @@ pub(crate) fn eval_rec(node: &SdfNode, point: Vec3, depth: u32, native_levels: u
         | SdfNode::GridWarp { .. }
         | SdfNode::BellPull { .. }
         | SdfNode::TwistStop { .. }
+        | SdfNode::RotationByHeight { .. }
         | SdfNode::AddByPlace { .. }
         | SdfNode::Twist { .. }
         | SdfNode::Bend { .. }
@@ -788,6 +789,7 @@ fn descend(node: &SdfNode, point: Vec3) -> Step<'_> {
         }
         SdfNode::BellPull { child, pull } => Step::One(child, pull.back(point), NONE),
         SdfNode::TwistStop { child, stop } => Step::One(child, stop.back(point), NONE),
+        SdfNode::RotationByHeight { child, law } => Step::One(child, law.back(point), NONE),
         SdfNode::AddByPlace { child, .. } => Step::One(child, point, NONE),
 
         // === Modifiers ===
@@ -1170,6 +1172,7 @@ fn finish(node: &SdfNode, d: f32, point: Vec3, extra: [f32; 3]) -> f32 {
         | SdfNode::ProfiledBar { .. }
         | SdfNode::JoinAround { .. }
         | SdfNode::TwistStop { .. }
+        | SdfNode::RotationByHeight { .. }
         | SdfNode::RepeatCells { .. } => d,
     }
 }
@@ -1559,6 +1562,7 @@ fn eval_leaf(node: &SdfNode, point: Vec3) -> f32 {
         | SdfNode::BellPull { .. }
         | SdfNode::JoinAround { .. }
         | SdfNode::TwistStop { .. }
+        | SdfNode::RotationByHeight { .. }
         | SdfNode::AddByPlace { .. }
         | SdfNode::RepeatCells { .. } => f32::MAX, // `descend` handles nodes with children; never reached
     }
@@ -1829,6 +1833,7 @@ pub fn eval_material(node: &SdfNode, point: Vec3) -> u32 {
         SdfNode::GridWarp { child, warp } => eval_material(child, warp.warp(point).0),
         SdfNode::BellPull { child, pull } => eval_material(child, pull.back(point)),
         SdfNode::TwistStop { child, stop } => eval_material(child, stop.back(point)),
+        SdfNode::RotationByHeight { child, law } => eval_material(child, law.back(point)),
         SdfNode::AddByPlace { child, .. } => eval_material(child, point),
         // the nearer child, as the unions
         SdfNode::JoinAround { a, b, .. } => {

@@ -15,7 +15,9 @@ mod modifiers;
 mod operations;
 mod transforms;
 
-pub use crate::modifiers::{TwistStop, TwistStopError};
+pub use crate::modifiers::{
+    HeightAxis, RotationByHeight, RotationByHeightError, TwistStop, TwistStopError,
+};
 pub use crate::primitives::{BarDivisor, ProfiledBar, ProfiledBarError};
 pub use containers::{Aabb, Hit, Ray, SdfMetadata, SdfTree};
 
@@ -42,7 +44,7 @@ impl SdfCategory {
             Self::Primitive => 79,
             Self::Operation => 27,
             Self::Transform => 9,
-            Self::Modifier => 28,
+            Self::Modifier => 29,
         }
     }
 
@@ -1486,6 +1488,15 @@ pub enum SdfNode {
         #[serde(deserialize_with = "crate::operations::add_by_place::deserialize_add")]
         add: crate::operations::AddByPlace,
     },
+    /// A turn or a nod whose amount comes in between two heights (see
+    /// [`crate::modifiers::RotationByHeightLaw`]). Read back with its child, so that a fold is refused then too
+    #[serde(deserialize_with = "crate::modifiers::rotation_by_height::deserialize_node")]
+    RotationByHeight {
+        /// Child node
+        child: Arc<Self>,
+        /// The axis, its centre, the angle and the two heights
+        law: crate::modifiers::RotationByHeightLaw,
+    },
 }
 
 impl SdfNode {
@@ -1616,6 +1627,7 @@ impl SdfNode {
             // === Modifiers ===
             Self::Twist { .. }
             | Self::TwistStop { .. }
+            | Self::RotationByHeight { .. }
             | Self::AddByPlace { .. }
             | Self::Bend { .. }
             | Self::RepeatInfinite { .. }
@@ -1757,6 +1769,7 @@ impl SdfNode {
             | Self::BellPull { child, .. }
             | Self::Twist { child, .. }
             | Self::TwistStop { child, .. }
+            | Self::RotationByHeight { child, .. }
             | Self::AddByPlace { child, .. }
             | Self::Bend { child, .. }
             | Self::RepeatInfinite { child, .. }
@@ -1861,7 +1874,7 @@ mod tests {
 
     #[test]
     fn test_category_total() {
-        assert_eq!(SdfCategory::total(), 143);
+        assert_eq!(SdfCategory::total(), 144);
     }
 
     #[test]

@@ -556,6 +556,13 @@ fn level_region(node: &SdfNode, xf: &Affine, delta: f32) -> Region {
         }
         SdfNode::PolarRepeat { child, count } if *count > 0 => revolved_region(child, xf, delta),
         SdfNode::TwistStop { child, .. } => revolved_region(child, xf, delta),
+        // every place whose `back` lies in the child's region
+        SdfNode::RotationByHeight { child, law } => match level_region(child, &IDENTITY, delta) {
+            Region::Box(lo, hi) => law
+                .places(lo, hi)
+                .map_or(Region::Unknown, |p| wrap_box(xf, p.lo, p.hi)),
+            other => other,
+        },
         // the blend is at least min − width/k-deficit − the swell's height, every fade being in [0, 1]
         SdfNode::JoinAround { a, b, join } => {
             let d = delta + join.deepest();
@@ -826,6 +833,14 @@ pub fn analytic_aabb(node: &SdfNode) -> AnalyticAabb {
                 (lo.abs().law_max(hi.abs()).law_max_element() * 4.0 + 1.0) * f32::EPSILON * 4.0;
             AnalyticAabb::Bounded(Aabb::new(lo - Vec3::splat(pad), hi + Vec3::splat(pad)))
         }
+    }
+}
+
+/// The box of [`analytic_aabb`], or `None` where it makes no statement or there is no skin
+pub(crate) fn known_box(node: &SdfNode) -> Option<(Vec3, Vec3)> {
+    match analytic_aabb(node) {
+        AnalyticAabb::Bounded(b) if b.min.is_finite() && b.max.is_finite() => Some((b.min, b.max)),
+        _ => None,
     }
 }
 

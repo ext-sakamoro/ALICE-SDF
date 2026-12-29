@@ -352,4 +352,21 @@ impl SdfNode {
             stop: crate::modifiers::TwistStopLaw::new(stop)?,
         })
     }
+
+    /// Turns about an upright axis, or nods about a level one, by an amount that comes in between two heights
+    ///
+    /// # Errors
+    ///
+    /// [`crate::modifiers::RotationByHeightError`] when a number is out of range, no box is known that holds
+    /// the child, or the nod would fold it over itself
+    pub fn rotation_by_height(
+        self,
+        law: crate::modifiers::RotationByHeight,
+    ) -> Result<Self, crate::modifiers::RotationByHeightError> {
+        let law = crate::modifiers::RotationByHeightLaw::of(&self, law)?;
+        Ok(Self::RotationByHeight {
+            child: Arc::new(self),
+            law,
+        })
+    }
 }

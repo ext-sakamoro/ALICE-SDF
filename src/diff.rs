@@ -238,6 +238,7 @@ fn get_children(node: &SdfNode) -> Vec<&SdfNode> {
         | SdfNode::GridWarp { child, .. }
         | SdfNode::BellPull { child, .. }
         | SdfNode::TwistStop { child, .. }
+        | SdfNode::RotationByHeight { child, .. }
         | SdfNode::AddByPlace { child, .. }
         | SdfNode::Twist { child, .. }
         | SdfNode::Bend { child, .. }
@@ -976,6 +977,11 @@ fn replace_child(node: &SdfNode, child_idx: usize, new_child: Arc<SdfNode>) -> S
         SdfNode::TwistStop { stop, .. } => SdfNode::TwistStop {
             child: new_child,
             stop: *stop,
+        },
+        // the slope bound is read from the new child; whether the nod folds it is not checked again
+        SdfNode::RotationByHeight { law, .. } => SdfNode::RotationByHeight {
+            child: new_child,
+            law: *law,
         },
         SdfNode::AddByPlace { add, .. } => SdfNode::AddByPlace {
             child: new_child,

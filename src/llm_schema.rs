@@ -244,6 +244,7 @@ fn validate_node_dimensions(node: &SdfNode) -> Result<(), String> {
         | SdfNode::ProfiledBar(..)
         | SdfNode::JoinAround { .. }
         | SdfNode::TwistStop { .. }
+        | SdfNode::RotationByHeight { .. }
         | SdfNode::AddByPlace { .. }
         | SdfNode::BellPull { .. } => {}
     }
