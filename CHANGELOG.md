@@ -9,6 +9,7 @@ For releases prior to v1.5.0 (v0.1.0 – v1.3.0), see [CHANGELOG-history.md](CHA
 ## [Unreleased]
 
 ### Added
+- `SmoothKernel::QuadraticSoftFifth`: `SdfNode::SmoothBlend` の 5 つ目の核 幅 `k/1.1` の `SmoothUnion` の端で一度に変わる曲がり方を、幅の 5 分の 1 をかけて変わるようにする 食い込みは a = b で `k(1 + 1/300)/4.4`、`|a − b| = k` で 2 階微分まで 0 につながる 核は最後に足したので、既存の核の番号・値・保存形式は変わらない 試験 `tests/test_smooth_blend_oracle.rs`
 - `SmoothKernel::Cubic`: `SdfNode::SmoothBlend` の 4 つ目の核 食い込みは `k·h³/6` (`h = max(1 − |a − b|/k, 0)`)、a = b で `k/6`、`|a − b| = k` で 2 階微分まで 0 につながる 既存の 3 つの核の番号・値・保存形式は変わらない 核は最後に足したので、保存した木の核の番号はそのまま読める 試験 `tests/test_smooth_blend_oracle.rs`
 - `RustSource` (`compiled::rust`) が `Polygon2D` を書く: 頂点 (`aux_data`) を関数内の `const` 配列にし、辺の loop を `shapes_2d::sdf_polygon_2d_flat` と同じ演算・同じ順で書く (最小・最大は det-math の `min` / `max`、3 点未満は 1e10) 生成した Rust は `eval_compiled` と bit まで一致する 試験 `tests/test_rust_transpiler_oracle.rs` に多角形 11 例 (三角形 / 凸 / 凹 / subtract の穴 / 時計回りと反時計回り / 2 点 / 重なる頂点 / 一直線の点 / 変換と blend) と、頂点・辺の上と 1 ulp 隣・押し出しの端の点を足し、tree の `eval` と `eval_compiled` が多角形で bit 一致することも確かめる
 - `Sdf2dNode::FilledOutline`: 直線の閉じた contour の塗り (winding が 0 でない所が内側、最も近い辺までの距離で内側は負) 3 点未満の contour は飛ばし、辺が 1 本も無ければ 1e10 辺の順と演算を固定しているので、同じ書き方の CPU の参照と bit まで一致する WGSL は点を node data に置き、contour ごとに 1 つの loop で辺を同じ順に回る 試験 `tests/sdf2d_filled_outline_oracle.rs` (正方形の閉形式、穴、向き、winding 2、短い contour、辺 0 本、重なる点、1 点に潰れた contour、変異 5 件が赤) と `tests/sdf2d_wgsl_oracle.rs` の 3 case
