@@ -376,7 +376,8 @@ fn optimize_children(node: &SdfNode) -> SdfNode {
         | SdfNode::Loft { .. }
         | SdfNode::LoftCurves { .. }
         | SdfNode::SectionStack { .. }
-        | SdfNode::SmoothSectionStack { .. } => node.clone(),
+        | SdfNode::SmoothSectionStack { .. }
+        | SdfNode::ProfiledBar(..) => node.clone(),
         // these have children, but their subtrees are returned as they are
         SdfNode::MetricBlend { .. }
         | SdfNode::ExpSmoothUnion { .. }
@@ -393,7 +394,10 @@ fn optimize_children(node: &SdfNode) -> SdfNode {
         | SdfNode::HeightmapDisplacement { .. }
         | SdfNode::SurfaceRoughness { .. }
         | SdfNode::SmoothBlend { .. }
-        | SdfNode::BellPull { .. } => node.clone(),
+        | SdfNode::BellPull { .. }
+        | SdfNode::JoinAround { .. }
+        | SdfNode::TwistStop { .. }
+        | SdfNode::AddByPlace { .. } => node.clone(),
     }
 }
 

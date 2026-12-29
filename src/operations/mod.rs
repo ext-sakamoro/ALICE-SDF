@@ -8,11 +8,14 @@
 //!
 //! Author: Moroya Sakamoto
 
+pub(crate) mod add_by_place;
 mod chamfer;
 mod columns;
 mod engrave;
+pub(crate) mod fade;
 mod groove;
 mod intersection;
+pub(crate) mod join_around;
 mod morph;
 mod pipe;
 mod smooth;
@@ -23,13 +26,16 @@ mod tongue;
 mod union;
 mod xor;
 
+pub use add_by_place::{AddByPlace, AddByPlaceData};
 pub use chamfer::{
     chamfer_max, chamfer_min, sdf_chamfer_intersection, sdf_chamfer_subtraction, sdf_chamfer_union,
 };
 pub use columns::{sdf_columns_intersection, sdf_columns_subtraction, sdf_columns_union};
 pub use engrave::sdf_engrave;
+pub use fade::{Fade, FadeError, FadeOf, MOST_FADES};
 pub use groove::sdf_groove;
 pub use intersection::{sdf_intersection, sdf_intersection_multi};
+pub use join_around::{JoinAround, JoinAroundData, JoinAroundError, Swell};
 pub use morph::sdf_morph;
 pub use pipe::sdf_pipe;
 pub use smooth::{

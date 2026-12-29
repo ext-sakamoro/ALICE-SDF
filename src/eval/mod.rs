@@ -113,6 +113,7 @@ pub(crate) fn eval_rec(node: &SdfNode, point: Vec3, depth: u32, native_levels: u
             rec_exp_smooth_subtraction(node, point, next, native_levels)
         }
         SdfNode::SmoothBlend { .. } => rec_smooth_blend(node, point, next, native_levels),
+        SdfNode::JoinAround { .. } => rec_join_around(node, point, next, native_levels),
         SdfNode::MetricBlend { .. } => rec_metric_blend(node, point, next, native_levels),
         SdfNode::Translate { .. } => rec_translate(node, point, next, native_levels),
         SdfNode::Rotate { .. }
@@ -123,6 +124,8 @@ pub(crate) fn eval_rec(node: &SdfNode, point: Vec3, depth: u32, native_levels: u
         | SdfNode::SdfSkinning { .. }
         | SdfNode::GridWarp { .. }
         | SdfNode::BellPull { .. }
+        | SdfNode::TwistStop { .. }
+        | SdfNode::AddByPlace { .. }
         | SdfNode::Twist { .. }
         | SdfNode::Bend { .. }
         | SdfNode::RepeatInfinite { .. }
@@ -516,6 +519,21 @@ fn rec_smooth_blend(node: &SdfNode, point: Vec3, next: u32, native_levels: u32) 
     }
 }
 
+/// [`eval_rec`] at a `JoinAround`: `a`, `b`, then its law in [`combine`]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn rec_join_around(node: &SdfNode, point: Vec3, next: u32, native_levels: u32) -> f32 {
+    match node {
+        SdfNode::JoinAround { a, b, .. } => combine(
+            node,
+            eval_rec(a, point, next, native_levels),
+            eval_rec(b, point, next, native_levels),
+            point,
+        ),
+        // only `eval_rec`'s `JoinAround` arm calls this; another node takes the general walk
+        other => rec_one(other, point, next, native_levels),
+    }
+}
+
 /// [`eval_rec`] at a `MetricBlend`: `inner`, `outer`, then its law in [`combine`]
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn rec_metric_blend(node: &SdfNode, point: Vec3, next: u32, native_levels: u32) -> f32 {
@@ -599,6 +617,7 @@ const REC_ARMS: &[(&str, RecArm)] = &[
     ("rec_exp_smooth_intersection", rec_exp_smooth_intersection),
     ("rec_exp_smooth_subtraction", rec_exp_smooth_subtraction),
     ("rec_smooth_blend", rec_smooth_blend),
+    ("rec_join_around", rec_join_around),
     ("rec_metric_blend", rec_metric_blend),
     ("rec_translate", rec_translate),
     ("rec_one", rec_one),
@@ -701,7 +720,8 @@ fn descend(node: &SdfNode, point: Vec3) -> Step<'_> {
         | SdfNode::ExpSmoothUnion { a, b, .. }
         | SdfNode::ExpSmoothIntersection { a, b, .. }
         | SdfNode::ExpSmoothSubtraction { a, b, .. }
-        | SdfNode::SmoothBlend { a, b, .. } => Step::Two(a, b),
+        | SdfNode::SmoothBlend { a, b, .. }
+        | SdfNode::JoinAround { a, b, .. } => Step::Two(a, b),
         // `inner` first, as the lerp reads them
         SdfNode::MetricBlend { inner, outer, .. } => Step::Two(inner, outer),
 
@@ -767,6 +787,8 @@ fn descend(node: &SdfNode, point: Vec3) -> Step<'_> {
             Step::One(child, x, [e, lam, fl])
         }
         SdfNode::BellPull { child, pull } => Step::One(child, pull.back(point), NONE),
+        SdfNode::TwistStop { child, stop } => Step::One(child, stop.back(point), NONE),
+        SdfNode::AddByPlace { child, .. } => Step::One(child, point, NONE),
 
         // === Modifiers ===
         SdfNode::Twist { child, strength } => {
@@ -916,7 +938,8 @@ fn descend(node: &SdfNode, point: Vec3) -> Step<'_> {
         | SdfNode::Loft { .. }
         | SdfNode::LoftCurves { .. }
         | SdfNode::SectionStack { .. }
-        | SdfNode::SmoothSectionStack { .. } => Step::Leaf(eval_leaf(node, point)),
+        | SdfNode::SmoothSectionStack { .. }
+        | SdfNode::ProfiledBar { .. } => Step::Leaf(eval_leaf(node, point)),
     }
 }
 
@@ -951,6 +974,7 @@ fn combine(node: &SdfNode, d1: f32, d2: f32, point: Vec3) -> f32 {
         SdfNode::SmoothBlend {
             k, kernel, mode, ..
         } => smooth_blend(d1, d2, *k, *kernel, *mode),
+        SdfNode::JoinAround { join, .. } => join.blend(d1, d2, point),
         SdfNode::MetricBlend {
             center,
             radius,
@@ -980,6 +1004,7 @@ fn finish(node: &SdfNode, d: f32, point: Vec3, extra: [f32; 3]) -> f32 {
         SdfNode::LatticeDeform { .. } => d / extra[0],
         SdfNode::GridWarp { warp, .. } => warp.finish(d, extra[0], extra[1], extra[2]),
         SdfNode::BellPull { pull, .. } => d / pull.lambda(),
+        SdfNode::AddByPlace { add, .. } => add.add(d, point),
         SdfNode::IFS { .. } => d / extra[0].law_max(1e-6),
         SdfNode::Noise {
             amplitude,
@@ -1142,6 +1167,9 @@ fn finish(node: &SdfNode, d: f32, point: Vec3, extra: [f32; 3]) -> f32 {
         | SdfNode::SectionStack { .. }
         | SdfNode::SmoothSectionStack { .. }
         | SdfNode::SmoothBlend { .. }
+        | SdfNode::ProfiledBar { .. }
+        | SdfNode::JoinAround { .. }
+        | SdfNode::TwistStop { .. }
         | SdfNode::RepeatCells { .. } => d,
     }
 }
@@ -1429,6 +1457,7 @@ fn eval_leaf(node: &SdfNode, point: Vec3) -> f32 {
         } => sdf_segment_2d(point, *a, *b, *thickness, *half_height),
         SdfNode::SectionStack(st) => st.eval(point),
         SdfNode::SmoothSectionStack(st) => st.eval(point),
+        SdfNode::ProfiledBar(bar) => bar.eval(point),
         SdfNode::Polygon2D {
             vertices,
             half_height,
@@ -1528,6 +1557,9 @@ fn eval_leaf(node: &SdfNode, point: Vec3) -> f32 {
         | SdfNode::SurfaceRoughness { .. }
         | SdfNode::SmoothBlend { .. }
         | SdfNode::BellPull { .. }
+        | SdfNode::JoinAround { .. }
+        | SdfNode::TwistStop { .. }
+        | SdfNode::AddByPlace { .. }
         | SdfNode::RepeatCells { .. } => f32::MAX, // `descend` handles nodes with children; never reached
     }
 }
@@ -1603,6 +1635,8 @@ pub fn eval_rest_point(node: &SdfNode, point: Vec3) -> Option<Vec3> {
         SdfNode::Pose { child } => eval_rest_point_posed(child, point),
         SdfNode::GridWarp { child, warp } => eval_rest_point(child, warp.warp(point).0),
         SdfNode::BellPull { child, pull } => eval_rest_point(child, pull.back(point)),
+        SdfNode::JoinAround { a, b, .. } => pick(a, b, true),
+        SdfNode::AddByPlace { child, .. } => eval_rest_point(child, point),
         n if crate::diff::node_children(n).is_empty() => Some(point),
         _ => None,
     }
@@ -1794,6 +1828,16 @@ pub fn eval_material(node: &SdfNode, point: Vec3) -> u32 {
         SdfNode::SurfaceRoughness { child, .. } => eval_material(child, point),
         SdfNode::GridWarp { child, warp } => eval_material(child, warp.warp(point).0),
         SdfNode::BellPull { child, pull } => eval_material(child, pull.back(point)),
+        SdfNode::TwistStop { child, stop } => eval_material(child, stop.back(point)),
+        SdfNode::AddByPlace { child, .. } => eval_material(child, point),
+        // the nearer child, as the unions
+        SdfNode::JoinAround { a, b, .. } => {
+            if eval(a, point) <= eval(b, point) {
+                eval_material(a, point)
+            } else {
+                eval_material(b, point)
+            }
+        }
 
         // Primitives: no material assigned
         SdfNode::Sphere { .. }
@@ -1873,7 +1917,8 @@ pub fn eval_material(node: &SdfNode, point: Vec3) -> u32 {
         | SdfNode::Loft { .. }
         | SdfNode::LoftCurves { .. }
         | SdfNode::SectionStack { .. }
-        | SdfNode::SmoothSectionStack { .. } => 0,
+        | SdfNode::SmoothSectionStack { .. }
+        | SdfNode::ProfiledBar { .. } => 0,
         // interpolates its operands: the nearer operand, as `Morph` and the unions
         SdfNode::MetricBlend { inner, outer, .. } => {
             if eval(inner, point) <= eval(outer, point) {

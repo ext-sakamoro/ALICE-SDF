@@ -126,7 +126,8 @@ pub fn eval_gradient(node: &SdfNode, point: Vec3) -> Vec3 {
         | SdfNode::Annular2D { .. }
         | SdfNode::Loft { .. }
         | SdfNode::LoftCurves { .. }
-        | SdfNode::SmoothSectionStack(_) => numerical_gradient_of(node, point),
+        | SdfNode::SmoothSectionStack(_)
+        | SdfNode::ProfiledBar(..) => numerical_gradient_of(node, point),
 
         SdfNode::Polygon2D {
             vertices,
@@ -332,7 +333,10 @@ pub fn eval_gradient(node: &SdfNode, point: Vec3) -> Vec3 {
         | SdfNode::LatticeDeform { .. }
         | SdfNode::SdfSkinning { .. }
         | SdfNode::GridWarp { .. }
-        | SdfNode::BellPull { .. } => numerical_gradient_of(node, point),
+        | SdfNode::BellPull { .. }
+        | SdfNode::JoinAround { .. }
+        | SdfNode::TwistStop { .. }
+        | SdfNode::AddByPlace { .. } => numerical_gradient_of(node, point),
 
         // === Modifiers with analytic Jacobians ===
         SdfNode::Round { child, .. } => {

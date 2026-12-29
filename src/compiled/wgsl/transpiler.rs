@@ -680,7 +680,8 @@ impl WgslShader {
             | SdfNode::ExpSmoothUnion { a, b, .. }
             | SdfNode::ExpSmoothIntersection { a, b, .. }
             | SdfNode::ExpSmoothSubtraction { a, b, .. }
-            | SdfNode::SmoothBlend { a, b, .. } => {
+            | SdfNode::SmoothBlend { a, b, .. }
+            | SdfNode::JoinAround { a, b, .. } => {
                 Self::collect_materials(a, out);
                 Self::collect_materials(b, out);
             }
@@ -718,6 +719,8 @@ impl WgslShader {
             | SdfNode::SdfSkinning { child, .. }
             | SdfNode::GridWarp { child, .. }
             | SdfNode::BellPull { child, .. }
+            | SdfNode::TwistStop { child, .. }
+            | SdfNode::AddByPlace { child, .. }
             | SdfNode::Pose { child } => {
                 Self::collect_materials(child, out);
             }
@@ -799,7 +802,8 @@ impl WgslShader {
             | SdfNode::Loft { .. }
             | SdfNode::LoftCurves { .. }
             | SdfNode::SectionStack { .. }
-            | SdfNode::SmoothSectionStack { .. } => {}
+            | SdfNode::SmoothSectionStack { .. }
+            | SdfNode::ProfiledBar(..) => {}
             // 二つの被演算子を補間する: 両方の子を再帰探索
             SdfNode::MetricBlend { inner, outer, .. } => {
                 Self::collect_materials(inner, out);

@@ -92,7 +92,7 @@ def coverage(text: str) -> tuple[int, list[str]]:
     """(kinds compared, problems): every variant of the enum is a two-operand kind of `combine`, a
     one-child kind of `descend` or a leaf of `eval_leaf`, exactly one of them"""
     groups = {
-        "two-operand": [t[0] for t in two_operand_arms(text)] + ["MetricBlend"],
+        "two-operand": [t[0] for t in two_operand_arms(text)] + list(WITH_BODY),
         "one-child": one_child_kinds(text),
         "leaf": leaf_kinds(text),
     }
@@ -115,6 +115,10 @@ def snake(name: str) -> str:
     return s.lower()
 
 
+# the two-operand kinds whose law reads the place too: their arm in `combine` is called, by the names of
+# their operand fields
+WITH_BODY = {"JoinAround": ("a", "b"), "MetricBlend": ("inner", "outer")}
+
 INLINE = "#[cfg_attr(not(debug_assertions), inline(always))]"
 
 
@@ -125,7 +129,7 @@ def generate(text: str) -> str:
     if not two or not ones:
         raise SystemExit("gen_eval_rec: no arm found in combine or descend")
     others = [k for k in kinds if k not in {t[0] for t in two}]
-    if others != ["MetricBlend"]:
+    if others != list(WITH_BODY):
         raise SystemExit(f"gen_eval_rec: combine has arms this generator does not know: {others}")
     if ones[0] != "Translate":
         raise SystemExit("gen_eval_rec: descend's first one-child arm is not Translate")
@@ -148,7 +152,8 @@ def generate(text: str) -> str:
     out.append("    match node {")
     for kind, _, _, _ in two:
         out.append(f"        SdfNode::{kind} {{ .. }} => rec_{snake(kind)}(node, point, next, native_levels),")
-    out.append("        SdfNode::MetricBlend { .. } => rec_metric_blend(node, point, next, native_levels),")
+    for kind in WITH_BODY:
+        out.append(f"        SdfNode::{kind} {{ .. }} => rec_{snake(kind)}(node, point, next, native_levels),")
     out.append("        SdfNode::Translate { .. } => rec_translate(node, point, next, native_levels),")
     pattern = "\n        | ".join(f"SdfNode::{k} {{ .. }}" for k in ones[1:])
     out.append(f"        {pattern} => rec_one(node, point, next, native_levels),")
@@ -172,22 +177,25 @@ def generate(text: str) -> str:
         out.append("        other => rec_one(other, point, next, native_levels),")
         out.append("    }")
         out.append("}")
+    for kind, (first, second) in WITH_BODY.items():
+        out += [
+            "",
+            f"/// [`eval_rec`] at a `{kind}`: `{first}`, `{second}`, then its law in [`combine`]",
+            INLINE,
+            f"fn rec_{snake(kind)}(node: &SdfNode, point: Vec3, next: u32, native_levels: u32) -> f32 {{",
+            "    match node {",
+            f"        SdfNode::{kind} {{ {first}, {second}, .. }} => combine(",
+            "            node,",
+            f"            eval_rec({first}, point, next, native_levels),",
+            f"            eval_rec({second}, point, next, native_levels),",
+            "            point,",
+            "        ),",
+            f"        // only `eval_rec`'s `{kind}` arm calls this; another node takes the general walk",
+            "        other => rec_one(other, point, next, native_levels),",
+            "    }",
+            "}",
+        ]
     out += [
-        "",
-        "/// [`eval_rec`] at a `MetricBlend`: `inner`, `outer`, then its law in [`combine`]",
-        INLINE,
-        "fn rec_metric_blend(node: &SdfNode, point: Vec3, next: u32, native_levels: u32) -> f32 {",
-        "    match node {",
-        "        SdfNode::MetricBlend { inner, outer, .. } => combine(",
-        "            node,",
-        "            eval_rec(inner, point, next, native_levels),",
-        "            eval_rec(outer, point, next, native_levels),",
-        "            point,",
-        "        ),",
-        "        // only `eval_rec`'s `MetricBlend` arm calls this; another node takes the general walk",
-        "        other => rec_one(other, point, next, native_levels),",
-        "    }",
-        "}",
         "",
         "/// [`eval_rec`] at a `Translate`: the child at the moved point (the move of [`descend`])",
         INLINE,
@@ -230,7 +238,11 @@ def generate(text: str) -> str:
         "#[cfg(test)]",
         "const REC_ARMS: &[(&str, RecArm)] = &[",
     ]
-    names = [f"rec_{snake(k)}" for k, _, _, _ in two] + ["rec_metric_blend", "rec_translate", "rec_one"]
+    names = [f"rec_{snake(k)}" for k, _, _, _ in two] + [
+        *(f"rec_{snake(k)}" for k in WITH_BODY),
+        "rec_translate",
+        "rec_one",
+    ]
     out += [f'    ("{n}", {n}),' for n in names]
     out += [
         "];",

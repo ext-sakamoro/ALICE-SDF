@@ -866,6 +866,12 @@ pub fn eval_interval(node: &SdfNode, bounds: Vec3Interval) -> Interval {
         SdfNode::SectionStack(_) => ia_lipschitz(node, bounds, 1.0),
         // divided by its own local Lipschitz bound at construction: 1-Lipschitz
         SdfNode::SmoothSectionStack(_) => ia_lipschitz(node, bounds, 1.0),
+        SdfNode::ProfiledBar(bar) => ia_lipschitz(node, bounds, bar.slope()),
+        SdfNode::JoinAround { a, b, join } => {
+            join.over(eval_interval(a, bounds), eval_interval(b, bounds), bounds)
+        }
+        SdfNode::TwistStop { child, stop } => eval_interval(child, stop.over(bounds)),
+        SdfNode::AddByPlace { child, add } => add.over(eval_interval(child, bounds), bounds),
         // the field is already divided by its bound: 1-Lipschitz
         SdfNode::Loft { .. } | SdfNode::LoftCurves { .. } => ia_lipschitz(node, bounds, 1.0),
         SdfNode::RoundedRect2D { .. } | SdfNode::Annular2D { .. } => {
@@ -1960,7 +1966,23 @@ fn lipschitz_visit(node: &SdfNode) -> LVisit<'_> {
             LVisit::One(child, UnLaw::GridWarp(warp.lipschitz() - 1.0))
         }
         // Bell pull: the map's slope is at most Λ and the value is divided by Λ
+        SdfNode::ProfiledBar(bar) => LVisit::Bound(bar.slope()),
         SdfNode::BellPull { child, .. } => LVisit::One(child, UnLaw::Same),
+        SdfNode::JoinAround { a, b, join } => {
+            let (sum, most, add) = join.slope_law();
+            LVisit::Two(a, b, BinLaw::Around { sum, most, add })
+        }
+        SdfNode::AddByPlace { child, add } => {
+            let (times, plus) = add.slope_law();
+            LVisit::One(child, UnLaw::MulAdd(times, plus))
+        }
+        // the shear of `Twist`, its largest rate |angle| / length
+        SdfNode::TwistStop { child, stop } => LVisit::One(
+            child,
+            UnLaw::Mul(shear_singular_value(
+                stop.rate() * child_radius(child, Axis::Y),
+            )),
+        ),
         // SDF Skinning: LBS preserves distance (approximately)
         // One affine map: L(child) · ‖A‖ (Frobenius ≥ spectral norm).
         SdfNode::SdfSkinning { child, bones } => match skinning_affine(bones) {
@@ -2102,6 +2124,8 @@ enum UnLaw {
     MulDiv(f32, f32),
     /// `c + l`
     Add(f32),
+    /// `l · f + c`, rounded up
+    MulAdd(f32, f32),
     /// `max(l, 1) + (Λ − 1)` (the grid warp's computed bound Λ, minus 1)
     GridWarp(f32),
 }
@@ -2117,6 +2141,15 @@ enum BinLaw {
     Hypot,
     /// `|t| · lb + |1 − t| · la`
     Morph(f32),
+    /// `sum · (la + lb) + most · max(la, lb) + add`, rounded up
+    Around {
+        /// of the sum of the operands' bounds
+        sum: f32,
+        /// of the larger bound
+        most: f32,
+        /// of the place alone
+        add: f32,
+    },
 }
 
 #[inline(always)]
@@ -2126,6 +2159,13 @@ fn un_law(law: UnLaw, l: f32) -> f32 {
         UnLaw::Mul(f) => l * f,
         UnLaw::MulDiv(m, d) => l * m / d,
         UnLaw::Add(c) => c + l,
+        UnLaw::MulAdd(f, c) => {
+            if f == 1.0 && c == 0.0 {
+                l
+            } else {
+                next_up(next_up(l * f) + c)
+            }
+        }
         UnLaw::GridWarp(lambda_minus_one) => alice_det_math::max(l, 1.0) + lambda_minus_one,
     }
 }
@@ -2137,6 +2177,10 @@ fn bin_law(law: BinLaw, la: f32, lb: f32) -> f32 {
         BinLaw::Sqrt2Max => std::f32::consts::SQRT_2 * la.law_max(lb),
         BinLaw::Hypot => alice_det_math::hypot(la, lb),
         BinLaw::Morph(t) => t.abs() * lb + ((1.0 - t).abs() * la),
+        BinLaw::Around { sum, most, add } => {
+            let both = next_up(sum * next_up(la + lb));
+            next_up(next_up(both + next_up(most * la.law_max(lb))) + add)
+        }
     }
 }
 

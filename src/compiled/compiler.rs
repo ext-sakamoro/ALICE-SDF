@@ -1588,6 +1588,10 @@ impl Compiler {
 
             SdfNode::GridWarp { .. } => self.refuse("GridWarp"),
             SdfNode::BellPull { .. } => self.refuse("BellPull"),
+            SdfNode::ProfiledBar(..) => self.refuse("ProfiledBar"),
+            SdfNode::JoinAround { .. } => self.refuse("JoinAround"),
+            SdfNode::TwistStop { .. } => self.refuse("TwistStop"),
+            SdfNode::AddByPlace { .. } => self.refuse("AddByPlace"),
 
             SdfNode::SdfSkinning { child, bones } => {
                 // Serialize: [bone_count, (inv_bind_pose[16], current_pose[16], weight) × N]
@@ -1934,7 +1938,12 @@ fn depth_step(node: &SdfNode) -> DepthStep<'_> {
         | SdfNode::SectionStack { .. }
         | SdfNode::SmoothSectionStack { .. } => DepthStep::Leaf,
         // refused by the compiler (no bytecode)
-        SdfNode::GridWarp { .. } | SdfNode::BellPull { .. } => DepthStep::Leaf,
+        SdfNode::GridWarp { .. }
+        | SdfNode::BellPull { .. }
+        | SdfNode::ProfiledBar(..)
+        | SdfNode::JoinAround { .. }
+        | SdfNode::TwistStop { .. }
+        | SdfNode::AddByPlace { .. } => DepthStep::Leaf,
         // compiled as a binary operator: inner first, outer second
         SdfNode::MetricBlend { inner, outer, .. } => DepthStep::Two(inner, outer),
     }
@@ -2049,6 +2058,18 @@ fn validate_node(node: &SdfNode) -> Children<'_> {
         // Unsupported: evaluated by `eval` and written by the shader transpilers
         SdfNode::BellPull { .. } => {
             return Children::Refused(CompileError::UnsupportedPrimitive("BellPull".into()));
+        }
+        SdfNode::ProfiledBar(..) => {
+            return Children::Refused(CompileError::UnsupportedPrimitive("ProfiledBar".into()));
+        }
+        SdfNode::JoinAround { .. } => {
+            return Children::Refused(CompileError::UnsupportedPrimitive("JoinAround".into()));
+        }
+        SdfNode::TwistStop { .. } => {
+            return Children::Refused(CompileError::UnsupportedPrimitive("TwistStop".into()));
+        }
+        SdfNode::AddByPlace { .. } => {
+            return Children::Refused(CompileError::UnsupportedPrimitive("AddByPlace".into()));
         }
         // Unsupported: no bytecode law (previously compiled to a silent sphere)
         SdfNode::Terrain { .. } => {
@@ -2273,6 +2294,17 @@ mod tests {
         let identity_maps: Vec<f32> = (0..27)
             .flat_map(|_| [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0])
             .collect();
+        let fade = crate::operations::Fade {
+            of: crate::operations::FadeOf::Distance { point: Vec3::ZERO },
+            from: 1.0,
+            to: 0.2,
+        };
+        let around = crate::operations::JoinAroundData {
+            width: 0.1,
+            kernel: crate::operations::SmoothKernel::Cubic,
+            fade,
+            swell: None,
+        };
         vec![
             (
                 "Triangle",
@@ -2349,13 +2381,54 @@ mod tests {
                     .expect("one to one"),
                 ),
             ),
+            (
+                "ProfiledBar",
+                SdfNode::profiled_bar(crate::primitives::ProfiledBar {
+                    a: Vec3::ZERO,
+                    b: Vec3::X,
+                    radii: [0.2, 0.3, 0.25, 0.2],
+                    bow: 0.1,
+                    across: Vec3::Y,
+                    flatten: 0.8,
+                    ease: 0.1,
+                    shortest: 1e-3,
+                    divisor: crate::primitives::BarDivisor::Full,
+                })
+                .expect("a valid bar"),
+            ),
+            (
+                "JoinAround",
+                SdfNode::sphere(0.3)
+                    .join_around(SdfNode::box3d(0.5, 0.5, 0.5), around)
+                    .expect("a valid join"),
+            ),
+            (
+                "TwistStop",
+                SdfNode::box3d(0.5, 0.5, 0.5)
+                    .twist_stop(crate::modifiers::TwistStop {
+                        angle: 0.4,
+                        start: -0.2,
+                        length: 0.5,
+                        ease: 0.1,
+                    })
+                    .expect("a valid turn"),
+            ),
+            (
+                "AddByPlace",
+                SdfNode::sphere(0.3)
+                    .add_by_place(crate::operations::AddByPlaceData {
+                        amount: 0.05,
+                        fades: vec![fade],
+                    })
+                    .expect("a valid fade"),
+            ),
         ]
     }
 
     #[test]
     fn every_refused_variant_is_an_unsupported_primitive_error() {
         let trees = refused_trees();
-        assert_eq!(trees.len(), 7);
+        assert_eq!(trees.len(), 11);
         for (name, node) in trees {
             // alone and under a union: the whole tree is refused
             for tree in [node.clone(), SdfNode::sphere(0.3).union(node)] {

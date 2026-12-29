@@ -1,0 +1,345 @@
+//! A bar whose radius passes through four values, with a bow and a flattening.
+//!
+//! ```text
+//! t = R((p − a)·(b − a) / L²),   S(t) = t²(3 − 2t),   B(t) = 16 t²(1 − t)²,   L = |b − a|
+//! r(t) = r0 + d S(t) + t²(1 − t)² (c (1 − t) + e t)      through the four radii, level at both ends
+//! q = p − a − t (b − a),   h = q·n
+//! v = y ( sqrt(|q − h n|² + (h − bow B)² / s²) − r(t) )
+//! y = min(s, 1) / sqrt(1 + M²),   M = max over t of (|r'| + |bow B'|) / L
+//! ```
+//!
+//! `R` is the place on the axis, stopping dead at the ends (`ease = 0`) or coming to rest over the length
+//! `ease`, at most half the bar, centred on each end ([`crate::modifiers`]'s `settle`). A foot that stops
+//! dead makes the skin's curving jump at each end plane by `1/r + r''/L²`.
+//!
+//! # Slope
+//!
+//! At most 1: the divisor `y` is part of the value. With [`BarDivisor::Flattening`] `y` is `min(s, 1)` and the
+//! slope is at most `sqrt(1 + (max over t of (m |r'| + (m/s) |bow B'|) / L)²)`, `m = min(s, 1)`, which
+//! [`crate::interval::eval_lipschitz`] reports.
+//!
+//! # Range
+//!
+//! `r(t)` must not fall below 0 anywhere on the bar: [`ProfiledBarLaw::new`] writes it by its six Bernstein
+//! coefficients, whose least is a lower bound, and halves the stretch until every piece is decided.
+//! An axis shorter than `shortest` is a ball of the first radius; the value jumps there by at most
+//! `shortest + max |ri − r0| + |bow|`.
+//!
+//! Author: Moroya Sakamoto
+
+use alice_det_math::sqrt64;
+use glam::Vec3;
+use serde::{Deserialize, Serialize};
+
+use crate::compiled::real::LawMinMax;
+use crate::modifiers::twist_stop::settle;
+
+/// What the value of a bar is divided by
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum BarDivisor {
+    /// The flattening and the steepest place of radius and bow: slope at most 1
+    #[default]
+    Full,
+    /// The flattening alone: the slope is above 1 where the radius or the bow changes, and reported
+    Flattening,
+}
+
+/// The parameters of a [`ProfiledBarLaw`], and its stored form: checked again on load
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProfiledBar {
+    /// The first end of the axis
+    pub a: Vec3,
+    /// The second end of the axis
+    pub b: Vec3,
+    /// The radii at 0, 1/3, 2/3 and 1 of the axis
+    pub radii: [f32; 4],
+    /// How far the middle of the bar is moved along `across`
+    pub bow: f32,
+    /// The direction of the bow and of the flattening (made a unit vector)
+    pub across: Vec3,
+    /// The size along `across` over the size across it, 1 = round
+    pub flatten: f32,
+    /// The length the place on the axis comes to rest over at each end, 0 = dead
+    pub ease: f32,
+    /// The shortest axis that is a bar; below it the shape is a ball
+    pub shortest: f32,
+    /// What the value is divided by
+    pub divisor: BarDivisor,
+}
+
+/// Why a bar was refused
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProfiledBarError {
+    /// A number is not finite
+    NotFinite,
+    /// The radius is below 0 somewhere on the bar, or it could not be shown that it is not
+    NegativeRadius,
+    /// The direction `across` has no length
+    Across,
+    /// The flattening is not above 0
+    Flatten,
+    /// The easing is below 0
+    Ease,
+    /// The shortest length is not above 0
+    Shortest,
+}
+
+impl std::fmt::Display for ProfiledBarError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::NotFinite => "profiled bar: every number must be finite",
+            Self::NegativeRadius => "profiled bar: the radius must not fall below 0 on the bar",
+            Self::Across => "profiled bar: the direction across must not be zero",
+            Self::Flatten => "profiled bar: the flattening must be above 0",
+            Self::Ease => "profiled bar: the easing must be at least 0",
+            Self::Shortest => "profiled bar: the shortest length must be above 0",
+        })
+    }
+}
+
+impl std::error::Error for ProfiledBarError {}
+
+/// `r0, d, c, e` of `r(t)`
+type Profile = [f64; 4];
+
+/// A checked [`ProfiledBar`]: the law of `SdfNode::ProfiledBar`
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(into = "ProfiledBar")]
+pub struct ProfiledBarLaw {
+    data: ProfiledBar,
+    profile: [f32; 4],
+    across: Vec3,
+    /// `(b − a)`, and `(b − a) / L²`; both 0 for a ball
+    axis: Vec3,
+    foot: Vec3,
+    /// `ease / L`, at most 1/2
+    share: f32,
+    /// `1 / s²`
+    side: f32,
+    /// `y`
+    factor: f32,
+    /// The bound on the value's slope
+    slope: f32,
+}
+
+/// The reader of a stored bar: it reads [`ProfiledBar`] and checks it again
+///
+/// # Errors
+///
+/// The data does not parse, or [`ProfiledBarLaw::new`] refuses it
+#[allow(
+    clippy::disallowed_methods,
+    reason = "stored form other-type: read as a field of an SdfNode, whose stored tree goes through the tree loader's identifier check; this reads ProfiledBar and checks it again (the divisor is computed again, none is read)"
+)]
+// ALLOW-UNWIRED: called by the derived Deserialize of SdfNode through #[serde(deserialize_with)] on the ProfiledBar variant (src/types/mod.rs), a string the guard does not read
+pub(crate) fn deserialize_bar<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> Result<ProfiledBarLaw, D::Error> {
+    ProfiledBarLaw::new(ProfiledBar::deserialize(de)?).map_err(serde::de::Error::custom)
+}
+
+impl From<ProfiledBarLaw> for ProfiledBar {
+    fn from(b: ProfiledBarLaw) -> Self {
+        b.data
+    }
+}
+
+/// The profile through the four radii
+fn profile(radii: [f32; 4]) -> Profile {
+    let [r0, r1, r2, r3] = radii.map(f64::from);
+    let d = r3 - r0;
+    // S(1/3) = 7/27, S(2/3) = 20/27, t²(1 − t)² = 4/81 at both, times (2c + e)/3 and (c + 2e)/3
+    let one = (r1 - r0 - d * 7.0 / 27.0) * 81.0 / 4.0;
+    let two = (r2 - r0 - d * 20.0 / 27.0) * 81.0 / 4.0;
+    [r0, d, 2.0 * one - two, 2.0 * two - one]
+}
+
+/// Whether `r(t)` is at least 0 on the whole bar
+fn stays_above(p: Profile, size: f64) -> bool {
+    // rounding of the coefficients themselves: a radius of exactly 0 is allowed
+    let least = -1e-12 * size;
+    let [r0, d, c, e] = p;
+    let mut pieces = vec![(
+        [
+            r0,
+            r0,
+            r0 + 0.3 * d + c / 10.0,
+            r0 + 0.7 * d + e / 10.0,
+            r0 + d,
+            r0 + d,
+        ],
+        0,
+    )];
+    while let Some((k, depth)) = pieces.pop() {
+        if k.iter().all(|&v| v >= least) {
+            continue;
+        }
+        if k[0] < least || k[5] < least || depth == 24 {
+            return false;
+        }
+        // de Casteljau at the middle: the two halves' coefficients
+        let (mut row, mut left, mut right) = (k, [0.0; 6], [0.0; 6]);
+        for i in 0..6 {
+            left[i] = row[0];
+            right[5 - i] = row[5 - i];
+            for j in 0..5 - i {
+                row[j] = 0.5 * (row[j] + row[j + 1]);
+            }
+        }
+        pieces.push((left, depth + 1));
+        pieces.push((right, depth + 1));
+    }
+    true
+}
+
+/// The largest `|r'(t)| + |bow · B'(t)|` for `t` in `[0, 1]`
+///
+/// The larger of `|r' + w B'|` and `|r' − w B'|`: two polynomials of degree 4, searched on 512 cells and
+/// refined in each cell beside a largest grid value, then raised by 1e-9 of itself
+fn steepest(p: Profile, bow: f64) -> f64 {
+    const CELLS: u32 = 512;
+    let [_, d, c, e] = p;
+    let at = |t: f64| {
+        let v = 1.0 - t;
+        let bell = 2.0 * t * v * (1.0 - 2.0 * t);
+        let r = 6.0 * d * t * v + bell * (c * v + e * t) + t * t * v * v * (e - c);
+        r.abs() + (16.0 * bow * bell).abs()
+    };
+    let grid = |i: u32| at(f64::from(i) / f64::from(CELLS));
+    let mut most = 0.0_f64;
+    for i in 0..=CELLS {
+        let here = grid(i);
+        most = most.law_max(here);
+        let peak = (i == 0 || here >= grid(i - 1)) && (i == CELLS || here >= grid(i + 1));
+        if !peak {
+            continue;
+        }
+        let (mut lo, mut hi) = (
+            f64::from(i.saturating_sub(1)) / f64::from(CELLS),
+            f64::from((i + 1).min(CELLS)) / f64::from(CELLS),
+        );
+        for _ in 0..60 {
+            let third = (hi - lo) / 3.0;
+            let (x, y) = (lo + third, hi - third);
+            let (fx, fy) = (at(x), at(y));
+            most = most.law_max(fx).law_max(fy);
+            if fx < fy {
+                lo = x;
+            } else {
+                hi = y;
+            }
+        }
+    }
+    most * (1.0 + 1e-9)
+}
+
+impl ProfiledBarLaw {
+    /// Checks the parameters and computes the profile and the divisor
+    ///
+    /// # Errors
+    ///
+    /// [`ProfiledBarError`], naming what is out of range
+    pub fn new(data: ProfiledBar) -> Result<Self, ProfiledBarError> {
+        use ProfiledBarError as E;
+        let numbers = [data.bow, data.flatten, data.ease, data.shortest];
+        let finite = data.a.is_finite()
+            && data.b.is_finite()
+            && data.across.is_finite()
+            && data.radii.iter().chain(&numbers).all(|v| v.is_finite());
+        if !finite {
+            return Err(E::NotFinite);
+        }
+        if data.flatten <= 0.0 {
+            return Err(E::Flatten);
+        }
+        if data.ease < 0.0 {
+            return Err(E::Ease);
+        }
+        if data.shortest <= 0.0 {
+            return Err(E::Shortest);
+        }
+        let across = crate::operations::fade::unit(data.across).ok_or(E::Across)?;
+        let size = data
+            .radii
+            .iter()
+            .fold(0.0_f64, |m, &r| m.law_max(f64::from(r).abs()));
+        let full = profile(data.radii);
+        if data.radii.iter().any(|&r| r < 0.0) || !stays_above(full, size) {
+            return Err(E::NegativeRadius);
+        }
+        let axis = data.b.as_dvec3() - data.a.as_dvec3();
+        let square = axis.dot(axis);
+        let length = sqrt64(square);
+        let flatten = f64::from(data.flatten);
+        let bar = length >= f64::from(data.shortest);
+        let steep = if bar {
+            steepest(full, f64::from(data.bow)) / length
+        } else {
+            0.0
+        };
+        let (axis, foot, share) = if bar {
+            let most = (f64::from(data.ease) / length).law_min(0.5);
+            (axis.as_vec3(), (axis / square).as_vec3(), most as f32)
+        } else {
+            (Vec3::ZERO, Vec3::ZERO, 0.0)
+        };
+        let least = flatten.law_min(1.0);
+        let (factor, slope) = match data.divisor {
+            BarDivisor::Full => (least / sqrt64(1.0 + steep * steep), 1.0),
+            BarDivisor::Flattening => {
+                // the bow lies in the flattened direction: its rate comes out over s, the radius' does not
+                let rate = if bar {
+                    let bow = f64::from(data.bow) * least / flatten;
+                    steepest(full.map(|v| v * least), bow) / length
+                } else {
+                    0.0
+                };
+                let said = sqrt64(1.0 + rate * rate) as f32;
+                (least, crate::interval::next_up(said))
+            }
+        };
+        Ok(Self {
+            profile: full.map(|v| v as f32),
+            across,
+            axis,
+            foot,
+            share,
+            side: (1.0 / (flatten * flatten)) as f32,
+            factor: factor as f32,
+            slope,
+            data,
+        })
+    }
+
+    /// The parameters it was made from
+    #[must_use]
+    pub const fn data(&self) -> &ProfiledBar {
+        &self.data
+    }
+
+    /// The bound on the value's slope: 1, or the larger one of [`BarDivisor::Flattening`]
+    #[must_use]
+    pub const fn slope(&self) -> f32 {
+        self.slope
+    }
+
+    /// The value at `p`
+    #[inline]
+    #[must_use]
+    pub fn eval(&self, p: Vec3) -> f32 {
+        let q = p - self.data.a;
+        let raw = q.x * self.foot.x + q.y * self.foot.y + q.z * self.foot.z;
+        let t = settle(raw, self.share);
+        let v = 1.0 - t;
+        let [r0, d, c, e] = self.profile;
+        let bell = t * t * v * v;
+        let radius = r0 + d * (t * t * (3.0 - 2.0 * t)) + bell * (c * v + e * t);
+        let q = q - self.axis * t;
+        let n = self.across;
+        let h = q.x * n.x + q.y * n.y + q.z * n.z;
+        let flat = q - n * h;
+        let bent = h - self.data.bow * (16.0 * bell);
+        let square = flat.x * flat.x + flat.y * flat.y + flat.z * flat.z + bent * bent * self.side;
+        (square.sqrt() - radius) * self.factor
+    }
+}
