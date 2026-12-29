@@ -22,7 +22,7 @@ pub use crate::operations::{
     BranchCleft, BranchFade, BranchJoin, BranchJoinError, BranchSide, BranchSwell,
 };
 pub use crate::primitives::{
-    BarDivisor, BentLine, BentSectionStack, BentSectionStackData, BentSectionStackError, ProfiledBar,
+    BarDivisor, BarRadii, BentLine, BentSectionStack, BentSectionStackData, BentSectionStackError, ProfiledBar,
     ProfiledBarError, SectionRow, SoftFar,
 };
 pub use containers::{Aabb, Hit, Ray, SdfMetadata, SdfTree};
@@ -1461,7 +1461,7 @@ pub enum SdfNode {
         variation: Option<crate::modifiers::CellVariation>,
     },
 
-    /// A bar whose radius passes through four values, with a bow and a flattening (see
+    /// A bar whose radius passes through four values or runs in a straight line, with a bow and a flattening (see
     /// [`crate::primitives::ProfiledBarLaw`]).
     /// Appended last, as the three below (stored indices of earlier variants are fixed).
     #[serde(deserialize_with = "crate::primitives::profiled_bar::deserialize_bar")]

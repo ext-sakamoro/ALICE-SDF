@@ -2432,7 +2432,7 @@ mod tests {
                 SdfNode::profiled_bar(crate::primitives::ProfiledBar {
                     a: Vec3::ZERO,
                     b: Vec3::X,
-                    radii: [0.2, 0.3, 0.25, 0.2],
+                    radii: crate::primitives::BarRadii::Through([0.2, 0.3, 0.25, 0.2]),
                     bow: 0.1,
                     across: Vec3::Y,
                     flatten: 0.8,

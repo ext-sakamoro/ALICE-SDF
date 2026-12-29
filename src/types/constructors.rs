@@ -37,7 +37,7 @@ impl SdfNode {
             .map(Self::SmoothSectionStack)
     }
 
-    /// A bar whose radius passes through four values, with a bow and a flattening
+    /// A bar whose radius passes through four values or runs in a straight line, with a bow and a flattening
     ///
     /// # Errors
     ///

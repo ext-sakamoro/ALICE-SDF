@@ -151,7 +151,7 @@ pub use plane::{
     sdf_plane, sdf_plane_from_points, sdf_plane_r, sdf_plane_xy, sdf_plane_xz, sdf_plane_yz,
 };
 pub use pmy::sdf_pmy;
-pub use profiled_bar::{BarDivisor, ProfiledBar, ProfiledBarError, ProfiledBarLaw};
+pub use profiled_bar::{BarDivisor, BarRadii, ProfiledBar, ProfiledBarError, ProfiledBarLaw};
 pub use pyramid::{sdf_pyramid, sdf_pyramid_r};
 pub use regular_polygon::sdf_regular_polygon;
 pub use rhombus::sdf_rhombus;
