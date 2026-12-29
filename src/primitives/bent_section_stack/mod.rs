@@ -220,7 +220,9 @@ pub enum BentSectionStackError {
         /// The first number that fails
         value: f32,
     },
-    /// The soft form isn't full yet at a place with two parts of the skin equally near
+    /// The soft form isn't full yet at a place with two parts of the skin equally near. Such places are
+    /// searched from a net of a quarter of a piece by 3.75° of angle, so an accepted stack isn't proven free
+    /// of them
     Sheet {
         /// The distance from the skin to the nearest such place
         distance: f32,
