@@ -127,7 +127,8 @@ pub fn eval_gradient(node: &SdfNode, point: Vec3) -> Vec3 {
         | SdfNode::Loft { .. }
         | SdfNode::LoftCurves { .. }
         | SdfNode::SmoothSectionStack(_)
-        | SdfNode::ProfiledBar(..) => numerical_gradient_of(node, point),
+        | SdfNode::ProfiledBar(..)
+        | SdfNode::BentSectionStack(..) => numerical_gradient_of(node, point),
 
         SdfNode::Polygon2D {
             vertices,

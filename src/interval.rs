@@ -868,6 +868,7 @@ pub fn eval_interval(node: &SdfNode, bounds: Vec3Interval) -> Interval {
         // divided by its own local Lipschitz bound at construction: 1-Lipschitz
         SdfNode::SmoothSectionStack(_) => ia_lipschitz(node, bounds, 1.0),
         SdfNode::ProfiledBar(bar) => ia_lipschitz(node, bounds, bar.slope()),
+        SdfNode::BentSectionStack(stack) => ia_lipschitz(node, bounds, stack.slope()),
         SdfNode::JoinAround { a, b, join } => {
             join.over(eval_interval(a, bounds), eval_interval(b, bounds), bounds)
         }
@@ -2004,6 +2005,7 @@ fn lipschitz_visit(node: &SdfNode) -> LVisit<'_> {
         }
         // Bell pull: the map's slope is at most Λ and the value is divided by Λ
         SdfNode::ProfiledBar(bar) => LVisit::Bound(bar.slope()),
+        SdfNode::BentSectionStack(stack) => LVisit::Bound(stack.slope()),
         SdfNode::BellPull { child, .. } => LVisit::One(child, UnLaw::Same),
         SdfNode::JoinAround { a, b, join } => {
             let (sum, most, add) = join.slope_law();

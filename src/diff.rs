@@ -350,7 +350,8 @@ fn get_children(node: &SdfNode) -> Vec<&SdfNode> {
         | SdfNode::LoftCurves { .. }
         | SdfNode::SectionStack(..)
         | SdfNode::SmoothSectionStack(..)
-        | SdfNode::ProfiledBar(..) => vec![],
+        | SdfNode::ProfiledBar(..)
+        | SdfNode::BentSectionStack(..) => vec![],
     }
 }
 
