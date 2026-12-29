@@ -9,7 +9,8 @@
 
 use alice_sdf::eval::eval;
 use alice_sdf::operations::{
-    AddByPlaceData, BlendMode, Fade, FadeOf, JoinAroundData, LeastWidth, SmoothKernel, Swell,
+    AddByPlaceData, BlendMode, Fade, FadeOf, JoinAroundData, LeastWidth, OtherAmount, SmoothKernel,
+    Swell,
 };
 use alice_sdf::tight_aabb::{analytic_aabb, AnalyticAabb};
 use alice_sdf::types::{
@@ -265,11 +266,20 @@ fn the_box_holds_the_inside() {
             from: -0.2,
             to: 0.3,
         }],
+        other: None,
     };
     // the amount moves the surface by at most .15 at each end, and the box follows only outwards
     let added = |amount| ball(0.3, 0.6).add_by_place(add(amount)).expect("a value");
     check(f, "added", &added(-0.15), all(0.3 + part));
     check(f, "taken away", &added(0.15), all(0.3 + part));
+    // two amounts: what the second one adds counts too
+    let mut both = add(0.15);
+    both.other = Some(OtherAmount {
+        amount: -0.15,
+        fade: both.fades[0],
+    });
+    let both = ball(0.3, 0.6).add_by_place(both).expect("a value");
+    check(f, "second amount added", &both, all(0.3 + part));
     let blend = |mode| ball(-0.4, 0.7).smooth_blend(ball(0.4, 0.7), 0.6, SmoothKernel::Cubic, mode);
     // the union as the join above; the other two lie at most w/6 = .1 above the larger value, so the shape
     // holds the place where both parts are .1 deep

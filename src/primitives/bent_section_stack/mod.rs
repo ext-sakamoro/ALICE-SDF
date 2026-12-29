@@ -37,6 +37,7 @@
     clippy::cast_sign_loss
 )]
 
+pub(crate) mod line;
 mod search;
 mod skin;
 mod soft;
@@ -566,8 +567,8 @@ impl BentSectionStack {
 /// The larger of the signed distances to the two end planes
 fn planes(data: &BentSectionStackData, skin: &Skin, p: V3) -> f64 {
     let above = p[1] - f64::from(data.highest);
-    let below = if skin.is_bent() {
-        let [way, y, z] = skin.after;
+    let below = if skin.line.is_bent() {
+        let [way, y, z] = skin.line.after;
         let (s, c) = sin_cos64(f64::from(data.line.angle));
         let left = f64::from(data.line.start) - way - f64::from(data.lowest);
         (p[2] - z) * s - (p[1] - y) * c - left
@@ -689,14 +690,14 @@ fn largest_front(data: &BentSectionStackData) -> f64 {
 /// Along the soft line the height under a plane grows while the line has turned by less than a right angle from
 /// it and falls after that, so the least one stands at the bend's first or last place or at the far end.
 fn room(data: &BentSectionStackData, skin: &Skin) -> Result<(), BentSectionStackError> {
-    if !skin.is_bent() {
+    if !skin.line.is_bent() {
         return Ok(());
     }
     let of = f64::from;
     let (start, ease) = (of(data.line.start), 0.5 * of(data.line.ease));
     let front = largest_front(data);
     let (s, c) = sin_cos64(of(data.line.angle));
-    let [way, y, z] = skin.after;
+    let [way, y, z] = skin.line.after;
     // from where the line is straight again down to the lower plane, and from the upper plane to the bend
     let left = start - way - of(data.lowest);
     let first = of(data.highest) - (start + ease);

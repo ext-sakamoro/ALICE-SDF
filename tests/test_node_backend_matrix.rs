@@ -527,6 +527,7 @@ fn without_bytecode() -> Vec<(&'static str, SdfNode)> {
                 .add_by_place(alice_sdf::operations::AddByPlaceData {
                     amount: 0.05,
                     fades: vec![fade],
+                    other: None,
                 })
                 .expect("a valid fade"),
         ),
