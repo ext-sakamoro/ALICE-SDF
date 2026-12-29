@@ -1400,7 +1400,7 @@ pub enum SdfNode {
     SmoothSectionStack(crate::primitives::SmoothSectionStack),
     // Appended last: the positional (bincode) stored forms index variants by position, so a new
     // variant goes at the end and every earlier variant keeps its index
-    /// Smooth blend with a choice of kernel (circular / quartic / sigmoid) and
+    /// Smooth blend with a choice of kernel (circular / quartic / sigmoid / cubic) and
     /// boolean (union / intersection / subtraction); law in
     /// [`crate::operations::smooth_blend`]
     SmoothBlend {

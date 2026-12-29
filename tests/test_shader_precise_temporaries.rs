@@ -1151,7 +1151,7 @@ fn smooth_blend_helpers_compute_every_float_into_a_precise_local() {
             smooth_blend_helper_hlsl(name).unwrap().to_string(),
         ));
     }
-    assert_eq!(glsl.len(), 3);
+    assert_eq!(glsl.len(), 4);
     check("SmoothBlend GLSL helpers", &glsl, "ALICE_PRECISE");
     check("SmoothBlend HLSL helpers", &hlsl, "precise");
 }

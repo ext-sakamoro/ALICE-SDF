@@ -9,6 +9,7 @@ For releases prior to v1.5.0 (v0.1.0 – v1.3.0), see [CHANGELOG-history.md](CHA
 ## [Unreleased]
 
 ### Added
+- `SmoothKernel::Cubic`: `SdfNode::SmoothBlend` の 4 つ目の核 食い込みは `k·h³/6` (`h = max(1 − |a − b|/k, 0)`)、a = b で `k/6`、`|a − b| = k` で 2 階微分まで 0 につながる 既存の 3 つの核の番号・値・保存形式は変わらない 核は最後に足したので、保存した木の核の番号はそのまま読める 試験 `tests/test_smooth_blend_oracle.rs`
 - `RustSource` (`compiled::rust`) が `Polygon2D` を書く: 頂点 (`aux_data`) を関数内の `const` 配列にし、辺の loop を `shapes_2d::sdf_polygon_2d_flat` と同じ演算・同じ順で書く (最小・最大は det-math の `min` / `max`、3 点未満は 1e10) 生成した Rust は `eval_compiled` と bit まで一致する 試験 `tests/test_rust_transpiler_oracle.rs` に多角形 11 例 (三角形 / 凸 / 凹 / subtract の穴 / 時計回りと反時計回り / 2 点 / 重なる頂点 / 一直線の点 / 変換と blend) と、頂点・辺の上と 1 ulp 隣・押し出しの端の点を足し、tree の `eval` と `eval_compiled` が多角形で bit 一致することも確かめる
 - `Sdf2dNode::FilledOutline`: 直線の閉じた contour の塗り (winding が 0 でない所が内側、最も近い辺までの距離で内側は負) 3 点未満の contour は飛ばし、辺が 1 本も無ければ 1e10 辺の順と演算を固定しているので、同じ書き方の CPU の参照と bit まで一致する WGSL は点を node data に置き、contour ごとに 1 つの loop で辺を同じ順に回る 試験 `tests/sdf2d_filled_outline_oracle.rs` (正方形の閉形式、穴、向き、winding 2、短い contour、辺 0 本、重なる点、1 点に潰れた contour、変異 5 件が赤) と `tests/sdf2d_wgsl_oracle.rs` の 3 case
 - `WgslShader::transpile_2d`: 2D の木 (`Sdf2dNode`) を WGSL の `sdf_eval` にする (点の `p.xy` を読む) 木だけで決まる値 (回転の sin / cos、多角形の辺の距離、Bezier の標本点、線分の向き) は CPU の `eval_2d` と同じ呼び出しで CPU 上で計算し、点ごとの式は `eval_2d` と同じ順で WGSL に書く 定数は `bitcast<f32>(0x…u)` で bit のまま書く font の格子 (`FontGlyph`) は node data (binding 4) に 1 字 4096 値で置くので `GpuEvaluator::from_shader` がそのまま渡す 試験 `tests/sdf2d_wgsl_oracle.rs`: 全 variant と CPU 側で分ける分岐 (長さ 0 の線分 / 一方の円が他方を含む capsule / 軸 0 の楕円 / 空の glyph 枠 / k 0 の blend) が naga を通り SPIR-V になる、格子は glyph ごとに 1 回だけ置かれ 2 つ目は自分の offset から読む、GPU があれば全 case の距離が `eval_2d` と `max(|d|, 1)` に対して相対 1e-5 以内 (CI の lavapipe job で走る、実測の最大は lavapipe 3.7e-6 と NVIDIA の GPU (Vulkan) 6.6e-7、blend 項を 2 倍にした変異は 7.5e-2 で赤) WGSL で値の決まらない `atan2(0, 0)` は原点で CPU の値を書く example `sdf2d_wgsl`
@@ -95,6 +96,7 @@ For releases prior to v1.5.0 (v0.1.0 – v1.3.0), see [CHANGELOG-history.md](CHA
 - `MeshBvh::closest_triangle(point) -> Option<(usize, Vec3, Vec3)>`: 最寄りの三角形の入力の index (`indices` の 3 個ずつの位置)・重心座標・点を返す 点は `closest_point` と同じ bits、同じ距離の三角形は index の小さい方、空の mesh と有限でない点は `None` 面積 0 の三角形は 3 辺の最寄り `BvhTriangle::closest_point_barycentric` も公開した (`BvhTriangle::closest_point` の bits は変わらない)
 
 ### Changed
+- `SDF_SEMANTICS_ID` を `443238e4…` から `21a604a0…` にした (golden の表に 3 次の核の 3 行を足しただけで、既存の行の bits は同じ) `443238e4…` を刻んだ file はそのまま読め、`Verified` / `Current` でなく `VerifiedPrevious` と報告される 書き直した file は新しい識別子を持ち、この変更より前の版はそれを拒否する
 - 依存: alice-physics の要求を `>=6, <8` から `>=6, <9` にする Cargo.lock は alice-physics 6.0.0 のまま動かさない
 - 依存: alice-physics の要求を `6` から `>=6, <8` に広げ、6 と 7 の両方を受ける Cargo.lock は 6.0.0 のまま動かさない
 - 依存: Cargo.lock の alice-physics と alice-physics-core を 6.0.0 (ALICE-Physics main b909a796) に進める (他の行は動かさない)

@@ -17,7 +17,7 @@
 //! # Hex form (earlier `alice-det-math` generations in [`SDF_SEMANTICS_BY_DET_MATH`])
 //!
 //! ```text
-//! 443238e4a561285522719dad6a7cec11e988f39406108593c375cd5762cb133d
+//! 21a604a00787f3f0ffcab9a82a0bf4576bde0a5c4738a301484a804c9b8938cb
 //! ```
 //!
 //! # Fold
@@ -67,7 +67,7 @@ pub const MUL_ADD_RULE: &str = "alice-sdf: Real::mul_add is a * b + c with two r
 pub const SDF_SEMANTICS_PINS: &[(&str, [u8; 32])] = &[
     (
         "golden tests/test_det_golden.rs GOLDEN",
-        hex32("dac26797b8e948882ae85036ba6dcd0c8596d50d61907915af9e917b3bc4cf7f"),
+        hex32("31faa47c59b1c176822df488ea6928134b7bb1c4b901e95ca9d091e017154e85"),
     ),
     (
         "tag max / min rule",
@@ -335,16 +335,18 @@ pub const SDF_SEMANTICS_BY_DET_MATH: &[([u8; 32], [u8; 32])] = &[
 
 /// The identifier of what alice-sdf computes, in this build
 ///
-/// Hex: `443238e4a561285522719dad6a7cec11e988f39406108593c375cd5762cb133d`, the fold of
+/// Hex: `21a604a00787f3f0ffcab9a82a0bf4576bde0a5c4738a301484a804c9b8938cb`, the fold of
 /// [`SDF_SEMANTICS_PINS`] and [`DET_MATH_PINS`]. The same value in every build, whatever cargo
 /// features are enabled.
 pub const SDF_SEMANTICS_ID: [u8; 32] =
-    hex32("443238e4a561285522719dad6a7cec11e988f39406108593c375cd5762cb133d");
+    hex32("21a604a00787f3f0ffcab9a82a0bf4576bde0a5c4738a301484a804c9b8938cb");
 
 /// Earlier identifiers whose distances this build still computes to the same bits, newest first
 ///
-/// None: the repeat_finite fix (a finite repetition clamps its cell index to ±floor(count/2), so
-/// an odd count draws whole copies only) moved the three repeat_finite golden rows, which every
+/// `443238e4…` (after the repeat_finite fix, before the cubic kernel): the cubic kernel only added
+/// three golden rows, every row of that build has the same bits here (`tests/sdf_semantics_id.rs`
+/// `the_443238e4_rows_are_unchanged`). None before it: the repeat_finite fix (a finite repetition
+/// clamps its cell index to ±floor(count/2), so an odd count draws whole copies only) moved the three repeat_finite golden rows, which every
 /// earlier build holds. `d7389231…` (after the cell repetition), `db7ff4a4…` (after the bell
 /// pull) and `dca9b092…` (after the heightmap face blend) read as a mismatch;
 /// `tests/sdf_semantics_id.rs` folds each from this build's table with the added rows removed and
@@ -359,7 +361,9 @@ pub const SDF_SEMANTICS_ID: [u8; 32] =
 /// 39507d1b), `151079595…` (0.5.1, 7.0.0) and the det-math identifiers 6.0 / 6.1 exposed
 /// (`85e08846…`, `135c407d…`) read as a mismatch; `tests/sdf_semantics_id.rs` shows which golden
 /// windows moved.
-pub const PREVIOUS_SDF_SEMANTICS_IDS: &[[u8; 32]] = &[];
+pub const PREVIOUS_SDF_SEMANTICS_IDS: &[[u8; 32]] = &[hex32(
+    "443238e4a561285522719dad6a7cec11e988f39406108593c375cd5762cb133d",
+)];
 
 /// Whether a stored identifier names what this build computes
 ///
@@ -371,7 +375,7 @@ pub fn check_sdf_semantics(stored: &[u8; 32]) -> alice_det_math::SemanticsCheck 
 
 /// [`check_sdf_semantics`] against the earlier identifiers `previous` instead of
 /// [`PREVIOUS_SDF_SEMANTICS_IDS`]: the one copy of the rule, which the crate's loaders map, so the
-/// `VerifiedPrevious` branch stays tested while the list is empty
+/// `VerifiedPrevious` branch is tested whatever the list holds
 pub(crate) fn check_sdf_semantics_against(
     stored: &[u8; 32],
     previous: &[[u8; 32]],

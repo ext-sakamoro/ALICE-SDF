@@ -700,6 +700,18 @@ const GOLDEN: &[(&str, &str)] = &[
         "f8a3d7dd43748f68d794f2fb154cdc81523ebf81096c3db978f2d9ef500ab6cc",
     ),
     (
+        "smooth_blend_cubic_union",
+        "b3ff01d4d1d5456238428ac64bdab663a824615f46cbd36aaf47d0d302571db9",
+    ),
+    (
+        "smooth_blend_cubic_intersection",
+        "998b0413ee1ad3d20e60fa2229f71694a5b13177989fde4f4e0a76fd141a51b8",
+    ),
+    (
+        "smooth_blend_cubic_subtract",
+        "a7685fbcae1c873d955a68196b4fe1206a144d6aaa9ca63c84bf7f35a0f30a08",
+    ),
+    (
         "translate",
         "0cc45d8562b4c872bf3ff6e9dba6cc54bb1442c5eb63f37066aba261587e33ef",
     ),

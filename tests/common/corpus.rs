@@ -534,6 +534,33 @@ pub fn corpus() -> Vec<(&'static str, SdfNode)> {
                 alice_sdf::operations::BlendMode::Subtraction,
             ),
         ),
+        (
+            "smooth_blend_cubic_union",
+            a.clone().smooth_blend(
+                b.clone(),
+                0.3,
+                alice_sdf::operations::SmoothKernel::Cubic,
+                alice_sdf::operations::BlendMode::Union,
+            ),
+        ),
+        (
+            "smooth_blend_cubic_intersection",
+            a.clone().smooth_blend(
+                b.clone(),
+                0.3,
+                alice_sdf::operations::SmoothKernel::Cubic,
+                alice_sdf::operations::BlendMode::Intersection,
+            ),
+        ),
+        (
+            "smooth_blend_cubic_subtract",
+            a.clone().smooth_blend(
+                b.clone(),
+                0.3,
+                alice_sdf::operations::SmoothKernel::Cubic,
+                alice_sdf::operations::BlendMode::Subtraction,
+            ),
+        ),
         // --- transforms ---
         ("translate", unit_box().translate(0.3, -0.2, 0.1)),
         ("rotate", unit_box().rotate(Quat::from_rotation_y(0.7))),

@@ -115,7 +115,7 @@ fn main() {
     );
     println!();
 
-    // SdfNode::smooth_blend: one node, three kernels. Two half-spaces meeting at the origin's corner
+    // SdfNode::smooth_blend: one node, four kernels. Two half-spaces meeting at the origin's corner
     // (x <= 0 and y <= 0 as planes with outward normals +x and +y) give distances a = x, b = y, so at
     // a point with x = y = d the union is d minus the kernel's deficit at a = b
     println!("SmoothBlend (a = b = {a6}, k = {k6}): union = a - deficit");
@@ -129,6 +129,7 @@ fn main() {
         ),
         (SmoothKernel::Quartic, 3.0 / 16.0),
         (SmoothKernel::Sigmoid, 1.0),
+        (SmoothKernel::Cubic, 1.0 / 6.0),
     ] {
         let node = plane_x
             .clone()
