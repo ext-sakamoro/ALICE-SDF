@@ -47,8 +47,8 @@ impl SdfCategory {
     /// `tests/test_node_backend_matrix.rs::category_counts_match_one_node_per_variant`.
     pub const fn count(self) -> u32 {
         match self {
-            Self::Primitive => 79,
-            Self::Operation => 27,
+            Self::Primitive => 80,
+            Self::Operation => 28,
             Self::Transform => 9,
             Self::Modifier => 29,
         }
@@ -1901,7 +1901,7 @@ mod tests {
 
     #[test]
     fn test_category_total() {
-        assert_eq!(SdfCategory::total(), 144);
+        assert_eq!(SdfCategory::total(), 146);
     }
 
     #[test]

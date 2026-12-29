@@ -400,7 +400,148 @@ fn entries() -> Vec<(&'static str, SdfNode)> {
             0.1,
         ),
     ));
+    v.extend(without_bytecode());
     v
+}
+
+/// One tree of each further variant the compiler refuses
+fn without_bytecode() -> Vec<(&'static str, SdfNode)> {
+    let fade = alice_sdf::operations::Fade {
+        of: alice_sdf::operations::FadeOf::Distance { point: Vec3::ZERO },
+        from: 1.0,
+        to: 0.2,
+    };
+    let around = alice_sdf::operations::JoinAroundData {
+        width: 0.1,
+        kernel: alice_sdf::operations::SmoothKernel::Cubic,
+        fade,
+        swell: None,
+    };
+    let span = |from, to| alice_sdf::operations::BranchFade { from, to };
+    let side = |x| alice_sdf::operations::BranchSide {
+        point: Vec3::new(x, 0.0, 0.0),
+        width: 0.1,
+        fade: span(0.5, 1.0),
+        forward: Vec3::Z,
+        front: span(0.0, 0.3),
+        cut: 0.5,
+        swell: alice_sdf::operations::BranchSwell {
+            amount: 0.01,
+            reach: 0.2,
+            skin: 0.2,
+            towards: Vec3::Y,
+            turned: span(-0.1, 0.1),
+            fade: span(0.5, 1.0),
+        },
+    };
+    let branches = alice_sdf::operations::BranchJoin {
+        sides: [side(0.3), side(-0.3)],
+        cleft: alice_sdf::operations::BranchCleft {
+            width: 0.1,
+            full: 0.05,
+            soften: 0.001,
+            turn: 0.5,
+            meet: 0.05,
+            fade: span(0.3, 0.6),
+        },
+    };
+    vec![
+        (
+            "profiled_bar",
+            SdfNode::profiled_bar(alice_sdf::primitives::ProfiledBar {
+                a: Vec3::ZERO,
+                b: Vec3::X,
+                radii: [0.2, 0.3, 0.25, 0.2],
+                bow: 0.1,
+                across: Vec3::Y,
+                flatten: 0.8,
+                ease: 0.1,
+                shortest: 1e-3,
+                divisor: alice_sdf::primitives::BarDivisor::Full,
+            })
+            .expect("a valid bar"),
+        ),
+        (
+            "bent_section_stack",
+            SdfNode::bent_section_stack(alice_sdf::primitives::BentSectionStackData {
+                rows: vec![
+                    alice_sdf::primitives::SectionRow {
+                        half_width: 0.4,
+                        front: 0.3,
+                        back: -0.3,
+                        middle: 0.0,
+                    };
+                    5
+                ],
+                first: -1.0,
+                spacing: 0.5,
+                exponent: 2.0,
+                line: alice_sdf::primitives::BentLine {
+                    start: 0.5,
+                    length: 1.0,
+                    angle: 0.5,
+                    ease: 0.0,
+                    depth: 0.0,
+                },
+                lowest: -1.0,
+                highest: 1.0,
+                end_join: 0.1,
+                reach: 0.2,
+                inward: 0.0,
+                rest: [0.0; 2],
+                soft: None,
+            })
+            .expect("a valid stack"),
+        ),
+        (
+            "join_around",
+            SdfNode::sphere(0.3)
+                .join_around(SdfNode::box3d(0.5, 0.5, 0.5), around)
+                .expect("a valid join"),
+        ),
+        (
+            "branch_join",
+            SdfNode::branch_join(
+                SdfNode::sphere(0.5),
+                SdfNode::box3d(0.2, 0.9, 0.2).translate(0.3, -0.5, 0.0),
+                SdfNode::box3d(0.2, 0.9, 0.2).translate(-0.3, -0.5, 0.0),
+                branches,
+            )
+            .expect("a valid join"),
+        ),
+        (
+            "twist_stop",
+            SdfNode::box3d(0.5, 0.5, 0.5)
+                .twist_stop(alice_sdf::modifiers::TwistStop {
+                    angle: 0.4,
+                    start: -0.2,
+                    length: 0.5,
+                    ease: 0.1,
+                })
+                .expect("a valid turn"),
+        ),
+        (
+            "add_by_place",
+            SdfNode::sphere(0.3)
+                .add_by_place(alice_sdf::operations::AddByPlaceData {
+                    amount: 0.05,
+                    fades: vec![fade],
+                })
+                .expect("a valid fade"),
+        ),
+        (
+            "rotation_by_height",
+            SdfNode::box3d(0.5, 0.5, 0.5)
+                .rotation_by_height(alice_sdf::modifiers::RotationByHeight {
+                    axis: alice_sdf::modifiers::HeightAxis::Level,
+                    centre: Vec3::ZERO,
+                    angle: 0.3,
+                    from: -0.4,
+                    to: 0.6,
+                })
+                .expect("a valid nod"),
+        ),
+    ]
 }
 
 /// Per variant, per column: the outcomes of every corpus entry of that variant

@@ -1946,6 +1946,7 @@ fn depth_step(node: &SdfNode) -> DepthStep<'_> {
         | SdfNode::ProfiledBar(..)
         | SdfNode::BentSectionStack(..)
         | SdfNode::JoinAround { .. }
+        | SdfNode::BranchJoin { .. }
         | SdfNode::TwistStop { .. }
         | SdfNode::RotationByHeight { .. }
         | SdfNode::AddByPlace { .. } => DepthStep::Leaf,
@@ -2526,7 +2527,7 @@ mod tests {
     #[test]
     fn every_refused_variant_is_an_unsupported_primitive_error() {
         let trees = refused_trees();
-        assert_eq!(trees.len(), 12);
+        assert_eq!(trees.len(), 14);
         for (name, node) in trees {
             // alone and under a union: the whole tree is refused
             for tree in [node.clone(), SdfNode::sphere(0.3).union(node)] {

@@ -703,6 +703,7 @@ fn scale_kind(node: &SdfNode) -> ScaleKind {
         | SdfNode::ProfiledBar(..)
         | SdfNode::BentSectionStack(..)
         | SdfNode::JoinAround { .. }
+        | SdfNode::BranchJoin { .. }
         | SdfNode::TwistStop { .. }
         | SdfNode::RotationByHeight { .. }
         | SdfNode::AddByPlace { .. }
