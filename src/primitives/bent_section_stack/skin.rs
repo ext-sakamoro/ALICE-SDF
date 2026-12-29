@@ -269,6 +269,20 @@ impl Skin {
         skin
     }
 
+    /// The end, 0 below and 1 above, at which the rows still change where the sections end
+    pub(super) fn leaning_rim(&self) -> Option<usize> {
+        let last = self.pieces.len() - 1;
+        let changes = |piece: &Piece, h: f64| {
+            let level = self.level(piece, h);
+            level.values.iter().any(|v| v[1] != 0.0)
+        };
+        if changes(&self.pieces[0], self.pieces[0].from) {
+            Some(0)
+        } else {
+            changes(&self.pieces[last], self.pieces[last].to).then_some(1)
+        }
+    }
+
     pub(super) fn is_bent(&self) -> bool {
         self.angle > 0.0
     }

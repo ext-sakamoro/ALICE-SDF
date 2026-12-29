@@ -876,6 +876,87 @@ fn the_sections_run_on_by_their_reach() {
     assert!(largest < 1.002, "slope {largest} over the rim");
 }
 
+/// A straight body whose half width still grows by 2 for each unit of height past one end plane, from 1 at the
+/// plane up to 5; the rows end 2.25 past it
+fn flaring(end: usize) -> Body {
+    let row = |i: usize| {
+        let y = -2.5 + 0.5 * i as f32;
+        let past = if end == 0 { -y } else { y - 5.0 };
+        [1.0 + 2.0 * past.clamp(0.0, 2.0), 1.0, -1.0, 0.0]
+    };
+    Body {
+        rows: (0..21).map(row).collect(),
+        first: -2.5,
+        reach: 3.0,
+        ..tube(0.0)
+    }
+}
+
+#[test]
+fn rows_that_go_on_past_the_rim_are_refused() {
+    use BentSectionStackError as E;
+    for end in [0, 1] {
+        let b = flaring(end);
+        assert!(b.build().is_ok(), "end {end}: at rest at the rim");
+        for reach in [0.7f32, 1.0, 1.9] {
+            let e = Body { reach, ..b.clone() }.build().expect_err("it leans");
+            assert_eq!(e, E::Rim { end }, "reach {reach}");
+        }
+        // at rest at the rim: no step where the sign changes past it
+        let node = b.node();
+        let (mut largest, mut both) = (0.0f64, [0, 0]);
+        for i in 0..60 {
+            let y = if end == 0 {
+                -3.0 - 0.02 * i as f32
+            } else {
+                8.0 + 0.02 * i as f32
+            };
+            let mut last: Option<f32> = None;
+            for j in 0..600 {
+                let x = 4.9 + 0.2 * j as f32 / 600.0;
+                let v = eval(&node, Vec3::new(x, y, 0.0));
+                if let Some(w) = last {
+                    largest = largest.max(f64::from((v - w).abs()) / (0.2 / 600.0));
+                }
+                both[usize::from(x > 5.0)] += 1;
+                last = Some(v);
+            }
+        }
+        assert!(
+            both[0] > 1_000 && both[1] > 1_000,
+            "{both:?} places on the two sides"
+        );
+        assert!(largest < 1.02, "slope {largest} across the rim's line");
+    }
+}
+
+#[test]
+fn the_box_of_a_thickened_stack_follows_rows_that_still_change_past_the_plane() {
+    use alice_sdf::tight_aabb::compute_tight_aabb;
+    let mut g = Lcg(79);
+    for end in [0, 1] {
+        let node = flaring(end).node().round(0.9);
+        let o = compute_tight_aabb(&node);
+        let (mut inside, mut wide) = (0, 0);
+        for _ in 0..60_000 {
+            let up = g.range(-0.5, 1.2);
+            let y = if end == 0 { -up } else { 5.0 + up };
+            let p = Vec3::new(g.range(0.0, 6.0), y, g.range(-2.5, 2.5));
+            if eval(&node, p) <= 0.0 {
+                let held = p.cmpge(o.min).all() && p.cmple(o.max).all();
+                assert!(held, "{p} outside {o:?}");
+                inside += 1;
+                // over the half width at the plane and three times the thickening
+                wide += usize::from(p.x > 3.7);
+            }
+        }
+        assert!(
+            inside > 2_000 && wide > 20,
+            "{inside} inside, {wide} of them far out"
+        );
+    }
+}
+
 #[test]
 fn the_box_of_the_whole_holds_the_skin_and_is_not_loose() {
     use alice_sdf::tight_aabb::compute_tight_aabb;
