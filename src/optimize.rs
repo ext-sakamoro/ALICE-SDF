@@ -377,7 +377,8 @@ fn optimize_children(node: &SdfNode) -> SdfNode {
         | SdfNode::LoftCurves { .. }
         | SdfNode::SectionStack { .. }
         | SdfNode::SmoothSectionStack { .. }
-        | SdfNode::ProfiledBar(..) => node.clone(),
+        | SdfNode::ProfiledBar(..)
+        | SdfNode::BentSectionStack(..) => node.clone(),
         // these have children, but their subtrees are returned as they are
         SdfNode::MetricBlend { .. }
         | SdfNode::ExpSmoothUnion { .. }

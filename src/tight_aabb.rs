@@ -589,6 +589,11 @@ fn level_region(node: &SdfNode, xf: &Affine, delta: f32) -> Region {
             let (centre, seg, ball) = bar.around(delta);
             round_leaf(xf, centre, seg, 0.0, ball)
         }
+        // the skin's own patches between the two end planes
+        SdfNode::BentSectionStack(stack) => {
+            let (low, high) = stack.around(delta);
+            leaf_box(xf, (low + high) * 0.5, (high - low) * 0.5)
+        }
         SdfNode::SmoothBlend {
             a,
             b,

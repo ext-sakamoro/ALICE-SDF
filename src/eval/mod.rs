@@ -977,7 +977,8 @@ fn descend(node: &SdfNode, point: Vec3) -> Step<'_> {
         | SdfNode::LoftCurves { .. }
         | SdfNode::SectionStack { .. }
         | SdfNode::SmoothSectionStack { .. }
-        | SdfNode::ProfiledBar { .. } => Step::Leaf(eval_leaf(node, point)),
+        | SdfNode::ProfiledBar { .. }
+        | SdfNode::BentSectionStack { .. } => Step::Leaf(eval_leaf(node, point)),
     }
 }
 
@@ -1206,6 +1207,7 @@ fn finish(node: &SdfNode, d: f32, point: Vec3, extra: [f32; 3]) -> f32 {
         | SdfNode::SmoothSectionStack { .. }
         | SdfNode::SmoothBlend { .. }
         | SdfNode::ProfiledBar { .. }
+        | SdfNode::BentSectionStack { .. }
         | SdfNode::JoinAround { .. }
         | SdfNode::BranchJoin { .. }
         | SdfNode::TwistStop { .. }
@@ -1498,6 +1500,7 @@ fn eval_leaf(node: &SdfNode, point: Vec3) -> f32 {
         SdfNode::SectionStack(st) => st.eval(point),
         SdfNode::SmoothSectionStack(st) => st.eval(point),
         SdfNode::ProfiledBar(bar) => bar.eval(point),
+        SdfNode::BentSectionStack(stack) => stack.eval(point),
         SdfNode::Polygon2D {
             vertices,
             half_height,
@@ -1979,7 +1982,8 @@ pub fn eval_material(node: &SdfNode, point: Vec3) -> u32 {
         | SdfNode::LoftCurves { .. }
         | SdfNode::SectionStack { .. }
         | SdfNode::SmoothSectionStack { .. }
-        | SdfNode::ProfiledBar { .. } => 0,
+        | SdfNode::ProfiledBar { .. }
+        | SdfNode::BentSectionStack { .. } => 0,
         // interpolates its operands: the nearer operand, as `Morph` and the unions
         SdfNode::MetricBlend { inner, outer, .. } => {
             if eval(inner, point) <= eval(outer, point) {

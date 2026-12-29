@@ -1589,6 +1589,7 @@ impl Compiler {
             SdfNode::GridWarp { .. } => self.refuse("GridWarp"),
             SdfNode::BellPull { .. } => self.refuse("BellPull"),
             SdfNode::ProfiledBar(..) => self.refuse("ProfiledBar"),
+            SdfNode::BentSectionStack(..) => self.refuse("BentSectionStack"),
             SdfNode::JoinAround { .. } => self.refuse("JoinAround"),
             SdfNode::BranchJoin { .. } => self.refuse("BranchJoin"),
             SdfNode::TwistStop { .. } => self.refuse("TwistStop"),
@@ -1943,6 +1944,7 @@ fn depth_step(node: &SdfNode) -> DepthStep<'_> {
         SdfNode::GridWarp { .. }
         | SdfNode::BellPull { .. }
         | SdfNode::ProfiledBar(..)
+        | SdfNode::BentSectionStack(..)
         | SdfNode::JoinAround { .. }
         | SdfNode::TwistStop { .. }
         | SdfNode::RotationByHeight { .. }
@@ -2064,6 +2066,9 @@ fn validate_node(node: &SdfNode) -> Children<'_> {
         }
         SdfNode::ProfiledBar(..) => {
             return Children::Refused(CompileError::UnsupportedPrimitive("ProfiledBar".into()));
+        }
+        SdfNode::BentSectionStack(..) => {
+            return Children::Refused(CompileError::UnsupportedPrimitive("BentSectionStack".into()));
         }
         SdfNode::JoinAround { .. } => {
             return Children::Refused(CompileError::UnsupportedPrimitive("JoinAround".into()));
@@ -2434,6 +2439,38 @@ mod tests {
                     divisor: crate::primitives::BarDivisor::Full,
                 })
                 .expect("a valid bar"),
+            ),
+            (
+                "BentSectionStack",
+                SdfNode::bent_section_stack(crate::primitives::BentSectionStackData {
+                    rows: vec![
+                        crate::primitives::SectionRow {
+                            half_width: 0.4,
+                            front: 0.3,
+                            back: -0.3,
+                            middle: 0.0,
+                        };
+                        5
+                    ],
+                    first: -1.0,
+                    spacing: 0.5,
+                    exponent: 2.0,
+                    line: crate::primitives::BentLine {
+                        start: 0.5,
+                        length: 1.0,
+                        angle: 0.5,
+                        ease: 0.0,
+                        depth: 0.0,
+                    },
+                    lowest: -1.0,
+                    highest: 1.0,
+                    end_join: 0.1,
+                    reach: 0.2,
+                    inward: 0.0,
+                    rest: [0.0; 2],
+                    soft: None,
+                })
+                .expect("a valid stack"),
             ),
             (
                 "JoinAround",
