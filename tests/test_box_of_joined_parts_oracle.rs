@@ -109,16 +109,16 @@ fn branched(amount: f32) -> SdfNode {
     .expect("a valid join")
 }
 
-/// Radii of the bar at its ends, and the largest one: at `t = .427` by `r(t)` worked out on 100,001 places
+/// Radii of the bar at its ends, and the largest one: at `t = .466` by `r(t)` worked out on 100,001 places
 const ENDS: f32 = 0.2 + 0.15;
 const WIDEST: f32 = 0.494_3;
 
 /// How much of the shape the places miss at both ends of a direction, where it ends as a ball of radius `r`
 ///
-/// The cap of height `h` holds `π h² r`; the places are `COUNT/(2 ROOM)³` a unit of volume. The cap no place
+/// The cap of height `h` holds `π h² r`; the places are `COUNT/(2 room)³` a unit of volume. The cap no place
 /// falls into has fewer than 9 (`exp(−9)` for places thrown at random, and these are spread more evenly).
-fn missed(r: f32) -> f32 {
-    let dense = COUNT as f32 / (2.0 * ROOM).powi(3);
+fn missed(room: f32, r: f32) -> f32 {
+    let dense = COUNT as f32 / (2.0 * room).powi(3);
     2.0 * (9.0 / (std::f32::consts::PI * dense * r)).sqrt()
 }
 
@@ -126,6 +126,11 @@ const COUNT: i32 = 200_000;
 
 /// `spare`: how much longer than the spread of the inside places the box may be, along x, y and z
 fn check(failed: &mut Vec<String>, name: &str, node: &SdfNode, spare: Vec3) {
+    check_in(ROOM, failed, name, node, spare);
+}
+
+/// The same with the places spread through a room of another half length
+fn check_in(room: f32, failed: &mut Vec<String>, name: &str, node: &SdfNode, spare: Vec3) {
     let AnalyticAabb::Bounded(b) = analytic_aabb(node) else {
         failed.push(format!("{name}: no box"));
         return;
@@ -135,7 +140,7 @@ fn check(failed: &mut Vec<String>, name: &str, node: &SdfNode, spare: Vec3) {
     for i in 0..COUNT {
         let u = |m: f64| (f64::from(i) * m).fract() as f32;
         let p = (Vec3::new(u(0.819_172_513), u(0.671_043_607), u(0.549_700_478)) * 2.0 - Vec3::ONE)
-            * ROOM;
+            * room;
         if eval(node, p) <= 0.0 {
             if !(p.cmpge(b.min).all() && p.cmple(b.max).all()) {
                 (out, one) = (out + 1, p);
@@ -171,7 +176,7 @@ fn the_box_holds_the_inside() {
     let all = Vec3::splat;
     // a join of width w lies between the smaller value and that − w/6 − the swell's height: the box is that
     // of the parts, w/6 + height longer at each end, and the shape holds the parts
-    let part = missed(0.5);
+    let part = missed(ROOM, 0.5);
     let join = 2.0 * 0.6 / 6.0;
     check(f, "join", &joined(None), all(join + part));
     let swell = joined(Some(0.1));
@@ -189,7 +194,7 @@ fn the_box_holds_the_inside() {
         all(two + 0.2 + part),
     );
     // the bar's box: the axis and the widest radius at each end; the bar: the axis and its own end radii
-    let tip = missed(0.15);
+    let tip = missed(ROOM, 0.15);
     let round = 2.0 * WIDEST - ENDS + tip;
     check(f, "bar", &bar(1.0, 0.0), all(round));
     // 1.6 times as wide along z, and along z only
@@ -255,11 +260,15 @@ fn the_box_holds_the_inside() {
     );
     // balls of radius .6 at ±.4: .4 long and 2 sqrt(.6² − .4²) high; the box is .6 and 1.4
     let high = 1.4 - 2.0 * (0.36_f32 - 0.16).sqrt();
-    check(
+    // it holds .252, 403 places of the large room; a room of half the length has 8 times as many. The shape lies
+    // in both balls, so within .9 of the middle, and the room still goes on past its box on every side
+    let near = 0.5 * ROOM;
+    check_in(
+        near,
         f,
         "smooth intersection",
         &blend(BlendMode::Intersection),
-        Vec3::new(0.2, high, high) + all(part),
+        Vec3::new(0.2, high, high) + all(missed(near, 0.5)),
     );
     // the ball of radius .6 at −.4 outside the one of .8 at .4: from −1 to where they cross, and 1.2 high; the
     // box is the first part's, 1.4
