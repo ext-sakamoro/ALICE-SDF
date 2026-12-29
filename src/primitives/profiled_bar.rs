@@ -323,6 +323,27 @@ impl ProfiledBarLaw {
         self.slope
     }
 
+    /// `(centre, seg, ball)`: every place whose value is at most `level` lies within `ball` of the stretch
+    /// `centre ± seg`
+    ///
+    /// `value ≤ level` is `sqrt(across² + (bent/s)²) ≤ r(t) + level/factor`, so the place lies within
+    /// `max(1, s)` times that of the bowed axis, which is within `|bow|` of the straight one. `r` is at most its
+    /// largest Bernstein coefficient.
+    pub(crate) fn around(&self, level: f32) -> (Vec3, Vec3, f32) {
+        let [r0, d, c, e] = self.profile;
+        let most = [r0 + 0.3 * d + c / 10.0, r0 + 0.7 * d + e / 10.0, r0 + d]
+            .iter()
+            .fold(r0, |m, &r| m.law_max(r));
+        let wide = (most + level / self.factor) * self.data.flatten.law_max(1.0);
+        let ball = if wide < 0.0 {
+            wide
+        } else {
+            (wide + self.data.bow.abs()) * 1.000_01
+        };
+        let half = self.axis * 0.5;
+        (self.data.a + half, half, ball)
+    }
+
     /// The value at `p`
     #[inline]
     #[must_use]

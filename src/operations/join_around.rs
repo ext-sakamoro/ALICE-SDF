@@ -173,6 +173,12 @@ impl JoinAround {
         self.data.swell.as_ref().map_or(0.0, |s| s.height)
     }
 
+    /// How far below the smaller of the two values the join can lie, rounded up
+    pub(crate) fn deepest(&self) -> f32 {
+        let blend = self.data.width * self.data.kernel.max_deficit_per_width();
+        next_up(blend + self.height().law_max(0.0) * 1.000_001)
+    }
+
     /// The join of the children's values `a` and `b` at `p`
     #[inline]
     #[must_use]
