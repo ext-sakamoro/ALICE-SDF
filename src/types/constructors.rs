@@ -37,6 +37,17 @@ impl SdfNode {
             .map(Self::SmoothSectionStack)
     }
 
+    /// A bar whose radius passes through four values, with a bow and a flattening
+    ///
+    /// # Errors
+    ///
+    /// [`crate::primitives::ProfiledBarError`] when a parameter is out of range
+    pub fn profiled_bar(
+        bar: crate::primitives::ProfiledBar,
+    ) -> Result<Self, crate::primitives::ProfiledBarError> {
+        crate::primitives::ProfiledBarLaw::new(bar).map(Self::ProfiledBar)
+    }
+
     /// Create an axis-aligned box with the given **full** dimensions
     /// (`width` × `height` × `depth`; the node stores half of each).
     ///

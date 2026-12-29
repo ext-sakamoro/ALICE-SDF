@@ -56,6 +56,7 @@ macro_rules! for_each_child {
             | Self::ExpSmoothIntersection { a, b, .. }
             | Self::ExpSmoothSubtraction { a, b, .. }
             | Self::SmoothBlend { a, b, .. }
+            | Self::JoinAround { a, b, .. }
             | Self::XOR { a, b, .. }
             | Self::Pipe { a, b, .. }
             | Self::Engrave { a, b, .. }
@@ -84,6 +85,8 @@ macro_rules! for_each_child {
             | Self::Onion { child, .. }
             | Self::Elongate { child, .. }
             | Self::Twist { child, .. }
+            | Self::TwistStop { child, .. }
+            | Self::AddByPlace { child, .. }
             | Self::Bend { child, .. }
             | Self::Taper { child, .. }
             | Self::Mirror { child, .. }
@@ -187,7 +190,8 @@ macro_rules! for_each_child {
             | Self::Loft { .. }
             | Self::LoftCurves { .. }
             | Self::SectionStack { .. }
-            | Self::SmoothSectionStack { .. } => {}
+            | Self::SmoothSectionStack { .. }
+            | Self::ProfiledBar(..) => {}
         }
     }};
 }

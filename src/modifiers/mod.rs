@@ -31,6 +31,7 @@ pub(crate) use surface_roughness::glsl_precise_macro;
 mod sweep;
 mod taper;
 mod twist;
+pub(crate) mod twist_stop;
 
 pub use bend::{modifier_bend, modifier_bend_cheap, modifier_bend_x, modifier_bend_z};
 pub use displacement::{modifier_displacement, modifier_sine_displacement};
@@ -64,3 +65,4 @@ pub use surface_roughness::{
 pub use sweep::{bezier_distance_2d, modifier_sweep_bezier, sweep_bezier_dist_y};
 pub use taper::modifier_taper;
 pub use twist::{modifier_twist, modifier_twist_x, modifier_twist_z};
+pub use twist_stop::{TwistStop, TwistStopError, TwistStopLaw};

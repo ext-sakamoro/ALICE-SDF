@@ -222,7 +222,8 @@ fn get_children(node: &SdfNode) -> Vec<&SdfNode> {
         | SdfNode::ExpSmoothUnion { a, b, .. }
         | SdfNode::ExpSmoothIntersection { a, b, .. }
         | SdfNode::ExpSmoothSubtraction { a, b, .. }
-        | SdfNode::SmoothBlend { a, b, .. } => vec![a.as_ref(), b.as_ref()],
+        | SdfNode::SmoothBlend { a, b, .. }
+        | SdfNode::JoinAround { a, b, .. } => vec![a.as_ref(), b.as_ref()],
         // `inner` first, as the evaluators read them
         SdfNode::MetricBlend { inner, outer, .. } => vec![inner.as_ref(), outer.as_ref()],
 
@@ -236,6 +237,8 @@ fn get_children(node: &SdfNode) -> Vec<&SdfNode> {
         | SdfNode::SdfSkinning { child, .. }
         | SdfNode::GridWarp { child, .. }
         | SdfNode::BellPull { child, .. }
+        | SdfNode::TwistStop { child, .. }
+        | SdfNode::AddByPlace { child, .. }
         | SdfNode::Twist { child, .. }
         | SdfNode::Bend { child, .. }
         | SdfNode::RepeatInfinite { child, .. }
@@ -342,7 +345,8 @@ fn get_children(node: &SdfNode) -> Vec<&SdfNode> {
         | SdfNode::Loft { .. }
         | SdfNode::LoftCurves { .. }
         | SdfNode::SectionStack(..)
-        | SdfNode::SmoothSectionStack(..) => vec![],
+        | SdfNode::SmoothSectionStack(..)
+        | SdfNode::ProfiledBar(..) => vec![],
     }
 }
 
@@ -969,6 +973,26 @@ fn replace_child(node: &SdfNode, child_idx: usize, new_child: Arc<SdfNode>) -> S
             child: new_child,
             pull: *pull,
         },
+        SdfNode::TwistStop { stop, .. } => SdfNode::TwistStop {
+            child: new_child,
+            stop: *stop,
+        },
+        SdfNode::AddByPlace { add, .. } => SdfNode::AddByPlace {
+            child: new_child,
+            add: add.clone(),
+        },
+        SdfNode::JoinAround { a, b, join } => {
+            let (a, b) = if child_idx == 0 {
+                (new_child, b.clone())
+            } else {
+                (a.clone(), new_child)
+            };
+            SdfNode::JoinAround {
+                a,
+                b,
+                join: join.clone(),
+            }
+        }
 
         // ── Single-child modifiers ────────────────────────────────
         SdfNode::Twist { strength, .. } => SdfNode::Twist {
