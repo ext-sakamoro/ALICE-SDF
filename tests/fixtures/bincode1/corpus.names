@@ -111,6 +111,9 @@ smooth_blend_quartic_subtract
 smooth_blend_sigmoid_union
 smooth_blend_sigmoid_intersection
 smooth_blend_sigmoid_subtract
+smooth_blend_cubic_union
+smooth_blend_cubic_intersection
+smooth_blend_cubic_subtract
 translate
 rotate
 scale

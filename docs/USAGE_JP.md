@@ -403,13 +403,14 @@ IQの指数スムースmin/max — 指数減衰によるC-無限滑らかなブ�
 
 ### SmoothBlend（核を選べる平滑合成）
 
-`SdfNode::smooth_blend(other, k, kernel, mode)`: 3 種の smooth min を 1 つの node で扱う `smin(a, b) = min(a, b) − D(|a − b|)` `mode` は `Union` / `Intersection` (`−smin(−a, −b)`) / `Subtraction` (`−smin(−a, b)`)、`k <= 0` は合成なし 同じ方法は Inigo Quilez の記事 (smin) でも知られる
+`SdfNode::smooth_blend(other, k, kernel, mode)`: 4 種の smooth min を 1 つの node で扱う `smin(a, b) = min(a, b) − D(|a − b|)` `mode` は `Union` / `Intersection` (`−smin(−a, −b)`) / `Subtraction` (`−smin(−a, b)`)、`k <= 0` は合成なし 同じ方法は Inigo Quilez の記事 (smin) でも知られる
 
 | `SmoothKernel` | `x < k` での `D(x)` | 連続性 | `a = b` での食い込み |
 |----------------|--------------------|--------|----------------------|
 | `Circular` | `k − x/2 − √(k²/2 − x²/4)` (等値線が円弧) | C1 | `k(1 − 1/√2)` |
 | `Quartic` | `k·h³(4 − h)/16`, `h = 1 − x/k` | C2 | `3k/16` |
 | `Sigmoid` | `x / (eˣᐟᵏ − 1)` (台が有界でない) | C∞ | `k` |
+| `Cubic` | `k·h³/6`, `h = 1 − x/k` | `x = k` で C2 | `k/6` |
 
 ### Shearトランスフォーム
 

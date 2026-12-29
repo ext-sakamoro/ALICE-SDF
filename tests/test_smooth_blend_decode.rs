@@ -23,9 +23,9 @@ fn every_written_code_decodes_and_every_other_code_is_none() {
             n += 1;
         }
     }
-    assert_eq!(n, 9);
+    assert_eq!(n, 12);
     for (k, m) in [
-        (3.0, 0.0),
+        (4.0, 0.0),
         (0.0, 3.0),
         (0.5, 0.0),
         (0.0, 1.5),
@@ -59,7 +59,7 @@ fn refit_refuses_an_undecodable_instruction() {
         // a valid program refits
         bvh.refit_all_from_bytecode()
             .expect("refit of the compiled program");
-        for (slot, code) in [(1, 3.0), (2, 7.0), (1, 0.5)] {
+        for (slot, code) in [(1, 4.0), (2, 7.0), (1, 0.5)] {
             let mut bad = CompiledSdfBvh::compile(&node);
             bad.instructions[i].params[slot] = code;
             match bad.refit_all_from_bytecode() {

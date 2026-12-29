@@ -804,7 +804,7 @@ fn a_payload_under_an_earlier_sdf_identifier_is_refused_and_a_listed_one_restore
         refused += 1;
     }
     assert_eq!(refused, 4);
-    // every listed earlier identifier (none in this build) restores bit for bit
+    // every listed earlier identifier restores bit for bit
     for id in alice_sdf::PREVIOUS_SDF_SEMANTICS_IDS {
         let mut previous = payload.clone();
         previous[4..36].copy_from_slice(id);

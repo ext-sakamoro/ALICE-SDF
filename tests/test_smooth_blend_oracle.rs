@@ -1,4 +1,4 @@
-//! `SdfNode::SmoothBlend` (circular / quartic / sigmoid kernels) against
+//! `SdfNode::SmoothBlend` (circular / quartic / sigmoid / cubic kernels) against
 //! closed forms derived from geometry, independent of the implementation.
 //!
 //! Each kernel is a smooth minimum `smin(a, b)` of two distances, written as
@@ -15,6 +15,11 @@
 //! * **Sigmoid** (C∞, unbounded support): `smin = m − x / (eˣᐟᵏ − 1)` with
 //!   `m = min(a, b)`, `x = |a − b|`; the limit at `x = 0` is `m − k`. Deficit: `k`.
 //!
+//! * **Cubic** (C2 at the end of its finite support): `H(x) = x/2 + k·g(x/k)` with
+//!   `g(s) = (1 − s)³/6`, the cubic with `g(1) = g'(1) = g''(1) = 0` and `g'(0) = −1/2`.
+//!   Deficit: `k/6`. The same law as the free function `smooth_min_cubic`, and no other
+//!   kernel's at a scaled width.
+//!
 //! Modes: intersection is `−smin(−a, −b)`, subtraction of `b` from `a` is
 //! `−smin(−a, b)` (the conventions of the existing smooth operators).
 //!
@@ -22,7 +27,7 @@
 //! outside the blend (finite-support kernels, bit-exact); points constructed
 //! on the circular kernel's arc give a constant value; a sampled Lipschitz
 //! bound on a blended scene (0 pairs compared = fail); finite output for
-//! finite input; and the three kernels differ (a swapped kernel table fails).
+//! finite input; and the four kernels differ (a swapped kernel table fails).
 #![allow(
     clippy::disallowed_methods,
     reason = "test code: the platform libm serves as the independent reference"
@@ -32,10 +37,11 @@
 use alice_sdf::operations::{smooth_blend, BlendMode, SmoothKernel};
 use alice_sdf::prelude::*;
 
-const KERNELS: [SmoothKernel; 3] = [
+const KERNELS: [SmoothKernel; 4] = [
     SmoothKernel::Circular,
     SmoothKernel::Quartic,
     SmoothKernel::Sigmoid,
+    SmoothKernel::Cubic,
 ];
 const MODES: [BlendMode; 3] = [
     BlendMode::Union,
@@ -54,6 +60,13 @@ fn smin_ref(kernel: SmoothKernel, a: f64, b: f64, k: f64) -> f64 {
             } else {
                 let s = x / k;
                 f64::midpoint(a, b) - (x / 2.0 + k * (1.0 - s).powi(3) * (3.0 + s) / 16.0)
+            }
+        }
+        SmoothKernel::Cubic => {
+            if x >= k {
+                m
+            } else {
+                f64::midpoint(a, b) - (x / 2.0 + k * (1.0 - x / k).powi(3) / 6.0)
             }
         }
         SmoothKernel::Circular => {
@@ -86,6 +99,7 @@ fn deficit(kernel: SmoothKernel) -> f64 {
         SmoothKernel::Quartic => 3.0 / 16.0,
         SmoothKernel::Circular => 1.0 - std::f64::consts::FRAC_1_SQRT_2,
         SmoothKernel::Sigmoid => 1.0,
+        SmoothKernel::Cubic => 1.0 / 6.0,
     }
 }
 
@@ -117,7 +131,7 @@ fn every_kernel_and_mode_matches_its_closed_form() {
             }
         }
     }
-    assert_eq!(compared, 3 * 3 * 3 * 81 * 81);
+    assert_eq!(compared, 4 * 3 * 3 * 81 * 81);
 }
 
 #[test]
@@ -140,7 +154,11 @@ fn deficit_at_equal_distances() {
 #[test]
 fn finite_support_kernels_are_min_outside_the_blend() {
     let mut compared = 0;
-    for kernel in [SmoothKernel::Circular, SmoothKernel::Quartic] {
+    for kernel in [
+        SmoothKernel::Circular,
+        SmoothKernel::Quartic,
+        SmoothKernel::Cubic,
+    ] {
         for &k in &[0.05f32, 0.3, 1.0] {
             for &a in &grid() {
                 for &b in &grid() {
@@ -277,7 +295,7 @@ fn non_positive_width_is_min() {
     }
 }
 
-/// The three kernels give three different values inside the blend, so a
+/// The four kernels give four different values inside the blend, so a
 /// table that maps one kernel to another's law fails here.
 #[test]
 fn kernels_are_distinct() {
@@ -285,7 +303,84 @@ fn kernels_are_distinct() {
         .iter()
         .map(|&kn| smooth_blend(0.1, 0.15, 0.4, kn, BlendMode::Union))
         .collect();
-    assert!(v[0] != v[1] && v[1] != v[2] && v[0] != v[2], "{v:?}");
+    let mut pairs = 0;
+    for i in 0..v.len() {
+        for j in 0..i {
+            assert!((v[i] - v[j]).abs() > 1e-3, "{v:?}");
+            pairs += 1;
+        }
+    }
+    assert_eq!(pairs, 6);
+}
+
+/// The cubic kernel is the free function `smooth_min_cubic` at the same width, and is not at 1.4 and
+/// 1.6 times the width.
+#[test]
+fn cubic_kernel_is_the_cubic_smooth_minimum_at_the_same_width() {
+    use alice_sdf::operations::smooth_min_cubic;
+    let (mut inside, mut worst) = (0, 0.0f32);
+    let mut off = [0.0f32; 2];
+    for &k in &[0.05f32, 0.3, 1.0] {
+        for &a in &grid() {
+            for &b in &grid() {
+                let got = smooth_blend(a, b, k, SmoothKernel::Cubic, BlendMode::Union);
+                worst = worst.max((got - smooth_min_cubic(a, b, k)).abs());
+                for (o, f) in off.iter_mut().zip([1.4f32, 1.6]) {
+                    *o = o.max((got - smooth_min_cubic(a, b, k * f)).abs());
+                }
+                inside += usize::from((a - b).abs() < k);
+            }
+        }
+    }
+    assert!(inside > 5_000, "{inside} pairs inside the blend");
+    assert!(worst < 1e-6, "same width: {worst}");
+    assert!(off[0] > 0.05 && off[1] > 0.08, "other widths: {off:?}");
+}
+
+/// The bound the interval evaluator subtracts is at least the deficit at equal distances and at most
+/// one part in a thousand above it, for every kernel.
+#[test]
+fn deficit_bound_covers_the_deficit_closely() {
+    for kernel in KERNELS {
+        let bound = f64::from(kernel.max_deficit_per_width());
+        let exact = deficit(kernel);
+        assert!(
+            bound >= exact && bound <= exact * 1.001,
+            "{kernel:?}: bound {bound}, deficit {exact}"
+        );
+    }
+}
+
+/// The numbers written in a shader text, in order (names such as `f32` are not numbers).
+fn numbers(text: &str) -> Vec<&str> {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'))
+        .filter(|t| t.starts_with(|c: char| c.is_ascii_digit()))
+        .collect()
+}
+
+/// The WGSL text of every kernel carries the numbers of its GLSL and HLSL text, in the same order. The
+/// HLSL text is compiled and compared with the CPU elsewhere.
+#[test]
+fn shader_texts_of_a_kernel_carry_the_same_numbers() {
+    use alice_sdf::operations::{
+        smooth_blend_helper_glsl, smooth_blend_helper_hlsl, smooth_blend_helper_name,
+        smooth_blend_helper_wgsl,
+    };
+    for kernel in KERNELS {
+        let name = smooth_blend_helper_name(kernel);
+        let wgsl = numbers(smooth_blend_helper_wgsl(name).unwrap());
+        assert!(wgsl.len() >= 3, "{name}: {wgsl:?}");
+        assert_eq!(
+            numbers(smooth_blend_helper_glsl(name).unwrap()),
+            wgsl,
+            "{name}"
+        );
+        assert_eq!(
+            numbers(smooth_blend_helper_hlsl(name).unwrap()),
+            wgsl,
+            "{name}"
+        );
+    }
 }
 
 /// The tree evaluator, the compiled bytecode and the operator agree to the bit.

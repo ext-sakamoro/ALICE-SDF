@@ -8,8 +8,8 @@
 
 #include "CoreMinimal.h"
 
-#define ALICE_SDF_CORPUS_COUNT 173
-#define ALICE_SDF_CORPUS_SHADER_COUNT 173
+#define ALICE_SDF_CORPUS_COUNT 176
+#define ALICE_SDF_CORPUS_SHADER_COUNT 176
 #define ALICE_SDF_CORPUS_GRID_POINTS 577
 #define ALICE_SDF_CORPUS_RANDOM_POINTS 512
 
@@ -127,6 +127,9 @@ static const TCHAR* const GAliceSdfCorpusNames[ALICE_SDF_CORPUS_COUNT] = {
 	TEXT("smooth_blend_sigmoid_union"),
 	TEXT("smooth_blend_sigmoid_intersection"),
 	TEXT("smooth_blend_sigmoid_subtract"),
+	TEXT("smooth_blend_cubic_union"),
+	TEXT("smooth_blend_cubic_intersection"),
+	TEXT("smooth_blend_cubic_subtract"),
 	TEXT("translate"),
 	TEXT("rotate"),
 	TEXT("scale"),
@@ -304,6 +307,9 @@ static const bool GAliceSdfCorpusCompilable[ALICE_SDF_CORPUS_COUNT] = {
 	true, // smooth_blend_sigmoid_union
 	true, // smooth_blend_sigmoid_intersection
 	true, // smooth_blend_sigmoid_subtract
+	true, // smooth_blend_cubic_union
+	true, // smooth_blend_cubic_intersection
+	true, // smooth_blend_cubic_subtract
 	true, // translate
 	true, // rotate
 	true, // scale
@@ -480,6 +486,9 @@ static const TCHAR* const GAliceSdfCorpusShaderNames[ALICE_SDF_CORPUS_SHADER_COU
 	TEXT("smooth_blend_sigmoid_union"),
 	TEXT("smooth_blend_sigmoid_intersection"),
 	TEXT("smooth_blend_sigmoid_subtract"),
+	TEXT("smooth_blend_cubic_union"),
+	TEXT("smooth_blend_cubic_intersection"),
+	TEXT("smooth_blend_cubic_subtract"),
 	TEXT("translate"),
 	TEXT("rotate"),
 	TEXT("scale"),
