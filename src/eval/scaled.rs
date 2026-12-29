@@ -266,6 +266,10 @@ pub fn eval_scaled(node: &SdfNode, point: Vec3) -> (f32, f32) {
         | SdfNode::SectionStack { .. }
         | SdfNode::SmoothSectionStack { .. }
         | SdfNode::SmoothBlend { .. }
+        | SdfNode::ProfiledBar(..)
+        | SdfNode::JoinAround { .. }
+        | SdfNode::TwistStop { .. }
+        | SdfNode::AddByPlace { .. }
         | SdfNode::RepeatCells { .. } => (eval(node, point), 1.0),
     }
 }

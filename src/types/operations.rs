@@ -296,4 +296,36 @@ impl SdfNode {
             mode,
         }
     }
+
+    /// Smooth union with `other` whose width fades with the place, with an optional swell beside the crease
+    ///
+    /// # Errors
+    ///
+    /// [`crate::operations::JoinAroundError`] when a parameter is out of range
+    pub fn join_around(
+        self,
+        other: Self,
+        join: crate::operations::JoinAroundData,
+    ) -> Result<Self, crate::operations::JoinAroundError> {
+        Ok(Self::JoinAround {
+            a: Arc::new(self),
+            b: Arc::new(other),
+            join: crate::operations::JoinAround::new(join)?,
+        })
+    }
+
+    /// Adds a value where a product of fades says so
+    ///
+    /// # Errors
+    ///
+    /// [`crate::operations::FadeError`] when a parameter is out of range
+    pub fn add_by_place(
+        self,
+        add: crate::operations::AddByPlaceData,
+    ) -> Result<Self, crate::operations::FadeError> {
+        Ok(Self::AddByPlace {
+            child: Arc::new(self),
+            add: crate::operations::AddByPlace::new(add)?,
+        })
+    }
 }

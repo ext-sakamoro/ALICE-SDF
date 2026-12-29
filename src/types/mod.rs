@@ -15,6 +15,8 @@ mod modifiers;
 mod operations;
 mod transforms;
 
+pub use crate::modifiers::{TwistStop, TwistStopError};
+pub use crate::primitives::{BarDivisor, ProfiledBar, ProfiledBarError};
 pub use containers::{Aabb, Hit, Ray, SdfMetadata, SdfTree};
 
 /// Category of an SDF node variant
@@ -37,10 +39,10 @@ impl SdfCategory {
     /// `tests/test_node_backend_matrix.rs::category_counts_match_one_node_per_variant`.
     pub const fn count(self) -> u32 {
         match self {
-            Self::Primitive => 78,
-            Self::Operation => 26,
+            Self::Primitive => 79,
+            Self::Operation => 27,
             Self::Transform => 9,
-            Self::Modifier => 26,
+            Self::Modifier => 28,
         }
     }
 
@@ -1450,6 +1452,40 @@ pub enum SdfNode {
         #[serde(deserialize_with = "crate::modifiers::repeat_cells::deserialize_variation")]
         variation: Option<crate::modifiers::CellVariation>,
     },
+
+    /// A bar whose radius passes through four values, with a bow and a flattening (see
+    /// [`crate::primitives::ProfiledBarLaw`]).
+    /// Appended last, as the three below (stored indices of earlier variants are fixed).
+    #[serde(deserialize_with = "crate::primitives::profiled_bar::deserialize_bar")]
+    ProfiledBar(crate::primitives::ProfiledBarLaw),
+    /// Smooth union whose width fades with the place, with an optional swell beside the crease (see
+    /// [`crate::operations::JoinAround`])
+    JoinAround {
+        /// First operand
+        a: Arc<Self>,
+        /// Second operand
+        b: Arc<Self>,
+        /// The width, its fade and the swell
+        #[serde(deserialize_with = "crate::operations::join_around::deserialize_join")]
+        join: crate::operations::JoinAround,
+    },
+    /// A turn about Y that reaches an angle over a length and then stays (see
+    /// [`crate::modifiers::TwistStopLaw`])
+    TwistStop {
+        /// Child node
+        child: Arc<Self>,
+        /// The angle, where it starts, the length and the easing
+        #[serde(deserialize_with = "crate::modifiers::twist_stop::deserialize_stop")]
+        stop: crate::modifiers::TwistStopLaw,
+    },
+    /// A value added where a product of fades says so (see [`crate::operations::AddByPlace`])
+    AddByPlace {
+        /// Child node
+        child: Arc<Self>,
+        /// The amount and the fades
+        #[serde(deserialize_with = "crate::operations::add_by_place::deserialize_add")]
+        add: crate::operations::AddByPlace,
+    },
 }
 
 impl SdfNode {
@@ -1534,7 +1570,8 @@ impl SdfNode {
             | Self::Annular2D { .. }
             | Self::Terrain { .. }
             | Self::SectionStack(_)
-            | Self::SmoothSectionStack(_) => SdfCategory::Primitive,
+            | Self::SmoothSectionStack(_)
+            | Self::ProfiledBar(_) => SdfCategory::Primitive,
 
             // === Operations ===
             Self::Union { .. }
@@ -1562,7 +1599,8 @@ impl SdfNode {
             | Self::ExpSmoothUnion { .. }
             | Self::ExpSmoothIntersection { .. }
             | Self::ExpSmoothSubtraction { .. }
-            | Self::SmoothBlend { .. } => SdfCategory::Operation,
+            | Self::SmoothBlend { .. }
+            | Self::JoinAround { .. } => SdfCategory::Operation,
 
             // === Transforms ===
             Self::Translate { .. }
@@ -1577,6 +1615,8 @@ impl SdfNode {
 
             // === Modifiers ===
             Self::Twist { .. }
+            | Self::TwistStop { .. }
+            | Self::AddByPlace { .. }
             | Self::Bend { .. }
             | Self::RepeatInfinite { .. }
             | Self::RepeatFinite { .. }
@@ -1699,6 +1739,7 @@ impl SdfNode {
             | Self::ExpSmoothIntersection { a, b, .. }
             | Self::ExpSmoothSubtraction { a, b, .. }
             | Self::SmoothBlend { a, b, .. }
+            | Self::JoinAround { a, b, .. }
             | Self::Pipe { a, b, .. }
             | Self::Engrave { a, b, .. }
             | Self::Groove { a, b, .. }
@@ -1715,6 +1756,8 @@ impl SdfNode {
             | Self::GridWarp { child, .. }
             | Self::BellPull { child, .. }
             | Self::Twist { child, .. }
+            | Self::TwistStop { child, .. }
+            | Self::AddByPlace { child, .. }
             | Self::Bend { child, .. }
             | Self::RepeatInfinite { child, .. }
             | Self::RepeatFinite { child, .. }
@@ -1818,7 +1861,7 @@ mod tests {
 
     #[test]
     fn test_category_total() {
-        assert_eq!(SdfCategory::total(), 139);
+        assert_eq!(SdfCategory::total(), 143);
     }
 
     #[test]

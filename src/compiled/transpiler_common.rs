@@ -55,8 +55,13 @@ const fn unsupported_name(node: &SdfNode) -> Option<&'static str> {
     // the release after 5.0.0 while this returned `None`;
     // `tests/test_node_backend_matrix.rs` now fails when an arm forwards the
     // child of a node that changes the distance and this list is silent.
-    let _ = node;
-    None
+    match node {
+        SdfNode::ProfiledBar(..) => Some("ProfiledBar"),
+        SdfNode::JoinAround { .. } => Some("JoinAround"),
+        SdfNode::TwistStop { .. } => Some("TwistStop"),
+        SdfNode::AddByPlace { .. } => Some("AddByPlace"),
+        _ => None,
+    }
 }
 
 /// Names of the nodes in `node`'s tree that the transpilers pass through
@@ -692,6 +697,10 @@ fn scale_kind(node: &SdfNode) -> ScaleKind {
         | SdfNode::SectionStack { .. }
         | SdfNode::SmoothSectionStack { .. }
         | SdfNode::SmoothBlend { .. }
+        | SdfNode::ProfiledBar(..)
+        | SdfNode::JoinAround { .. }
+        | SdfNode::TwistStop { .. }
+        | SdfNode::AddByPlace { .. }
         | SdfNode::RepeatCells { .. } => ScaleKind::One,
     }
 }
@@ -3811,6 +3820,18 @@ impl<L: ShaderLang> GenericTranspiler<L> {
                 }
                 let v = self.next_var();
                 code.push_str(&L::decl_float(&v, &format!("{name}({point_var})")));
+                v
+            }
+
+            // no shader text yet: the tree is refused by name (`try_transpile*`)
+            SdfNode::ProfiledBar(..)
+            | SdfNode::JoinAround { .. }
+            | SdfNode::TwistStop { .. }
+            | SdfNode::AddByPlace { .. } => {
+                let name = unsupported_name(node).unwrap_or("node");
+                self.read_errors.push(format!("{name}: no shader text"));
+                let v = self.next_var();
+                code.push_str(&L::decl_float(&v, "0.0"));
                 v
             }
 

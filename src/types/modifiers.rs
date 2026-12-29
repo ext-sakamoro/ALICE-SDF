@@ -337,4 +337,19 @@ impl SdfNode {
             octaves,
         }
     }
+
+    /// Turns about Y up to an angle over a length, and stays there
+    ///
+    /// # Errors
+    ///
+    /// [`crate::modifiers::TwistStopError`] when a parameter is out of range
+    pub fn twist_stop(
+        self,
+        stop: crate::modifiers::TwistStop,
+    ) -> Result<Self, crate::modifiers::TwistStopError> {
+        Ok(Self::TwistStop {
+            child: Arc::new(self),
+            stop: crate::modifiers::TwistStopLaw::new(stop)?,
+        })
+    }
 }
