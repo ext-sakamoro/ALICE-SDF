@@ -23,8 +23,15 @@
 //!
 //! # Folds
 //!
-//! Where `p` reaches 1 a height is met twice and the skin folds over itself. Such a node is refused when it
-//! is built and when it is read back, by the same distance as the slope.
+//! The determinant of the map is `1 + A'(y) (z − cz)` for a level axis, `A' = angle S'/(to − from)` with its
+//! sign, and 1 for an upright one. Of the heights that send a place to one point of the child, two neighbours
+//! can't both have it above 0; so where it is above 0 at every place of the child no point is met twice. Where
+//! it isn't, the skin may fold over itself. The sign of the depth matters: on the side the child is carried to
+//! the heights open, on the other they close.
+//!
+//! [`RotationByHeightLaw::places`] gives a lower bound of it: in each piece of the stretch the least product of
+//! the ranges of `A'` and of the depth there. The node is refused when that isn't above 0, when it is built and
+//! when it is read back.
 //!
 //! Author: Moroya Sakamoto
 
@@ -81,10 +88,8 @@ pub enum RotationByHeightError {
     NoBox,
     /// The nod would fold the child over itself
     Folds {
-        /// How far a place of the nodded child lies from the axis in depth, inside the stretch
-        reach: f32,
-        /// How far it may lie
-        room: f32,
+        /// The least rate at which the height of a place maps back; it has to stay above 0
+        least: f32,
     },
 }
 
@@ -99,9 +104,9 @@ impl std::fmt::Display for RotationByHeightError {
             Self::NoBox => {
                 f.write_str("rotation by height: no box is known that holds the child")
             }
-            Self::Folds { reach, room } => write!(
+            Self::Folds { least } => write!(
                 f,
-                "rotation by height: the nod folds the child over itself, a place reaches {reach} from the axis and has room for {room}"
+                "rotation by height: the nod folds the child over itself, the height maps back at a rate down to {least}"
             ),
         }
     }
@@ -157,6 +162,8 @@ pub(crate) struct Places {
     /// along y 0, across it the distance from the axis)
     along: f64,
     across: f64,
+    /// A lower bound of the map's determinant over them
+    least: f64,
 }
 
 /// The part of the polygon on the side of `least` where `side · x` is not below it
@@ -224,11 +231,9 @@ impl RotationByHeightLaw {
         }
         let (lo, hi) = crate::tight_aabb::known_box(child).ok_or(E::NoBox)?;
         let places = law.places(lo, hi).ok_or(E::NoBox)?;
-        let rate = law.rate();
-        if rate * places.along >= 1.0 {
+        if places.least <= 0.0 {
             return Err(E::Folds {
-                reach: places.along as f32,
-                room: (1.0 / rate) as f32,
+                least: places.least as f32,
             });
         }
         Ok(law)
@@ -304,21 +309,28 @@ impl RotationByHeightLaw {
         // the rounding of the value's own f32 map, which is not this one's
         let round = 4.0 * f64::from(f32::EPSILON) * (far + centre.abs().element_sum());
 
+        // the height, the angle and the change of the angle per height, with its sign
         let ends = |i: u32| {
             let u = f64::from(i) / f64::from(PIECES);
-            (from + (to - from) * u, angle * (u * u * (3.0 - 2.0 * u)))
+            (
+                from + (to - from) * u,
+                angle * (u * u * (3.0 - 2.0 * u)),
+                angle * (6.0 * u * (1.0 - u)) / (to - from),
+            )
         };
         let mut pieces = Vec::with_capacity(PIECES as usize + 2);
-        pieces.push((f64::NEG_INFINITY, from, 0.0, 0.0, false));
+        pieces.push((f64::NEG_INFINITY, from, 0.0, 0.0, None));
         for i in 0..PIECES {
-            let ((y0, a0), (y1, a1)) = (ends(i), ends(i + 1));
-            pieces.push((y0, y1, 0.5 * (a0 + a1), 0.5 * (a1 - a0).abs(), true));
+            let ((y0, a0, r0), (y1, a1, r1)) = (ends(i), ends(i + 1));
+            // the rate is monotone in a piece: its turning point, the middle of the stretch, is an end
+            let rates = Some([r0, r1]);
+            pieces.push((y0, y1, 0.5 * (a0 + a1), 0.5 * (a1 - a0).abs(), rates));
         }
-        pieces.push((to, f64::INFINITY, angle, 0.0, false));
+        pieces.push((to, f64::INFINITY, angle, 0.0, None));
 
         let mut all: Option<(glam::DVec3, glam::DVec3)> = None;
-        let (mut along, mut across) = (0.0_f64, 0.0_f64);
-        for (y0, y1, middle, half, inside) in pieces {
+        let (mut along, mut across, mut least) = (0.0_f64, 0.0_f64, 1.0_f64);
+        for (y0, y1, middle, half, rates) in pieces {
             let more = far * half + round;
             let (s, c) = sin_cos64(middle);
             let turned = corners.map(|p| DVec2::new(c * p.x - s * p.y, s * p.x + c * p.y));
@@ -335,7 +347,10 @@ impl RotationByHeightLaw {
                 };
                 let y = ((l.x - more).law_max(y0), (h.x + more).law_min(y1));
                 let z = (l.y - more, h.y + more);
-                if inside {
+                if let Some(rates) = rates {
+                    for r in rates {
+                        least = least.law_min(1.0 + r * z.0).law_min(1.0 + r * z.1);
+                    }
                     along = along.law_max(z.0.abs()).law_max(z.1.abs());
                     across = across.law_max(y.0.abs()).law_max(y.1.abs());
                 }
@@ -349,7 +364,7 @@ impl RotationByHeightLaw {
                     continue;
                 }
                 let (l, h) = span(&turned)?;
-                if inside {
+                if rates.is_some() {
                     across = across.law_max(far + round);
                 }
                 (
@@ -379,6 +394,7 @@ impl RotationByHeightLaw {
             hi: Vec3::new(next_up(h.x), next_up(h.y), next_up(h.z)),
             along,
             across,
+            least,
         })
     }
 
