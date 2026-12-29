@@ -9,7 +9,7 @@
 
 use alice_sdf::eval::eval;
 use alice_sdf::operations::{
-    AddByPlaceData, BlendMode, Fade, FadeOf, JoinAroundData, SmoothKernel, Swell,
+    AddByPlaceData, BlendMode, Fade, FadeOf, JoinAroundData, LeastWidth, SmoothKernel, Swell,
 };
 use alice_sdf::tight_aabb::{analytic_aabb, AnalyticAabb};
 use alice_sdf::types::{
@@ -40,6 +40,7 @@ fn joined(swell: Option<f32>) -> SdfNode {
                 width: 0.6,
                 kernel: SmoothKernel::Cubic,
                 fade: everywhere(),
+                least: None,
                 swell: swell.map(|height| Swell {
                     height,
                     reach: 0.8,
@@ -47,6 +48,23 @@ fn joined(swell: Option<f32>) -> SdfNode {
                 }),
             },
         )
+        .expect("a valid join")
+}
+
+/// Two balls of radius .6 in one place, joined with a least width of .6 above a width of .1: a ball of radius .7
+fn joined_with_a_least_width() -> SdfNode {
+    let join = JoinAroundData {
+        width: 0.1,
+        kernel: SmoothKernel::Cubic,
+        fade: everywhere(),
+        least: Some(LeastWidth {
+            least: 0.6,
+            turn: 0.1,
+        }),
+        swell: None,
+    };
+    ball(0.0, 0.6)
+        .join_around(ball(0.0, 0.6), join)
         .expect("a valid join")
 }
 
@@ -184,6 +202,9 @@ fn the_box_holds_the_inside() {
     let hollow = joined(Some(-0.1));
     // the hollow takes away: at most its height at each end
     check(f, "join with a hollow", &hollow, all(join + 0.2 + part));
+    // the box of a ball of radius .6 with .6/6 at each end is the ball's own
+    let least = joined_with_a_least_width();
+    check(f, "join with a least width", &least, all(missed(ROOM, 0.7)));
     // two joins, .6 and .5 wide
     let two = 2.0 * (0.6 + 0.5) / 6.0;
     check(f, "two branches", &branched(0.0), all(two + part));

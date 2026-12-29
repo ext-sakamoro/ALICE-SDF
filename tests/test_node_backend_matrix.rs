@@ -415,6 +415,7 @@ fn without_bytecode() -> Vec<(&'static str, SdfNode)> {
         width: 0.1,
         kernel: alice_sdf::operations::SmoothKernel::Cubic,
         fade,
+        least: None,
         swell: None,
     };
     let span = |from, to| alice_sdf::operations::BranchFade { from, to };
