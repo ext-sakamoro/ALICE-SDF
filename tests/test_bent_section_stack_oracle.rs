@@ -1303,6 +1303,53 @@ fn a_soft_form_that_is_full_behind_a_sheet_is_refused() {
     assert!(matches!(soften(&narrow, 0.6), Err(E::Sheet { .. })));
 }
 
+/// The narrowest place moved in small steps between two of the search's heights, a quarter of a piece apart: the
+/// middle line is as far from the skin there as the section is wide, so a `full` just over it is refused at
+/// every step, by the right distance. The width is read from the rows by the test's own spline
+#[test]
+fn a_neck_between_the_search_s_heights_is_refused_too() {
+    use BentSectionStackError as E;
+    let mut between = 0;
+    for i in 0..=8 {
+        let middle = 2.5 + 0.5 * f64::from(i) / 16.0;
+        let row = |j: usize| {
+            let y = -0.5 + 0.5 * j as f64;
+            let w = (1.0 - 0.4 * (-((y - middle) / 0.8).powi(2)).exp()) as f32;
+            [w, w, -w, 0.0]
+        };
+        let neck = long(Body {
+            rows: (0..13).map(row).collect(),
+            rest: [0.1, 0.1],
+            ..tube(0.0)
+        });
+        let least = (0..=4000)
+            .map(|j| {
+                let y = middle - 0.4 + 0.8 * f64::from(j) / 4000.0;
+                (row_at(&neck, y)[0], y)
+            })
+            .fold((f64::INFINITY, 0.0), |m, w| if w.0 < m.0 { w } else { m });
+        // how far the narrowest height is from the next of the search's
+        let quarters = (least.1 + 0.5) / 0.125;
+        between += usize::from((quarters - quarters.round()).abs() > 0.2);
+        let soften = |full: f64| {
+            neck.build().expect("a stack").soften_far(SoftFar {
+                full: full as f32,
+                ..SOFT
+            })
+        };
+        assert!(soften(0.5 * least.0).is_ok(), "{middle}: refused far below");
+        match soften(least.0 + 1e-3) {
+            Err(E::Sheet { distance }) => assert!(
+                (f64::from(distance) - least.0).abs() < 1e-3,
+                "{middle}: {distance} for {}",
+                least.0
+            ),
+            other => panic!("{middle}: {:?}", other.map(|_| "accepted")),
+        }
+    }
+    assert!(between >= 3, "only {between} necks between two heights");
+}
+
 /// Only the numbers are stored: read back they give the same bits, and a text that was changed is checked
 /// again, the soft form too
 #[test]
