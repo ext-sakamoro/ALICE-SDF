@@ -22,8 +22,8 @@ pub use crate::operations::{
     BranchCleft, BranchFade, BranchJoin, BranchJoinError, BranchSide, BranchSwell,
 };
 pub use crate::primitives::{
-    BarDivisor, BarRadii, BentLine, BentSectionStack, BentSectionStackData, BentSectionStackError, ProfiledBar,
-    ProfiledBarError, SectionRow, SoftFar,
+    BarDivisor, BarRadii, BentLine, BentSectionStack, BentSectionStackData, BentSectionStackError,
+    ProfiledBar, ProfiledBarError, SectionRow, SoftFar,
 };
 pub use containers::{Aabb, Hit, Ray, SdfMetadata, SdfTree};
 

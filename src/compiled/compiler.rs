@@ -2069,7 +2069,9 @@ fn validate_node(node: &SdfNode) -> Children<'_> {
             return Children::Refused(CompileError::UnsupportedPrimitive("ProfiledBar".into()));
         }
         SdfNode::BentSectionStack(..) => {
-            return Children::Refused(CompileError::UnsupportedPrimitive("BentSectionStack".into()));
+            return Children::Refused(CompileError::UnsupportedPrimitive(
+                "BentSectionStack".into(),
+            ));
         }
         SdfNode::JoinAround { .. } => {
             return Children::Refused(CompileError::UnsupportedPrimitive("JoinAround".into()));
