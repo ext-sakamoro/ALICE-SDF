@@ -16,7 +16,7 @@ use alice_sdf::types::{
     BarDivisor, BranchCleft, BranchFade, BranchJoin, BranchSide, BranchSwell, ProfiledBar, SdfNode,
     TwistStop,
 };
-use glam::Vec3;
+use glam::{Quat, Vec3};
 
 const ROOM: f32 = 2.5;
 
@@ -273,6 +273,116 @@ fn the_box_holds_the_inside() {
     assert!(
         failed.is_empty(),
         "{} failed:\n{}",
+        failed.len(),
+        failed.join("\n")
+    );
+}
+
+/// How far a bar reaches along the unit `u`: the evaluator's own last inside place, over 201 heights of the bar
+///
+/// The step of a stretched ball's far place along `u` is `(u + (s² − 1)(u · n) n) / sqrt(1 + (s² − 1)(u · n)²)`
+/// times the radius; it is square to the axis when `u` and `n` are, so the place keeps its foot. How long the step
+/// is comes from the evaluator, by halving.
+fn far(node: &SdfNode, bar: &ProfiledBar, turn: Quat, u: Vec3) -> f32 {
+    let (n, s) = (turn * bar.across, bar.flatten);
+    let (a, b) = (turn * bar.a, turn * bar.b);
+    let step = u + n * ((s * s - 1.0) * u.dot(n));
+    let step = step / step.dot(u).sqrt();
+    let mut most = f32::NEG_INFINITY;
+    for i in 0..=200 {
+        let t = i as f32 / 200.0;
+        let on = a + (b - a) * t + n * (bar.bow * 16.0 * t * t * (1.0 - t) * (1.0 - t));
+        if eval(node, on) > 0.0 {
+            continue;
+        }
+        let (mut inside, mut outside) = (0.0, 2.0);
+        for _ in 0..25 {
+            let k = 0.5 * (inside + outside);
+            if eval(node, on + step * k) <= 0.0 {
+                inside = k;
+            } else {
+                outside = k;
+            }
+        }
+        most = most.max((on + step * inside).dot(u));
+    }
+    most
+}
+
+/// The box ends at the bar's far skin: not a hundredth before it, and not a hundredth behind it.
+///
+/// Along a direction square to the bar's axis its box is as short as can be, but for the end the bow leaves.
+/// The bars lie in the plane square to that direction at any angle, are flattened or thickened at any angle
+/// round their axis, are bowed to both sides, and are turned by their own ends or by a turn of the whole node.
+#[test]
+fn the_box_ends_at_the_far_skin_of_a_bar() {
+    let (mut failed, mut read) = (Vec::new(), 0);
+    let along = [
+        (Vec3::Z, Vec3::X, Vec3::Y),
+        (Vec3::X, Vec3::Y, Vec3::Z),
+        (Vec3::Y, Vec3::Z, Vec3::X),
+    ];
+    for (up, one, two) in along {
+        for angle in [0.0_f32, 0.6, 2.2] {
+            let axis = one * angle.cos() + two * angle.sin();
+            let side = axis.cross(up);
+            for lean in [0.0_f32, 0.5, 1.2, 1.571] {
+                let across = up * lean.cos() + side * lean.sin();
+                for flatten in [0.4_f32, 1.0, 1.6, 2.5] {
+                    // the bowed ones are widest in the middle, where the bow is
+                    for (bow, radii) in [
+                        (0.0, [0.2, 0.45, 0.4, 0.15]),
+                        (0.25, [0.2, 0.45, 0.45, 0.2]),
+                        (-0.25, [0.2, 0.45, 0.45, 0.2]),
+                    ] {
+                        let data = ProfiledBar {
+                            a: axis * -0.7 + up * 0.1,
+                            b: axis * 0.7 + up * 0.1,
+                            radii,
+                            bow,
+                            across,
+                            flatten,
+                            ease: 0.1,
+                            shortest: 1e-3,
+                            divisor: BarDivisor::Full,
+                        };
+                        let bar = SdfNode::profiled_bar(data).expect("a valid bar");
+                        // a turn of the whole node about `up`, which keeps the reach along it
+                        let turns = [Quat::IDENTITY, Quat::from_axis_angle(up, 0.7)];
+                        for (way, turn) in turns.into_iter().enumerate() {
+                            let node = if way == 0 {
+                                bar.clone()
+                            } else {
+                                bar.clone().rotate(turn)
+                            };
+                            let AnalyticAabb::Bounded(b) = analytic_aabb(&node) else {
+                                failed.push("no box".to_string());
+                                continue;
+                            };
+                            for (end, u) in [(b.max.dot(up), up), (-b.min.dot(up), -up)] {
+                                let skin = far(&node, &data, turn, u);
+                                read += 1;
+                                let more = end - skin;
+                                // against the bow the widest place has moved away from this end
+                                let towards = bow * (turn * across).dot(u) > -1e-3;
+                                if more < -1e-6 || (towards && more > 3e-4) {
+                                    failed.push(format!(
+                                        "{u} axis {axis} across {across} flatten {flatten} bow {bow} turn {way}: \
+                                         the box ends at {end}, the skin at {skin}"
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    println!("{read} ends read");
+    assert!(read == 3 * 3 * 4 * 4 * 3 * 2 * 2, "{read} ends read");
+    assert!(
+        failed.is_empty(),
+        "{} of {read} failed:\n{}",
         failed.len(),
         failed.join("\n")
     );
