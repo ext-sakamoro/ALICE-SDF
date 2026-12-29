@@ -17,8 +17,10 @@
 //! # What is searched and not proven
 //!
 //! `R` is the least radius found on a net over the whole skin, narrowed round the best place. The refusal of a
-//! `full` behind a place with two parts of the skin equally near looks along the skin's normals, on both sides,
-//! from a net of its own; a place between the net's could be missed.
+//! `full` behind a place with two parts of the skin equally near looks along the skin's normals, on both sides.
+//! Both searches start from one net: every piece's two ends and three heights between them, so a quarter of a
+//! piece apart, and 25 angles in each quarter turn, 3.75° apart. Each then narrows round its one best place, so
+//! a place that shows only between the net's can be missed, and an accepted shape isn't a proven one.
 //!
 //! Author: Moroya Sakamoto
 
@@ -35,7 +37,7 @@ use crate::compiled::real::LawMinMax;
 const REACH: f64 = 18.0;
 /// Angles looked at together
 const BLOCK: usize = 16;
-/// Heights in a piece and angles in a quarter turn, for the net the two searches start from
+/// Steps of height in a piece and of angle in a quarter turn, for the net the two searches start from
 const LOOK: (u32, u32) = (4, 24);
 
 /// The checked soft form of one skin
