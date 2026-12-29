@@ -476,6 +476,11 @@ fn degenerate_places_give_the_law() {
             "{p:?}: {got} vs {want}"
         );
     }
+    // endlessly far from the trunk and every branch
+    assert_eq!(
+        eval(&tree, Vec3::new(f32::INFINITY, 0.0, 0.0)),
+        f32::INFINITY
+    );
 }
 
 /// A join's two sides without cut and swell, whose widths no place of the test fades.

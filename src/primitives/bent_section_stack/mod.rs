@@ -8,7 +8,7 @@
 //! `d` is the signed distance from the place to the skin of the sections, both in the node's own space: nothing
 //! is measured in an unbent space, so the bend's stretch doesn't enter. `p` is the larger of the signed
 //! distances to the two end planes, each square to the straight part it closes. The skin runs on straight past
-//! each plane by `reach`.
+//! each plane by `reach`; the rows may still change there, but not where it ends.
 //!
 //! One section is `|x/w|^P + |(z − c)/H|^P = 1`, `H` the way from the middle `c` to the front or the back. Between
 //! the rows the four numbers follow a uniform quadratic B-spline. The line lies in the plane `x = 0`, runs
@@ -179,6 +179,12 @@ pub enum BentSectionStackError {
         /// 0 the lower end, 1 the upper one
         end: usize,
     },
+    /// The rows still change where the sections end, past an end plane: across the open rim the sign of a
+    /// leaning skin jumps
+    Rim {
+        /// 0 the lower end, 1 the upper one
+        end: usize,
+    },
     /// The bend's length isn't above 0
     BendLength {
         /// The length
@@ -244,6 +250,10 @@ impl std::fmt::Display for BentSectionStackError {
                 f,
                 "end {end}: the rest must not be below 0 nor reach the next knot, and the soft form needs one \
                  where the rows still change"
+            ),
+            Self::Rim { end } => write!(
+                f,
+                "end {end}: the rows must be at rest where the sections end, a reach past the plane"
             ),
             Self::BendLength { value } => write!(f, "the bend's length {value} must be above 0"),
             Self::BendAngle { value } => write!(f, "the bend's angle {value} must be in 0 to pi"),
@@ -368,6 +378,9 @@ impl BentSectionStack {
         let soft = data.soft.take();
         check(&data)?;
         let skin = Skin::new(&data);
+        if let Some(end) = skin.leaning_rim() {
+            return Err(BentSectionStackError::Rim { end });
+        }
         room(&data, &skin)?;
         let height = f64::from(data.highest) - f64::from(data.lowest);
         let tree = Tree::new(&skin, height);
@@ -514,23 +527,25 @@ impl BentSectionStack {
     /// Lower and upper corner of a box that holds every place with a value up to `delta`
     pub(crate) fn around(&self, delta: f32) -> (Vec3, Vec3) {
         let data = &self.data;
-        let (low, high) = Tree::around(
-            &self.built.skin,
-            f64::from(data.lowest),
-            f64::from(data.highest),
-        );
-        // the join only adds to the larger of its two values, so a place with a value up to `delta` lies within
-        // `delta` of the skin and of each plane, and the skin runs on straight there: within three times
-        // `delta` of the body. The soft value stands under the distance by at most `width ln(skin/(2π width²))`,
-        // under 36 widths for any skin smaller than `2π e^36` squared widths
+        // The join only adds to the larger of its two values, so a place with a value up to `delta` lies at most
+        // `delta` past an end plane and has skin within `held`. That skin lies at most `delta + held` past the
+        // plane, and the rows may still change there: the box is that of the skin up to those heights, grown by
+        // `held`. The soft value stands under the distance by at most `width ln(skin/(2π width²))`, under
+        // 36 widths for any skin smaller than `2π e^36` squared widths
         let held = if delta > 0.0 {
             let soft = data.soft.map_or(0.0, |s| {
                 f64::from(s.width) * 2.0 * SOFT_REACH + f64::from(s.full)
             });
-            f64::from(delta) * 3.0 + soft
+            f64::from(delta) + soft
         } else {
             0.0
         };
+        let past = held + f64::from(delta).law_max(0.0);
+        let (low, high) = Tree::around(
+            &self.built.skin,
+            f64::from(data.lowest) - past,
+            f64::from(data.highest) + past,
+        );
         let wide = high[0];
         let corner = |x: f64, a: V3, side: f64, round: fn(f32) -> f32| {
             Vec3::new(
