@@ -23,9 +23,9 @@ fn every_written_code_decodes_and_every_other_code_is_none() {
             n += 1;
         }
     }
-    assert_eq!(n, 12);
+    assert_eq!(n, 15);
     for (k, m) in [
-        (4.0, 0.0),
+        (5.0, 0.0),
         (0.0, 3.0),
         (0.5, 0.0),
         (0.0, 1.5),

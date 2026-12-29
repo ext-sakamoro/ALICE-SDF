@@ -1,4 +1,4 @@
-//! `SdfNode::SmoothBlend` (circular / quartic / sigmoid / cubic kernels) against
+//! `SdfNode::SmoothBlend` (circular / quartic / sigmoid / cubic / soft quadratic kernels) against
 //! closed forms derived from geometry, independent of the implementation.
 //!
 //! Each kernel is a smooth minimum `smin(a, b)` of two distances, written as
@@ -19,6 +19,9 @@
 //!   `g(s) = (1 − s)³/6`, the cubic with `g(1) = g'(1) = g''(1) = 0` and `g'(0) = −1/2`.
 //!   Deficit: `k/6`. The same law as the free function `smooth_min_cubic`, and no other
 //!   kernel's at a scaled width.
+//! * **`QuadraticSoftFifth`** (C2 at the end of its finite support): with `w = k/1.1` and `h = 1 − x/w`
+//!   the deficit is `w/4 · g(h)`, `g(h) = h² + 1/300` from `h = 0.1` on and `(h + 0.1)³/0.6` for
+//!   `−0.1 < h < 0.1`. Deficit: `k(1 + 1/300)/4.4`.
 //!
 //! Modes: intersection is `−smin(−a, −b)`, subtraction of `b` from `a` is
 //! `−smin(−a, b)` (the conventions of the existing smooth operators).
@@ -27,7 +30,7 @@
 //! outside the blend (finite-support kernels, bit-exact); points constructed
 //! on the circular kernel's arc give a constant value; a sampled Lipschitz
 //! bound on a blended scene (0 pairs compared = fail); finite output for
-//! finite input; and the four kernels differ (a swapped kernel table fails).
+//! finite input; and the five kernels differ (a swapped kernel table fails).
 #![allow(
     clippy::disallowed_methods,
     reason = "test code: the platform libm serves as the independent reference"
@@ -37,11 +40,12 @@
 use alice_sdf::operations::{smooth_blend, BlendMode, SmoothKernel};
 use alice_sdf::prelude::*;
 
-const KERNELS: [SmoothKernel; 4] = [
+const KERNELS: [SmoothKernel; 5] = [
     SmoothKernel::Circular,
     SmoothKernel::Quartic,
     SmoothKernel::Sigmoid,
     SmoothKernel::Cubic,
+    SmoothKernel::QuadraticSoftFifth,
 ];
 const MODES: [BlendMode; 3] = [
     BlendMode::Union,
@@ -68,6 +72,18 @@ fn smin_ref(kernel: SmoothKernel, a: f64, b: f64, k: f64) -> f64 {
             } else {
                 f64::midpoint(a, b) - (x / 2.0 + k * (1.0 - x / k).powi(3) / 6.0)
             }
+        }
+        SmoothKernel::QuadraticSoftFifth => {
+            let w = k / 1.1;
+            let h = 1.0 - x / w;
+            let g = if h >= 0.1 {
+                h * h + 1.0 / 300.0
+            } else if h > -0.1 {
+                (h + 0.1).powi(3) / 0.6
+            } else {
+                0.0
+            };
+            m - w / 4.0 * g
         }
         SmoothKernel::Circular => {
             if x >= k {
@@ -100,6 +116,7 @@ fn deficit(kernel: SmoothKernel) -> f64 {
         SmoothKernel::Circular => 1.0 - std::f64::consts::FRAC_1_SQRT_2,
         SmoothKernel::Sigmoid => 1.0,
         SmoothKernel::Cubic => 1.0 / 6.0,
+        SmoothKernel::QuadraticSoftFifth => (1.0 + 1.0 / 300.0) / 4.4,
     }
 }
 
@@ -131,7 +148,7 @@ fn every_kernel_and_mode_matches_its_closed_form() {
             }
         }
     }
-    assert_eq!(compared, 4 * 3 * 3 * 81 * 81);
+    assert_eq!(compared, 5 * 3 * 3 * 81 * 81);
 }
 
 #[test]
@@ -158,6 +175,7 @@ fn finite_support_kernels_are_min_outside_the_blend() {
         SmoothKernel::Circular,
         SmoothKernel::Quartic,
         SmoothKernel::Cubic,
+        SmoothKernel::QuadraticSoftFifth,
     ] {
         for &k in &[0.05f32, 0.3, 1.0] {
             for &a in &grid() {
@@ -295,7 +313,7 @@ fn non_positive_width_is_min() {
     }
 }
 
-/// The four kernels give four different values inside the blend, so a
+/// The five kernels give five different values inside the blend, so a
 /// table that maps one kernel to another's law fails here.
 #[test]
 fn kernels_are_distinct() {
@@ -310,7 +328,7 @@ fn kernels_are_distinct() {
             pairs += 1;
         }
     }
-    assert_eq!(pairs, 6);
+    assert_eq!(pairs, 10);
 }
 
 /// The cubic kernel is the free function `smooth_min_cubic` at the same width, and is not at 1.4 and
@@ -335,6 +353,110 @@ fn cubic_kernel_is_the_cubic_smooth_minimum_at_the_same_width() {
     assert!(inside > 5_000, "{inside} pairs inside the blend");
     assert!(worst < 1e-6, "same width: {worst}");
     assert!(off[0] > 0.05 && off[1] > 0.08, "other widths: {off:?}");
+}
+
+/// The quadratic with the soft end in its three zones: the closed form in each, the polynomial smooth
+/// union of the width `k/1.1` less `w/1200` where the soft end is over, and `min` to the bit beyond `k`.
+#[test]
+fn soft_quadratic_is_the_quadratic_less_a_constant_and_ends_at_its_width() {
+    use alice_sdf::operations::smooth_min;
+    let kernel = SmoothKernel::QuadraticSoftFifth;
+    let mut zones = [0usize; 3];
+    let mut worst = [0.0f64; 2];
+    for &k in &[0.05f32, 0.3, 1.0] {
+        let (kd, w) = (f64::from(k), f64::from(k) / 1.1);
+        for &a in &[-0.7f32, 0.0, 0.4] {
+            for i in 0..=2400 {
+                let b = a + k * (i as f32 / 2000.0);
+                let got = smooth_blend(a, b, k, kernel, BlendMode::Union);
+                let h = 1.0 - (f64::from(a) - f64::from(b)).abs() / w;
+                let off = f64::from(got) - smin_ref(kernel, f64::from(a), f64::from(b), kd);
+                worst[0] = worst[0].max(off.abs());
+                if h > 0.1 {
+                    zones[0] += 1;
+                    let plain = f64::from(smooth_min(a, b, (kd / 1.1) as f32));
+                    worst[1] = worst[1].max((f64::from(got) - (plain - w / 1200.0)).abs());
+                } else if h > -0.1 {
+                    zones[1] += 1;
+                } else {
+                    zones[2] += 1;
+                    if (a - b).abs() >= k {
+                        assert_eq!(got, a.min(b), "k={k} a={a} b={b}");
+                    }
+                }
+            }
+        }
+    }
+    assert!(zones.iter().all(|&n| n > 1000), "places {zones:?}");
+    assert!(worst[0] < 4e-7, "against the closed form: {}", worst[0]);
+    assert!(worst[1] < 4e-7, "against the quadratic: {}", worst[1]);
+}
+
+/// The second derivative of the blend along `x` runs through both seams without a jump; that of the plain
+/// quadratic, read in the same way, jumps at its end.
+///
+/// The limit, for the width k = 1 and the step e = 1/100: the second derivative rises to 0.55/k over the
+/// soft end, which is 2k/11 long, so from one second difference to the next it changes by at most
+/// (0.55/k)·e/(2k/11) = 0.03025. A value is off by at most 6e-8 (its own rounding and that of its place),
+/// and two second differences hold 8 values, each over e²: 8 · 6e-8 / e² = 0.0048. The plain quadratic
+/// changes by all of 0.55 at one place, of which one step shows at least half.
+#[test]
+fn soft_quadratic_has_no_jump_in_its_second_derivative() {
+    use alice_sdf::operations::smooth_min;
+    // the largest change from one second difference to the next, in units of 1/k, step k/100
+    let largest = |f: &dyn Fn(f32) -> f32| {
+        let at = |i: i32| f64::from(f(i as f32 / 100.0));
+        let second = |i: i32| (at(i + 1) - 2.0 * at(i) + at(i - 1)) * 1e4;
+        (2..125).fold(0.0f64, |m, i| m.max((second(i + 1) - second(i)).abs()))
+    };
+    let kernel = SmoothKernel::QuadraticSoftFifth;
+    let soft = largest(&|x| smooth_blend(0.0, x, 1.0, kernel, BlendMode::Union));
+    let plain = largest(&|x| smooth_min(0.0, x, 1.0 / 1.1));
+    let (step, rounding) = (0.01f64, 8.0 * 6e-8 * 1e4);
+    let limit = 0.55 * step / (2.0 / 11.0) + rounding;
+    assert!(soft < limit, "the soft end jumps by {soft}, limit {limit}");
+    let half = 0.5 * 0.55 - rounding;
+    assert!(
+        plain > half,
+        "the control doesn't jump: {plain}, at least {half}"
+    );
+}
+
+/// The weights of the blend are the derivatives of the closed form, in each of the three zones of the
+/// quadratic with the soft end: the difference quotient of the separately written value, step k/10000.
+#[test]
+fn soft_quadratic_weights_are_the_difference_quotients_in_every_zone() {
+    use alice_sdf::operations::smooth_blend_weights;
+    let kernel = SmoothKernel::QuadraticSoftFifth;
+    let mut zones = [0usize; 3];
+    let mut worst = [0.0f64; 3];
+    for &k in &[0.05f32, 0.3, 1.0] {
+        let kd = f64::from(k);
+        let e = kd * 1e-4;
+        for i in 1..=2400 {
+            let x = k * (i as f32 / 2000.0);
+            let xd = f64::from(x);
+            let want =
+                (smin_ref(kernel, 0.0, xd + e, kd) - smin_ref(kernel, 0.0, xd - e, kd)) / (2.0 * e);
+            let (near, far) = smooth_blend_weights(0.0, x, k, kernel, BlendMode::Union);
+            let h = 1.0 - xd * 1.1 / kd;
+            let zone = if h > 0.1 {
+                0
+            } else {
+                1 + usize::from(h <= -0.1)
+            };
+            zones[zone] += 1;
+            let off = (f64::from(far) - want)
+                .abs()
+                .max((f64::from(near) - (1.0 - want)).abs());
+            worst[zone] = worst[zone].max(off);
+        }
+    }
+    assert!(zones.iter().all(|&n| n > 1000), "places {zones:?}");
+    assert!(
+        worst.iter().all(|&w| w < 4e-7),
+        "full, soft end, beyond: {worst:?}"
+    );
 }
 
 /// The bound the interval evaluator subtracts is at least the deficit at equal distances and at most

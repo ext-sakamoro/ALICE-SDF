@@ -404,7 +404,7 @@ IQ's exponential smooth min/max — C-infinity smooth with exponential falloff. 
 
 ### SmoothBlend (kernel choice)
 
-`SdfNode::smooth_blend(other, k, kernel, mode)`: one node for four smooth minima, `smin(a, b) = min(a, b) − D(|a − b|)`. `mode` is `Union`, `Intersection` (`−smin(−a, −b)`) or `Subtraction` (`−smin(−a, b)`); `k <= 0` means no blend. The methods are also known from Inigo Quilez's articles (smin).
+`SdfNode::smooth_blend(other, k, kernel, mode)`: one node for five smooth minima, `smin(a, b) = min(a, b) − D(|a − b|)`. `mode` is `Union`, `Intersection` (`−smin(−a, −b)`) or `Subtraction` (`−smin(−a, b)`); `k <= 0` means no blend. The methods are also known from Inigo Quilez's articles (smin).
 
 | `SmoothKernel` | `D(x)` for `x < k` | Continuity | Deficit at `a = b` |
 |----------------|-------------------|------------|--------------------|
@@ -412,6 +412,7 @@ IQ's exponential smooth min/max — C-infinity smooth with exponential falloff. 
 | `Quartic` | `k·h³(4 − h)/16`, `h = 1 − x/k` | C2 | `3k/16` |
 | `Sigmoid` | `x / (eˣᐟᵏ − 1)` (unbounded support) | C∞ | `k` |
 | `Cubic` | `k·h³/6`, `h = 1 − x/k` | C2 at `x = k` | `k/6` |
+| `QuadraticSoftFifth` | `k/4.4 · g(1 − 1.1 x/k)`, `g(h) = h² + 1/300` from `h = 0.1`, `(h + 0.1)³/0.6` below (the polynomial smooth union at the width `k/1.1` with a soft end) | C2 at `x = k` | `k(1 + 1/300)/4.4` |
 
 ### Shear Transform
 

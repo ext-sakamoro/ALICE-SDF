@@ -1,6 +1,6 @@
 //! Smooth blends with a choice of kernel (`SdfNode::SmoothBlend`)
 //!
-//! One law for four smooth minima, each written as `smin(a, b) = m − D(x)`
+//! One law for five smooth minima, each written as `smin(a, b) = m − D(x)`
 //! with `m = min(a, b)`, `x = |a − b|` and a deficit `D ≥ 0` that is 0 outside
 //! the blend. The kernels are our own derivations; the same methods are also
 //! known from Inigo Quilez's articles (iquilezles.org/articles/smin).
@@ -11,6 +11,7 @@
 //! | [`SmoothKernel::Quartic`] | `k·h³(4 − h)/16`, `h = 1 − x/k` | C2 | `3k/16` |
 //! | [`SmoothKernel::Sigmoid`] | `x / (eˣᐟᵏ − 1)` (all `x`, limit `k` at 0) | C∞ | `k` |
 //! | [`SmoothKernel::Cubic`] | `k·h³/6`, `h = 1 − x/k` | C2 at `x = k` | `k/6` |
+//! | [`SmoothKernel::QuadraticSoftFifth`] | `k/4.4 · g(1 − 1.1 x/k)`, `g` below | C2 at `x = k` | `k(1 + 1/300)/4.4` |
 //!
 //! * **Circular**: every level set is a circular arc of radius `k/√2`
 //!   tangent to the two lines of `min`'s level set (in `u = (a+b)/2`,
@@ -25,6 +26,12 @@
 //! * **Cubic**: the cubic `g(s) = (1 − s)³/6` with `g(1) = g'(1) = g''(1) = 0`
 //!   and `g'(0) = −1/2` (cancels the kink of `min` at `a = b` to first order; the
 //!   third derivative jumps there). The law of [`super::smooth_min_cubic`] as a kernel of the node.
+//! * **`QuadraticSoftFifth`**: the quadratic of [`super::smooth_min`] at the width `w = k/1.1`, whose
+//!   second derivative comes in evenly over a fifth of `w` instead of in one jump:
+//!   `g(h) = h² + 1/300` for `h ≥ 0.1` and `(h + 0.1)³/0.6` for `−0.1 < h < 0.1`. At `h = 0.1` both
+//!   pieces give 1/75, slope 1/5 and second derivative 2; at `h = −0.1` all three are 0, so `k` is the
+//!   whole support. Above the change-over the value is the quadratic's less `w/1200`:
+//!   a joined shape is that much fuller all through the inside of the join (0.017 at a width `w` of 20).
 //!
 //! In each kernel the two blend weights `∂smin/∂a`, `∂smin/∂b` lie in
 //! `[0, 1]` and sum to 1, so blending two 1-Lipschitz fields gives a
@@ -57,8 +64,11 @@ pub enum SmoothKernel {
     Quartic,
     /// C∞ logistic-type kernel with unbounded support, deficit `k` at `a = b`
     Sigmoid,
-    /// Cubic, deficit `k/6` at `a = b` (last: the stored forms count kernels by position)
+    /// Cubic, deficit `k/6` at `a = b`
     Cubic,
+    /// The quadratic at the width `k/1.1` with a soft end over a fifth of it, deficit `k(1 + 1/300)/4.4`
+    /// at `a = b` (last: the stored forms count kernels by position)
+    QuadraticSoftFifth,
 }
 
 /// The boolean a [`SdfNode::SmoothBlend`](crate::SdfNode::SmoothBlend) smooths.
@@ -118,7 +128,13 @@ pub fn smooth_blend_decode(kernel_code: f32, mode_code: f32) -> Option<(SmoothKe
 
 impl SmoothKernel {
     /// Every kernel, in the order of its bytecode code ([`Self::code`]).
-    pub const ALL: [Self; 4] = [Self::Circular, Self::Quartic, Self::Sigmoid, Self::Cubic];
+    pub const ALL: [Self; 5] = [
+        Self::Circular,
+        Self::Quartic,
+        Self::Sigmoid,
+        Self::Cubic,
+        Self::QuadraticSoftFifth,
+    ];
 
     /// The kernel's code in the compiled bytecode and the shaders.
     #[must_use]
@@ -128,6 +144,7 @@ impl SmoothKernel {
             Self::Quartic => 1,
             Self::Sigmoid => 2,
             Self::Cubic => 3,
+            Self::QuadraticSoftFifth => 4,
         }
     }
 
@@ -139,6 +156,7 @@ impl SmoothKernel {
             1 => Some(Self::Quartic),
             2 => Some(Self::Sigmoid),
             3 => Some(Self::Cubic),
+            4 => Some(Self::QuadraticSoftFifth),
             _ => None,
         }
     }
@@ -156,6 +174,8 @@ impl SmoothKernel {
             Self::Sigmoid => 1.000_001,
             // 1/6 = 0.166666…
             Self::Cubic => 0.166_667,
+            // (1 + 1/300)/4.4 = 0.228030…
+            Self::QuadraticSoftFifth => 0.228_031,
         }
     }
 
@@ -184,6 +204,15 @@ impl SmoothKernel {
                 // k·h³/6, h = max(1 − x/k, 0)
                 let h = (R::one() - x * R::splat(1.0 / k)).max(R::zero());
                 h * h * h * R::splat(k * (1.0 / 6.0))
+            }
+            Self::QuadraticSoftFifth => {
+                // u = max(1 − x/k, 0), so h = 1.1u − 0.1 and the soft end is h + 0.1 = 1.1u:
+                // k·(1.21/2.4)·u³ below u = 2/11, k·(h² + 1/300)/4.4 from there
+                let u = (R::one() - x * R::splat(1.0 / k)).max(R::zero());
+                let h = u * R::splat(1.1) - R::splat(0.1);
+                let soft = u * u * u * R::splat(k * (1.21 / 2.4));
+                let full = (h * h + R::splat(1.0 / 300.0)) * R::splat(k * (1.0 / 4.4));
+                R::select(u.lt(R::splat(2.0 / 11.0)), soft, full)
             }
         }
     }
@@ -268,6 +297,15 @@ fn deficit_slope(kernel: SmoothKernel, x: f32, k: f32) -> f32 {
             let h = (1.0 - x / k).law_max(0.0);
             -(h * h) * 0.5
         }
+        SmoothKernel::QuadraticSoftFifth => {
+            // −g'(h)/4 with h = 1.1u − 0.1: −1.25·(1.1u)² on the soft end, −h/2 from there
+            let u = (1.0 - x / k).law_max(0.0);
+            if u < 2.0 / 11.0 {
+                -(u * u) * 1.5125
+            } else {
+                -(u * 1.1 - 0.1) * 0.5
+            }
+        }
         SmoothKernel::Sigmoid => {
             // D = k·B(y), y = x/k, B(y) = y/(e^y − 1): D'(x) = B'(y)
             let y = x / k;
@@ -330,7 +368,7 @@ pub fn smooth_blend_weights(
 // Shader forms of the kernel table
 // ---------------------------------------------------------------------------
 
-/// The C-family (GLSL / HLSL) text of the four kernels, with `PREC` for the
+/// The C-family (GLSL / HLSL) text of the five kernels, with `PREC` for the
 /// precision qualifier of every local (GLSL `ALICE_PRECISE`, HLSL `precise`).
 ///
 /// Written operation for operation as [`SmoothKernel::deficit_r`] and
@@ -338,7 +376,7 @@ pub fn smooth_blend_weights(
 /// `|a − b|`, the same branch points and grouping), so the GPU follows the
 /// CPU law up to the device's own rounding; every result goes through a
 /// qualified local and every `return` is a name (ALICE-Law G3).
-const SMOOTH_BLEND_C_TEMPLATE: [&str; 4] = [
+const SMOOTH_BLEND_C_TEMPLATE: [&str; 5] = [
     // Circular
     r"float alice_smin_circular(float a, float b, float k) {
     PREC float m = min(a, b);
@@ -407,10 +445,27 @@ const SMOOTH_BLEND_C_TEMPLATE: [&str; 4] = [
     return r;
 }
 ",
+    // QuadraticSoftFifth
+    r"float alice_smin_quadratic_soft_fifth(float a, float b, float k) {
+    PREC float m = min(a, b);
+    PREC float r = m;
+    if (k > 0.0) {
+        PREC float x = abs(a - b);
+        PREC float u = max(1.0 - x * (1.0 / k), 0.0);
+        PREC float h = u * 1.1 - 0.1;
+        PREC float d = (h * h + 1.0 / 300.0) * (k * (1.0 / 4.4));
+        if (u < 2.0 / 11.0) {
+            d = u * u * u * (k * (1.21 / 2.4));
+        }
+        r = m - d;
+    }
+    return r;
+}
+",
 ];
 
-/// The WGSL text of the four kernels (same law as the C-family text).
-const SMOOTH_BLEND_WGSL: [&str; 4] = [
+/// The WGSL text of the five kernels (same law as the C-family text).
+const SMOOTH_BLEND_WGSL: [&str; 5] = [
     r"fn alice_smin_circular(a: f32, b: f32, k: f32) -> f32 {
     let m = min(a, b);
     let x = abs(a - b);
@@ -475,6 +530,22 @@ const SMOOTH_BLEND_WGSL: [&str; 4] = [
     return r;
 }
 ",
+    r"fn alice_smin_quadratic_soft_fifth(a: f32, b: f32, k: f32) -> f32 {
+    let m = min(a, b);
+    var r = m;
+    if (k > 0.0) {
+        let x = abs(a - b);
+        let u = max(1.0 - x * (1.0 / k), 0.0);
+        let h = u * 1.1 - 0.1;
+        var d = (h * h + 1.0 / 300.0) * (k * (1.0 / 4.4));
+        if (u < 2.0 / 11.0) {
+            d = u * u * u * (k * (1.21 / 2.4));
+        }
+        r = m - d;
+    }
+    return r;
+}
+",
 ];
 
 /// The shader function that evaluates `kernel`'s smooth minimum.
@@ -485,6 +556,7 @@ pub const fn smooth_blend_helper_name(kernel: SmoothKernel) -> &'static str {
         SmoothKernel::Quartic => "alice_smin_quartic",
         SmoothKernel::Sigmoid => "alice_smin_sigmoid",
         SmoothKernel::Cubic => "alice_smin_cubic",
+        SmoothKernel::QuadraticSoftFifth => "alice_smin_quadratic_soft_fifth",
     }
 }
 
@@ -497,7 +569,7 @@ fn helper_index(name: &str) -> Option<usize> {
 /// GLSL source of the helper `name` (one of [`smooth_blend_helper_name`]).
 #[must_use]
 pub fn smooth_blend_helper_glsl(name: &str) -> Option<&'static str> {
-    static TEXT: std::sync::OnceLock<[String; 4]> = std::sync::OnceLock::new();
+    static TEXT: std::sync::OnceLock<[String; 5]> = std::sync::OnceLock::new();
     let t =
         TEXT.get_or_init(|| SMOOTH_BLEND_C_TEMPLATE.map(|s| s.replace("PREC", "ALICE_PRECISE")));
     helper_index(name).map(|i| t[i].as_str())
@@ -506,7 +578,7 @@ pub fn smooth_blend_helper_glsl(name: &str) -> Option<&'static str> {
 /// HLSL source of the helper `name` (one of [`smooth_blend_helper_name`]).
 #[must_use]
 pub fn smooth_blend_helper_hlsl(name: &str) -> Option<&'static str> {
-    static TEXT: std::sync::OnceLock<[String; 4]> = std::sync::OnceLock::new();
+    static TEXT: std::sync::OnceLock<[String; 5]> = std::sync::OnceLock::new();
     let t = TEXT.get_or_init(|| SMOOTH_BLEND_C_TEMPLATE.map(|s| s.replace("PREC", "precise")));
     helper_index(name).map(|i| t[i].as_str())
 }
