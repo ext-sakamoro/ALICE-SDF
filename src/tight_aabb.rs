@@ -555,6 +555,38 @@ fn level_region(node: &SdfNode, xf: &Affine, delta: f32) -> Region {
             revolved_region(child, xf, delta)
         }
         SdfNode::PolarRepeat { child, count } if *count > 0 => revolved_region(child, xf, delta),
+        SdfNode::TwistStop { child, .. } => revolved_region(child, xf, delta),
+        // the blend is at least min − width/k-deficit − the swell's height, every fade being in [0, 1]
+        SdfNode::JoinAround { a, b, join } => {
+            let d = delta + join.deepest();
+            level_region(a, xf, d).hull(level_region(b, xf, d))
+        }
+        // child + amount · F, F in [0, 1]: a positive amount only takes away
+        SdfNode::AddByPlace { child, add } => {
+            level_region(child, xf, delta + (-add.data().amount).law_max(0.0))
+        }
+        // every place lies within the bow and the widest radius of the axis
+        SdfNode::ProfiledBar(bar) => {
+            let (centre, seg, ball) = bar.around(delta);
+            round_leaf(xf, centre, seg, 0.0, ball)
+        }
+        SdfNode::SmoothBlend {
+            a,
+            b,
+            k,
+            kernel,
+            mode,
+        } if k.is_finite() && *k >= 0.0 => match mode {
+            crate::operations::BlendMode::Union => {
+                let d = delta + k * kernel.max_deficit_per_width();
+                level_region(a, xf, d).hull(level_region(b, xf, d))
+            }
+            // the blend lies above the plain maximum
+            crate::operations::BlendMode::Intersection => {
+                level_region(a, xf, delta).meet(level_region(b, xf, delta))
+            }
+            crate::operations::BlendMode::Subtraction => level_region(a, xf, delta),
+        },
         // the fold is a composition of coordinate permutations, sign changes and reflections
         // through planes containing the origin: the evaluation point keeps its norm
         SdfNode::IcosahedralSymmetry { child } => match level_region(child, &IDENTITY, delta) {
@@ -665,6 +697,7 @@ fn revolved_extent(node: &SdfNode, delta: f32) -> Option<(f32, f32, f32)> {
         SdfNode::PolarRepeat { child, count } if *count > 0 => {
             revolved_through_rotation(child, delta)
         }
+        SdfNode::TwistStop { child, .. } => revolved_through_rotation(child, delta),
         SdfNode::Union { a, b } => {
             let (ra, ya0, ya1) = revolved_extent(a, delta)?;
             let (rb, yb0, yb1) = revolved_extent(b, delta)?;
