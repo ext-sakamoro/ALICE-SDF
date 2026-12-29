@@ -429,7 +429,11 @@ fn what_has_no_bound_is_refused_by_name() {
         with(&|j| (j.width, j.least) = (3e38, Some(huge))),
         JoinAroundError::LeastWidth
     );
-    for kernel in [SmoothKernel::Circular, SmoothKernel::Sigmoid] {
+    for kernel in [
+        SmoothKernel::Circular,
+        SmoothKernel::Sigmoid,
+        SmoothKernel::QuadraticSoftFifth,
+    ] {
         assert_eq!(with(&|j| j.kernel = kernel), JoinAroundError::Kernel);
     }
     for reach in [0.0, -0.5, f32::NAN] {

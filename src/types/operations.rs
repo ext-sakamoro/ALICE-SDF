@@ -278,7 +278,7 @@ impl SdfNode {
     }
 
     /// Smooth blend with `other`: `kernel` picks the smooth minimum
-    /// (circular / quartic / sigmoid / cubic), `mode` the boolean (union /
+    /// (circular / quartic / sigmoid / cubic / quadratic with a soft end), `mode` the boolean (union /
     /// intersection / subtraction of `other` from `self`), `k` the width
     #[inline]
     pub fn smooth_blend(
