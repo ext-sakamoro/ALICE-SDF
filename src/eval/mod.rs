@@ -127,6 +127,7 @@ pub(crate) fn eval_rec(node: &SdfNode, point: Vec3, depth: u32, native_levels: u
         | SdfNode::TwistStop { .. }
         | SdfNode::RotationByHeight { .. }
         | SdfNode::AddByPlace { .. }
+        | SdfNode::BranchJoin { .. }
         | SdfNode::Twist { .. }
         | SdfNode::Bend { .. }
         | SdfNode::RepeatInfinite { .. }
@@ -582,6 +583,10 @@ fn rec_one(node: &SdfNode, point: Vec3, next: u32, native_levels: u32) -> f32 {
             eval_rec(b, point, next, native_levels),
             point,
         ),
+        Step::Three(children, join) => {
+            let [t, a, b] = children.map(|c| eval_rec(c, point, next, native_levels));
+            join.join(t, [a, b], point)
+        }
     }
 }
 
@@ -644,6 +649,10 @@ fn eval_iter(node: &SdfNode, point: Vec3) -> f32 {
                     pending.push(Pending::Second(node, b, point));
                     node = a;
                 }
+                Step::Three([trunk, left, right], join) => {
+                    pending.push(Pending::Left(left, right, join, point));
+                    node = trunk;
+                }
                 Step::One(child, q, extra) => {
                     pending.push(Pending::Finish(node, point, extra));
                     node = child;
@@ -664,6 +673,19 @@ fn eval_iter(node: &SdfNode, point: Vec3) -> f32 {
                 }
                 Some(Pending::Combine(n, q, d1)) => d = combine(n, d1, d, q),
                 Some(Pending::Finish(n, q, extra)) => d = finish(n, d, q, extra),
+                Some(Pending::Left(left, right, join, q)) => {
+                    pending.push(Pending::Right(right, join, q, d));
+                    node = left;
+                    point = q;
+                    break;
+                }
+                Some(Pending::Right(right, join, q, trunk)) => {
+                    pending.push(Pending::Join(join, q, trunk, d));
+                    node = right;
+                    point = q;
+                    break;
+                }
+                Some(Pending::Join(join, q, trunk, left)) => d = join.join(trunk, [left, d], q),
             }
         }
     }
@@ -679,6 +701,12 @@ enum Pending<'a> {
     /// apply this one-child node's law to its child's value (the node's point, and what
     /// `descend` computed while moving it)
     Finish(&'a SdfNode, Vec3, [f32; 3]),
+    /// the trunk is under way: evaluate the first branch next, the second after it
+    Left(&'a SdfNode, &'a SdfNode, &'a BranchJoinLaw, Vec3),
+    /// evaluate the second branch (the trunk's value carried here), then join
+    Right(&'a SdfNode, &'a BranchJoinLaw, Vec3, f32),
+    /// apply the join to the trunk's and the first branch's values (carried here) and the second's
+    Join(&'a BranchJoinLaw, Vec3, f32, f32),
 }
 
 /// What [`eval`] does at one node
@@ -687,6 +715,8 @@ enum Step<'a> {
     Leaf(f32),
     /// two operands evaluated at the same point, combined by [`combine`]
     Two(&'a SdfNode, &'a SdfNode),
+    /// a trunk and two branches evaluated at the same point, combined by the join
+    Three([&'a SdfNode; 3], &'a BranchJoinLaw),
     /// one child evaluated at a moved point, then [`finish`] with up to three values the move
     /// produced
     One(&'a SdfNode, Vec3, [f32; 3]),
@@ -791,6 +821,12 @@ fn descend(node: &SdfNode, point: Vec3) -> Step<'_> {
         SdfNode::TwistStop { child, stop } => Step::One(child, stop.back(point), NONE),
         SdfNode::RotationByHeight { child, law } => Step::One(child, law.back(point), NONE),
         SdfNode::AddByPlace { child, .. } => Step::One(child, point, NONE),
+        SdfNode::BranchJoin {
+            trunk,
+            left,
+            right,
+            join,
+        } => Step::Three([trunk, left, right], join),
 
         // === Modifiers ===
         SdfNode::Twist { child, strength } => {
@@ -1171,6 +1207,7 @@ fn finish(node: &SdfNode, d: f32, point: Vec3, extra: [f32; 3]) -> f32 {
         | SdfNode::SmoothBlend { .. }
         | SdfNode::ProfiledBar { .. }
         | SdfNode::JoinAround { .. }
+        | SdfNode::BranchJoin { .. }
         | SdfNode::TwistStop { .. }
         | SdfNode::RotationByHeight { .. }
         | SdfNode::RepeatCells { .. } => d,
@@ -1561,6 +1598,7 @@ fn eval_leaf(node: &SdfNode, point: Vec3) -> f32 {
         | SdfNode::SmoothBlend { .. }
         | SdfNode::BellPull { .. }
         | SdfNode::JoinAround { .. }
+        | SdfNode::BranchJoin { .. }
         | SdfNode::TwistStop { .. }
         | SdfNode::RotationByHeight { .. }
         | SdfNode::AddByPlace { .. }
@@ -1640,9 +1678,24 @@ pub fn eval_rest_point(node: &SdfNode, point: Vec3) -> Option<Vec3> {
         SdfNode::GridWarp { child, warp } => eval_rest_point(child, warp.warp(point).0),
         SdfNode::BellPull { child, pull } => eval_rest_point(child, pull.back(point)),
         SdfNode::JoinAround { a, b, .. } => pick(a, b, true),
+        SdfNode::BranchJoin {
+            trunk, left, right, ..
+        } => eval_rest_point(nearest([trunk, left, right], point), point),
         SdfNode::AddByPlace { child, .. } => eval_rest_point(child, point),
         n if crate::diff::node_children(n).is_empty() => Some(point),
         _ => None,
+    }
+}
+
+/// The child of the smallest value at `point`, the first of equal ones
+fn nearest(children: [&SdfNode; 3], point: Vec3) -> &SdfNode {
+    let [t, a, b] = children.map(|c| eval(c, point));
+    if t <= a && t <= b {
+        children[0]
+    } else if a <= b {
+        children[1]
+    } else {
+        children[2]
     }
 }
 
@@ -1835,6 +1888,9 @@ pub fn eval_material(node: &SdfNode, point: Vec3) -> u32 {
         SdfNode::TwistStop { child, stop } => eval_material(child, stop.back(point)),
         SdfNode::RotationByHeight { child, law } => eval_material(child, law.back(point)),
         SdfNode::AddByPlace { child, .. } => eval_material(child, point),
+        SdfNode::BranchJoin {
+            trunk, left, right, ..
+        } => eval_material(nearest([trunk, left, right], point), point),
         // the nearer child, as the unions
         SdfNode::JoinAround { a, b, .. } => {
             if eval(a, point) <= eval(b, point) {

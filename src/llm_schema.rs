@@ -243,6 +243,7 @@ fn validate_node_dimensions(node: &SdfNode) -> Result<(), String> {
         // their numbers are checked when the JSON is read
         | SdfNode::ProfiledBar(..)
         | SdfNode::JoinAround { .. }
+        | SdfNode::BranchJoin { .. }
         | SdfNode::TwistStop { .. }
         | SdfNode::RotationByHeight { .. }
         | SdfNode::AddByPlace { .. }

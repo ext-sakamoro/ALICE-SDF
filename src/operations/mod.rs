@@ -9,6 +9,7 @@
 //! Author: Moroya Sakamoto
 
 pub(crate) mod add_by_place;
+pub(crate) mod branch_join;
 mod chamfer;
 mod columns;
 mod engrave;
@@ -27,6 +28,10 @@ mod union;
 mod xor;
 
 pub use add_by_place::{AddByPlace, AddByPlaceData};
+pub use branch_join::{
+    BranchCleft, BranchFade, BranchJoin, BranchJoinError, BranchJoinLaw, BranchSide, BranchSwell,
+    MOST_TURN,
+};
 pub use chamfer::{
     chamfer_max, chamfer_min, sdf_chamfer_intersection, sdf_chamfer_subtraction, sdf_chamfer_union,
 };
