@@ -966,10 +966,10 @@ fn the_slope_bound_is_nearly_reached_with_an_added_length() {
 }
 
 /// Every route that gives a value for this node, with the lengths added, against the f64 law at places where
-/// the cleft is closed and what is added shows; and with 0, the bits of the join without them.
+/// the cleft is closed and what is added shows.
 #[test]
 fn every_route_adds_the_length_in_a_closed_cleft() {
-    // eighths to and fro: exact, and deep enough to leave the native recursion
+    // quarters to and fro: exact at the places used, and deep enough to leave the native recursion
     let deep = |mut n: SdfNode| {
         for i in 0..600 {
             let d = if i % 2 == 0 { 0.25 } else { -0.25 };

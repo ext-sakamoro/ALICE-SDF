@@ -52,8 +52,7 @@ fn file_answers(id: [u8; 32]) -> Answers {
         (
             "load_asdf_unverified",
             load_asdf_unverified(&path)
-                .err()
-                .expect("refused")
+                .expect_err("refused")
                 .to_string(),
         ),
     ];
@@ -100,9 +99,7 @@ fn packet_answers(id: [u8; 32]) -> Answers {
         ),
         (
             "decode_sdf_i_packet_unverified",
-            decode_sdf_i_packet_unverified(&packet)
-                .err()
-                .expect("refused"),
+            decode_sdf_i_packet_unverified(&packet).expect_err("refused"),
         ),
     ]
 }
