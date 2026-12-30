@@ -107,6 +107,7 @@ For releases prior to v1.5.0 (v0.1.0 – v1.3.0), see [CHANGELOG-history.md](CHA
 - `tests/det_math_calls.rs`: `src/` が呼ぶ alice-det-math の関数と `DET_MATH_FUNCTIONS` を両方向で比べる (完全な path / `use` / まとめ・入れ子・名前替えの import) 読めない使い方と、比較 0 件は失敗
 
 ### Changed
+- **Breaking** 意味の識別子 `6730c515…` で書いた保存データは、すべて識別子の不一致として拒否する 対象は `SdfNode::BranchJoin` / `JoinAround` を持つ木だけでなく、その識別子を持つすべての木で、`.asdf` と packet のほか、識別子を書いた text (`.asdf.json`) も含む この 2 つの node はどの release にもまだ入っていない間に保存の形へ長さの欄を足したので、古い形の bytes を新しい形として読み違えないためにこうする バイナリの形では、この判定は中身を decode する前に行う それより前に受け付けていた識別子は今までどおり `VerifiedPrevious` で読める 識別子を書いていない text の扱いは変わらず (`_unverified` の読み手だけが読む)、長さの欄が無ければ 0 と読む 対処: 元の式や text から作り直して保存する 試験 `tests/test_binary_refusal.rs`
 - **Breaking** `compiled::msl::MslError` に variant `Refused(String)` を、`compiled::InstancedGpuRefusal` に variant `NoShader { reason }` を足し、どちらも `#[non_exhaustive]` にした (外の crate で網羅的に `match` する利用側は `_` の arm を足す) shader の文が無い node を持つ木で返り、文面に node の名前が入る
 - `compiled::TranspileError` の文面を `shader emit refused the tree: …` にした 配列の外を読む data read だけでなく、shader の文が無い node (`<node の名前>: no shader text`) でも返るため
 - `docs/node-support.md`: shader の文が無い 7 つの node の `glsl` / `wgsl` / `hlsl` の列は `err` (拒否) と書く (`msl` の列も同じ)

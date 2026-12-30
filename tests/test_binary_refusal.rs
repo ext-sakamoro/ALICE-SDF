@@ -9,7 +9,11 @@
 //! Author: Moroya Sakamoto
 #![cfg(feature = "asdf")]
 
-use alice_sdf::io::{load, load_asdf, load_asdf_unverified, AsdfHeader};
+use alice_sdf::io::{
+    from_json_string, from_json_string_unverified, load, load_asdf, load_asdf_unverified,
+    to_json_string_with_provenance, AsdfHeader,
+};
+use alice_sdf::provenance::Provenance;
 use alice_sdf::types::{SdfNode, SdfTree};
 use alice_sdf::{PREVIOUS_SDF_SEMANTICS_IDS, SDF_SEMANTICS_ID};
 use std::collections::BTreeMap;
@@ -127,6 +131,27 @@ fn a_body_with_fewer_fields_is_refused_before_it_is_decoded() {
             "{route} has to reach the body under this build's identifier: {control}"
         );
     }
+}
+
+/// The text form names its fields, so it could be read; its identifier refuses it all the same.
+#[test]
+fn a_text_stamped_with_fewer_fields_is_refused_too() {
+    let tree = SdfTree::new(SdfNode::sphere(1.0));
+    let old = Provenance::new(fewer_fields());
+    let text = to_json_string_with_provenance(&tree, &old).expect("written");
+    let said = [
+        from_json_string(&text).map(|_| ()),
+        from_json_string_unverified(&text).map(|_| ()),
+    ];
+    for answer in said {
+        let answer = answer.expect_err("refused").to_string();
+        assert!(
+            answer.contains(&format!("stored {FEWER_FIELDS}")),
+            "{answer}"
+        );
+    }
+    let own = to_json_string_with_provenance(&tree, &Provenance::sdf()).expect("written");
+    assert!(from_json_string(&own).is_ok());
 }
 
 #[test]
