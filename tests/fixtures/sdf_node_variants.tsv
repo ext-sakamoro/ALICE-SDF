@@ -138,3 +138,10 @@
 136	SmoothBlend
 137	BellPull
 138	RepeatCells
+139	ProfiledBar
+140	JoinAround
+141	TwistStop
+142	AddByPlace
+143	RotationByHeight
+144	BranchJoin
+145	BentSectionStack

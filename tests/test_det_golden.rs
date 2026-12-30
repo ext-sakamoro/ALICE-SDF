@@ -719,6 +719,18 @@ const GOLDEN: &[(&str, &str)] = &[
         "a7685fbcae1c873d955a68196b4fe1206a144d6aaa9ca63c84bf7f35a0f30a08",
     ),
     (
+        "smooth_blend_quadratic_soft_fifth_union",
+        "3bce7e9cf1531acf549652015343c7a8a204e6910de8378cb12c4a482e9d8614",
+    ),
+    (
+        "smooth_blend_quadratic_soft_fifth_intersection",
+        "dfdc83ffc065db198dbd37a9cbfecbef983dcff176ccd5ce22e3e41c11b8b97b",
+    ),
+    (
+        "smooth_blend_quadratic_soft_fifth_subtract",
+        "3b9992b83a6788f2e6f55df4069fc93581f21e03919f90a378361dff0295ad96",
+    ),
+    (
         "translate",
         "0cc45d8562b4c872bf3ff6e9dba6cc54bb1442c5eb63f37066aba261587e33ef",
     ),

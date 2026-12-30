@@ -17,7 +17,7 @@
 //! # Hex form (earlier `alice-det-math` generations in [`SDF_SEMANTICS_BY_DET_MATH`])
 //!
 //! ```text
-//! 48709ba0b0c8124daf3d5c9030ee05f157a0f4ccf2b315237eb78d02f17dc09b
+//! 6730c5153e197b10d3de648c6e6f52c871f349312aad4f032f804ec184579cf0
 //! ```
 //!
 //! # Fold
@@ -67,7 +67,7 @@ pub const MUL_ADD_RULE: &str = "alice-sdf: Real::mul_add is a * b + c with two r
 pub const SDF_SEMANTICS_PINS: &[(&str, [u8; 32])] = &[
     (
         "golden tests/test_det_golden.rs GOLDEN",
-        hex32("31faa47c59b1c176822df488ea6928134b7bb1c4b901e95ca9d091e017154e85"),
+        hex32("b8ed467eba9cca763ec9001de4f32ff8317f2cf0611df8f053580383cedc64cd"),
     ),
     (
         "tag max / min rule",
@@ -358,11 +358,11 @@ pub const SDF_SEMANTICS_BY_DET_MATH: &[([u8; 32], [u8; 32])] = &[
 
 /// The identifier of what alice-sdf computes, in this build
 ///
-/// Hex: `48709ba0b0c8124daf3d5c9030ee05f157a0f4ccf2b315237eb78d02f17dc09b`, the fold of
+/// Hex: `6730c5153e197b10d3de648c6e6f52c871f349312aad4f032f804ec184579cf0`, the fold of
 /// [`SDF_SEMANTICS_PINS`] and [`DET_MATH_PINS`]. The same value in every build, whatever cargo
 /// features are enabled.
 pub const SDF_SEMANTICS_ID: [u8; 32] =
-    hex32("48709ba0b0c8124daf3d5c9030ee05f157a0f4ccf2b315237eb78d02f17dc09b");
+    hex32("6730c5153e197b10d3de648c6e6f52c871f349312aad4f032f804ec184579cf0");
 
 /// Earlier identifiers whose distances this build still computes to the same bits, newest first
 ///

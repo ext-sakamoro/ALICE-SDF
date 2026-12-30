@@ -3440,7 +3440,7 @@ fn alembic_without_identifier_is_missing_and_a_malformed_archive_unreadable() {
 // paint tool would write it (no identifier), and the heightmap writer's output for it:
 //   heightmap_plain.png    34151b0d0efbd9f7fa65ccc76299d474e00ad48ddfe2b40ecfed7916f0db8098
 //   heightmap_plain.jpg    3b8303187e7a141798d8c3a8c72b26da9795da077b87fcc00856a717afc7dbcd
-//   heightmap_stamped.png  2a2916103a5cf31330f5a3330dec140a1722c6f4e1497a9610b2c459469d1c13
+//   heightmap_stamped.png  8c0b2c0bfa1ca29286728004b0cc7e5f51b8bf76964aaca16b3c78f99be2de1f
 //                          Heightmap::from_image_bytes(plain.png, &HeightmapImageConfig::new(
 //                          40.0, 16.0, 12.0)).to_png(..) (16-bit grey, the identifier in tEXt)
 //   heightmap_stamped_443238e4.png

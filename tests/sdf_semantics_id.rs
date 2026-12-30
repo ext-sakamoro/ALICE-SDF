@@ -18,7 +18,7 @@ const GOLDEN_SOURCE: &str = include_str!("test_det_golden.rs");
 // each alice-det-math function the crate calls folded as its own entry; `443238e4…` is still
 // reproduced (only golden rows and det-math entries were added after it); the repeat_finite fix
 // moved three golden rows, so none before it is, see `ROWS_MOVED_AFTER_D7389231`
-const RECORDED_HEX: &str = "48709ba0b0c8124daf3d5c9030ee05f157a0f4ccf2b315237eb78d02f17dc09b";
+const RECORDED_HEX: &str = "6730c5153e197b10d3de648c6e6f52c871f349312aad4f032f804ec184579cf0";
 
 /// The alice-det-math entry of the generations that folded it whole: its 0.5.2 at 2d01c63f
 /// identifier
