@@ -15,8 +15,8 @@ use alice_sdf::{
 use sha2::{Digest, Sha256};
 
 const GOLDEN_SOURCE: &str = include_str!("test_det_golden.rs");
-// each alice-det-math function the crate calls folded as its own entry; `443238e4…` is
-// still reproduced (the cubic kernel only added rows); the repeat_finite fix moved three golden rows, so
+// each alice-det-math function the crate calls folded as its own entry; `21a604a0…` and `443238e4…`
+// are still reproduced (the two kernels after them only added rows); the repeat_finite fix moved three golden rows, so
 // none before it is, see `ROWS_MOVED_AFTER_D7389231`
 const RECORDED_HEX: &str = "21a604a00787f3f0ffcab9a82a0bf4576bde0a5c4738a301484a804c9b8938cb";
 
@@ -94,6 +94,14 @@ const ROWS_MOVED_AFTER_D7389231: &[(&str, &str)] = &[
         "repeat_finite_offset",
         "acd98d6c0894cd2f19831a1d9f17b577b189850d682115915f4597847698a162",
     ),
+];
+
+/// The golden rows added after `21a604a0…` (and so after every earlier identifier): the quadratic
+/// kernel with a soft end; no row moved, so `21a604a0…` is still reproduced
+const ROWS_ADDED_AFTER_21A604A0: &[&str] = &[
+    "smooth_blend_quadratic_soft_fifth_union",
+    "smooth_blend_quadratic_soft_fifth_intersection",
+    "smooth_blend_quadratic_soft_fifth_subtract",
 ];
 
 /// The golden rows added after `443238e4…` (and so after every earlier identifier): the cubic
@@ -260,6 +268,7 @@ fn the_identifier_is_the_fold_and_every_earlier_row_is_its_whole_det_math_fold()
     for (det_math, id) in SDF_SEMANTICS_BY_DET_MATH {
         let golden = golden_before(
             &[
+                ROWS_ADDED_AFTER_21A604A0,
                 ROWS_ADDED_AFTER_443238E4,
                 ROWS_ADDED_AFTER_DB7FF4A4,
                 ROWS_ADDED_AFTER_DCA9B092,
@@ -307,13 +316,19 @@ fn check_reads_this_identifier_and_refuses_the_earlier_ones() {
         check_sdf_semantics(&SDF_SEMANTICS_ID),
         SemanticsCheck::Verified
     );
-    // `443238e4…` (before the cubic kernel) is still this build's bits (only rows were added); the
-    // repeat_finite fix moved three golden rows, so no identifier before it names them
-    assert_eq!(PREVIOUS_SDF_SEMANTICS_IDS, &[unhex(ID_443238E4)]);
+    // `21a604a0…` (before the quadratic kernel with a soft end) and `443238e4…` (before the cubic
+    // kernel) are still this build's bits (only rows were added); the repeat_finite fix moved three
+    // golden rows, so no identifier before it names them
     assert_eq!(
-        check_sdf_semantics(&unhex(ID_443238E4)),
-        SemanticsCheck::VerifiedPrevious(unhex(ID_443238E4))
+        PREVIOUS_SDF_SEMANTICS_IDS,
+        &[unhex(ID_21A604A0), unhex(ID_443238E4)]
     );
+    for id in [ID_21A604A0, ID_443238E4] {
+        assert_eq!(
+            check_sdf_semantics(&unhex(id)),
+            SemanticsCheck::VerifiedPrevious(unhex(id))
+        );
+    }
     // the identifiers earlier releases stamped (6e98f0be with alice-det-math 0.5.2 at 39507d1b,
     // 151079595 with 0.5.1 by 7.0.0, the det-math identifiers 6.0 / 6.1 exposed) are refused
     let mut refused = 0;
@@ -412,6 +427,7 @@ fn the_6e98f0be_identifier_is_rejected_because_exactly_these_windows_moved() {
                 && !ROWS_ADDED_AFTER_DCA9B092.contains(&n.as_str())
                 && !ROWS_ADDED_AFTER_DB7FF4A4.contains(&n.as_str())
                 && !ROWS_ADDED_AFTER_443238E4.contains(&n.as_str())
+                && !ROWS_ADDED_AFTER_21A604A0.contains(&n.as_str())
         })
         .cloned()
         .map(|(n, h)| {
@@ -434,7 +450,8 @@ fn the_6e98f0be_identifier_is_rejected_because_exactly_these_windows_moved() {
             + ROWS_ADDED_AFTER_D2D2F0DF.len()
             + ROWS_ADDED_AFTER_DCA9B092.len()
             + ROWS_ADDED_AFTER_DB7FF4A4.len()
-            + ROWS_ADDED_AFTER_443238E4.len(),
+            + ROWS_ADDED_AFTER_443238E4.len()
+            + ROWS_ADDED_AFTER_21A604A0.len(),
         rows.len(),
         "every window is a row"
     );
@@ -468,25 +485,35 @@ fn the_6e98f0be_identifier_is_rejected_because_exactly_these_windows_moved() {
 
 /// The oracle that shows this build reproduces what an earlier identifier stamped:
 /// `(identifier, test file, test function)`; every identifier in `PREVIOUS_SDF_SEMANTICS_IDS` has one
-const PREVIOUS_ORACLES: &[(&str, &str, &str)] = &[(
-    ID_443238E4,
-    "tests/sdf_semantics_id.rs",
-    "the_443238e4_rows_are_unchanged",
-)];
+const PREVIOUS_ORACLES: &[(&str, &str, &str)] = &[
+    (
+        ID_21A604A0,
+        "tests/sdf_semantics_id.rs",
+        "the_21a604a0_rows_are_unchanged",
+    ),
+    (
+        ID_443238E4,
+        "tests/sdf_semantics_id.rs",
+        "the_443238e4_rows_are_unchanged",
+    ),
+];
 
+const ID_21A604A0: &str = "21a604a00787f3f0ffcab9a82a0bf4576bde0a5c4738a301484a804c9b8938cb";
 const ID_443238E4: &str = "443238e4a561285522719dad6a7cec11e988f39406108593c375cd5762cb133d";
 
-/// `443238e4…` (after the repeat_finite fix, before the cubic kernel) is still this build: the golden
-/// table without `ROWS_ADDED_AFTER_443238E4`, every other row as it is now, hashes to its golden pin,
-/// and that pin folds with this build's rule and det-math entries to it. A row of that build that
-/// moved, or a row added without being listed, fails here
-#[test]
-fn the_443238e4_rows_are_unchanged() {
+/// The golden table without the rows in `added`, every other row as it is now, hashes to
+/// `golden_then`, and that pin folds with this build's rule and det-math entries to `id`. A row of
+/// that build that moved, or a row added without being listed, fails here
+fn rows_are_unchanged(id: &str, golden_then: &str, added: &[&[&str]]) {
     let mut rows = golden_rows();
     let all = rows.len();
-    rows.retain(|(n, _)| !ROWS_ADDED_AFTER_443238E4.contains(&n.as_str()));
-    assert_eq!(rows.len() + ROWS_ADDED_AFTER_443238E4.len(), all);
-    println!("golden rows of 443238e4: {} compared", rows.len());
+    let is_added = |n: &str| added.iter().any(|names| names.contains(&n));
+    rows.retain(|(n, _)| !is_added(n.as_str()));
+    assert_eq!(
+        rows.len() + added.iter().map(|names| names.len()).sum::<usize>(),
+        all
+    );
+    println!("golden rows of {}: {} compared", &id[..8], rows.len());
     assert!(rows.len() >= 100, "{}", rows.len());
     let pin_of = |rows: &[(String, String)]| {
         let mut rows = rows.to_vec();
@@ -505,11 +532,8 @@ fn the_443238e4_rows_are_unchanged() {
         hex(&fold_owned(&entries))
     };
     let golden = pin_of(&rows);
-    assert_eq!(
-        hex(&golden),
-        "dac26797b8e948882ae85036ba6dcd0c8596d50d61907915af9e917b3bc4cf7f"
-    );
-    assert_eq!(identifier(golden), ID_443238E4);
+    assert_eq!(hex(&golden), golden_then);
+    assert_eq!(identifier(golden), id);
     // the comparison sees every row: one hex digit of any of them changed is another identifier
     for i in 0..rows.len() {
         let mut moved = rows.clone();
@@ -519,24 +543,44 @@ fn the_443238e4_rows_are_unchanged() {
             "0"
         };
         moved[i].1.replace_range(..1, first);
-        assert_ne!(identifier(pin_of(&moved)), ID_443238E4, "{}", moved[i].0);
+        assert_ne!(identifier(pin_of(&moved)), id, "{}", moved[i].0);
     }
     assert_eq!(
-        check_sdf_semantics(&unhex(ID_443238E4)),
-        SemanticsCheck::VerifiedPrevious(unhex(ID_443238E4))
+        check_sdf_semantics(&unhex(id)),
+        SemanticsCheck::VerifiedPrevious(unhex(id))
+    );
+}
+
+/// `21a604a0…` (after the cubic kernel, before the quadratic one with a soft end) is still this build
+#[test]
+fn the_21a604a0_rows_are_unchanged() {
+    rows_are_unchanged(
+        ID_21A604A0,
+        "31faa47c59b1c176822df488ea6928134b7bb1c4b901e95ca9d091e017154e85",
+        &[ROWS_ADDED_AFTER_21A604A0],
+    );
+}
+
+/// `443238e4…` (after the repeat_finite fix, before the cubic kernel) is still this build
+#[test]
+fn the_443238e4_rows_are_unchanged() {
+    rows_are_unchanged(
+        ID_443238E4,
+        "dac26797b8e948882ae85036ba6dcd0c8596d50d61907915af9e917b3bc4cf7f",
+        &[ROWS_ADDED_AFTER_21A604A0, ROWS_ADDED_AFTER_443238E4],
     );
 }
 
 const ID_D7389231: &str = "d7389231c17a0dade9a46c5610ed9911ab97b725dfdbc0d8b9d33c3e2113974c";
 
 /// `d7389231…` (after the cell repetition, before the repeat_finite fix) is refused, and the reason
-/// is exactly the three repeat_finite rows: the table without `ROWS_ADDED_AFTER_443238E4` and with
+/// is exactly the three repeat_finite rows: the table without `ROWS_ADDED_AFTER_21A604A0` and `ROWS_ADDED_AFTER_443238E4` and with
 /// `ROWS_MOVED_AFTER_D7389231` back at their old hashes (`golden_before` puts them back) is that build's golden pin, which folds with this
 /// build's rule and det-math entries to it. Any other moved row, or a moved row not listed, fails
 /// here
 #[test]
 fn the_d7389231_identifier_is_refused_because_exactly_the_repeat_finite_rows_moved() {
-    let golden = golden_before(&[ROWS_ADDED_AFTER_443238E4], &[]);
+    let golden = golden_before(&[ROWS_ADDED_AFTER_21A604A0, ROWS_ADDED_AFTER_443238E4], &[]);
     let entries: Vec<(String, [u8; 32])> = all_entries()
         .into_iter()
         .map(|(n, d)| {
@@ -564,7 +608,14 @@ const ID_DB7FF4A4: &str = "db7ff4a4b7daf3f242f353fc7af2c448832e8625c19f2522561d3
 /// without being listed, fails here
 #[test]
 fn the_db7ff4a4_identifier_was_these_rows_and_is_refused() {
-    let golden = golden_before(&[ROWS_ADDED_AFTER_443238E4, ROWS_ADDED_AFTER_DB7FF4A4], &[]);
+    let golden = golden_before(
+        &[
+            ROWS_ADDED_AFTER_21A604A0,
+            ROWS_ADDED_AFTER_443238E4,
+            ROWS_ADDED_AFTER_DB7FF4A4,
+        ],
+        &[],
+    );
     assert_eq!(
         hex(&golden),
         "08621647ba1fa80888533c53e4b012c40a52180962e9d2d98cf08801c1106344"
@@ -597,6 +648,7 @@ const ID_DCA9B092: &str = "dca9b09275b952e2e45ab7cd9426cd99f86e3cc65a16ffc2ffd76
 fn the_dca9b092_identifier_was_these_rows_and_is_refused() {
     let golden = golden_before(
         &[
+            ROWS_ADDED_AFTER_21A604A0,
             ROWS_ADDED_AFTER_443238E4,
             ROWS_ADDED_AFTER_DB7FF4A4,
             ROWS_ADDED_AFTER_DCA9B092,
@@ -634,6 +686,7 @@ const ID_72277BD6: &str = "72277bd65112b8f7faa5884d6f12dfd507d6f891d4cdc4c12ff06
 fn the_72277bd6_identifier_was_these_rows_and_is_refused() {
     let golden = golden_before(
         &[
+            ROWS_ADDED_AFTER_21A604A0,
             ROWS_ADDED_AFTER_443238E4,
             ROWS_ADDED_AFTER_DB7FF4A4,
             ROWS_ADDED_AFTER_DCA9B092,
@@ -673,6 +726,7 @@ const ID_0F6FFC20: &str = "0f6ffc20efe7737c4cfbb95d35e74c62edd16c1c0d562faf35a2a
 fn the_0f6ffc20_identifier_was_these_rows_and_is_refused() {
     let golden = golden_before(
         &[
+            ROWS_ADDED_AFTER_21A604A0,
             ROWS_ADDED_AFTER_443238E4,
             ROWS_ADDED_AFTER_DB7FF4A4,
             ROWS_ADDED_AFTER_DCA9B092,
@@ -713,6 +767,7 @@ const ID_0F6C58D0: &str = "0f6c58d0244a39c92712977c7cdbd2282e5c13d3cbd435f57189f
 fn the_0f6c58d0_identifier_was_this_golden_and_is_refused() {
     let golden = golden_before(
         &[
+            ROWS_ADDED_AFTER_21A604A0,
             ROWS_ADDED_AFTER_443238E4,
             ROWS_ADDED_AFTER_DB7FF4A4,
             ROWS_ADDED_AFTER_DCA9B092,
@@ -743,6 +798,7 @@ const AD04549C: &str = "ad04549c331ec33377ef1d4419c0c6756cef6a852520e470a53f6422
 fn the_ad04549c_identifier_was_these_rows_and_is_refused() {
     let golden = golden_before(
         &[
+            ROWS_ADDED_AFTER_21A604A0,
             ROWS_ADDED_AFTER_443238E4,
             ROWS_ADDED_AFTER_DB7FF4A4,
             ROWS_ADDED_AFTER_DCA9B092,
@@ -775,6 +831,7 @@ const ID_D2D2F0DF: &str = "d2d2f0df6d15b8a1ecc092d47c5c86813767e0c44be2f447fff1e
 fn the_d2d2f0df_identifier_is_refused_because_exactly_the_heightmap_row_moved() {
     let golden = golden_before(
         &[
+            ROWS_ADDED_AFTER_21A604A0,
             ROWS_ADDED_AFTER_443238E4,
             ROWS_ADDED_AFTER_DB7FF4A4,
             ROWS_ADDED_AFTER_DCA9B092,

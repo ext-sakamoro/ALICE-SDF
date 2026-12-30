@@ -97,6 +97,7 @@ For releases prior to v1.5.0 (v0.1.0 – v1.3.0), see [CHANGELOG-history.md](CHA
 - `MeshBvh::closest_triangle(point) -> Option<(usize, Vec3, Vec3)>`: 最寄りの三角形の入力の index (`indices` の 3 個ずつの位置)・重心座標・点を返す 点は `closest_point` と同じ bits、同じ距離の三角形は index の小さい方、空の mesh と有限でない点は `None` 面積 0 の三角形は 3 辺の最寄り `BvhTriangle::closest_point_barycentric` も公開した (`BvhTriangle::closest_point` の bits は変わらない)
 
 ### Changed
+- `SDF_SEMANTICS_ID` を `21a604a0…` から新しくした (golden の表に、端を滑らかにした 2 次の核 `SmoothKernel::QuadraticSoftFifth` の 3 行を足しただけで、既存の行の bits は同じ) `21a604a0…` と `443238e4…` を刻んだ file はそのまま読め、`VerifiedPrevious` と報告される 試験 `tests/sdf_semantics_id.rs` の `the_21a604a0_rows_are_unchanged`
 - `SDF_SEMANTICS_ID` を `443238e4…` から `21a604a0…` にした (golden の表に 3 次の核の 3 行を足しただけで、既存の行の bits は同じ) `443238e4…` を刻んだ file はそのまま読め、`Verified` / `Current` でなく `VerifiedPrevious` と報告される 書き直した file は新しい識別子を持ち、この変更より前の版はそれを拒否する
 - 依存: alice-physics の要求を `>=6, <8` から `>=6, <9` にする Cargo.lock は alice-physics 6.0.0 のまま動かさない
 - 依存: alice-physics の要求を `6` から `>=6, <8` に広げ、6 と 7 の両方を受ける Cargo.lock は 6.0.0 のまま動かさない
