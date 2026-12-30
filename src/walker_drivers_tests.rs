@@ -357,6 +357,7 @@ fn a_join_of_three_takes_each_childs_bound_in_its_place() {
     let side = |x: f32, width: f32, amount: f32| BranchSide {
         point: Vec3::new(x, 0.0, 0.0),
         width,
+        extra: 0.0,
         fade: span(0.5, 1.0),
         forward: Vec3::Z,
         front: span(0.0, 0.3),
@@ -374,6 +375,7 @@ fn a_join_of_three_takes_each_childs_bound_in_its_place() {
         sides: [side(0.3, 0.1, 0.01), side(-0.3, 0.2, 0.03)],
         cleft: BranchCleft {
             width: 0.1,
+            extra: 0.0,
             full: 0.05,
             soften: 0.001,
             turn: 0.5,

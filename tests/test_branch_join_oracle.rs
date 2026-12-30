@@ -6,6 +6,7 @@
 //! - its swell `u = H 16 x²(1 − x)² (1 − S(min(T, B)/skin)) S(turned) (1 − S(far'))`, `x = |T − B|/reach`
 //! - the cleft: `x_s = max(T − L_s, 0)`, `h = x₁x₂/(x₁ + x₂ + soften)`,
 //!   `kc = K C(1, h/full; turn) (1 − S(C(ρ₁, ρ₂; meet) far''))`
+//! - a side's or the cleft's `extra` `Z`: `k + Z` for `k`, `kc + Z` for `kc`
 //! - value `C(L₁, L₂; kc) − C(u₁ + u₂, cap; 3 cap/4)`, `cap` the larger of the two amounts
 //!
 //! Author: Moroya Sakamoto
@@ -77,11 +78,20 @@ struct Parts {
     join: [f64; 2],
     swell: [f64; 2],
     cleft: f64,
+    /// `kc`, before anything is added to it
+    width: f64,
     /// `h / full`
     share: f64,
+    /// `|L₁ − L₂|`
+    apart: f64,
 }
 
 fn law(j: &BranchJoin, p: DVec3) -> (f64, Parts) {
+    law_with(j, [0.0; 3], p)
+}
+
+/// The law with a length added to the width of side 0, of side 1 and of the cleft.
+fn law_with(j: &BranchJoin, extra: [f64; 3], p: DVec3) -> (f64, Parts) {
     let trunk = capsule_law(TRUNK, p);
     let branch = [capsule_law(LEFT, p), capsule_law(RIGHT, p)];
     let mut parts = Parts::default();
@@ -94,7 +104,7 @@ fn law(j: &BranchJoin, p: DVec3) -> (f64, Parts) {
         let k = f64::from(side.width)
             * (1.0 - along(side.fade, rho[s]))
             * (1.0 - f64::from(side.cut) * front);
-        joined[s] = cubic(trunk, branch[s], k);
+        joined[s] = cubic(trunk, branch[s], k + extra[s]);
         parts.join[s] = trunk.min(branch[s]) - joined[s];
         gone[s] = (trunk - joined[s]).max(0.0);
         let w = &side.swell;
@@ -116,7 +126,9 @@ fn law(j: &BranchJoin, p: DVec3) -> (f64, Parts) {
     let kc = f64::from(c.width)
         * cubic(1.0, parts.share, f64::from(c.turn))
         * (1.0 - along(c.fade, near));
-    let v = cubic(joined[0], joined[1], kc);
+    parts.width = kc;
+    parts.apart = (joined[0] - joined[1]).abs();
+    let v = cubic(joined[0], joined[1], kc + extra[2]);
     parts.cleft = joined[0].min(joined[1]) - v;
     let cap = f64::from(j.sides[0].swell.amount.max(j.sides[1].swell.amount));
     let out = if cap > 0.0 {
@@ -131,6 +143,7 @@ fn sample(g: &mut Lcg) -> BranchJoin {
     let mut side = |x: f32| BranchSide {
         point: Vec3::new(x, 0.1, 0.0),
         width: g.range(0.3, 0.8),
+        extra: 0.0,
         fade: BranchFade {
             from: g.range(0.6, 1.0),
             to: g.range(1.4, 2.2),
@@ -161,6 +174,7 @@ fn sample(g: &mut Lcg) -> BranchJoin {
         sides,
         cleft: BranchCleft {
             width: g.range(0.1, 0.4),
+            extra: 0.0,
             full: g.range(0.02, 0.1),
             soften: 0.001,
             turn: g.range(0.05, 0.6),
@@ -327,6 +341,7 @@ fn the_share_becomes_full_without_a_corner() {
     let mut j = sample(&mut g);
     j.cleft = BranchCleft {
         width: 0.4,
+        extra: 0.0,
         full: 0.02,
         soften: 0.001,
         turn: 0.5,
@@ -649,4 +664,357 @@ fn a_deep_tree_of_joins_gives_the_same_values() {
         compared += 1;
     }
     assert_eq!(compared, 500);
+}
+
+/// The join with a length added to the widths of side 0, of side 1 and of the cleft.
+fn longer(j: &BranchJoin, extra: [f32; 3]) -> BranchJoin {
+    let mut j = j.clone();
+    (j.sides[0].extra, j.sides[1].extra, j.cleft.extra) = (extra[0], extra[1], extra[2]);
+    j
+}
+
+/// Two flat sides whose normals differ by `turn` degrees, the trunk far off, so that both have gone into
+/// it all the way. `open`: the cleft's own width there, its fade not begun; `None`: its fade has ended.
+fn shallow(turn: f64, open: Option<f32>, extra: f32) -> SdfNode {
+    let half = 0.5 * turn.to_radians();
+    let side = |s: f64| {
+        SdfNode::plane(
+            Vec3::new((-s * half.sin()) as f32, half.cos() as f32, 0.0),
+            0.0,
+        )
+    };
+    let mut j = sample(&mut Lcg(67));
+    for s in &mut j.sides {
+        s.width = 0.0;
+        s.swell.amount = 0.0;
+        s.point = Vec3::new(0.0, if open.is_some() { 0.0 } else { 100.0 }, 0.0);
+    }
+    j.cleft.width = open.unwrap_or(0.4);
+    j.cleft.fade = BranchFade {
+        from: 10.0,
+        to: 20.0,
+    };
+    let trunk = SdfNode::sphere(1.0).translate(0.0, 1000.0, 0.0);
+    let j = longer(&j, [0.0, 0.0, extra]);
+    SdfNode::branch_join(trunk, side(1.0), side(-1.0), j).expect("a join in range")
+}
+
+/// The turn of the skin between `s` to one side of the crease and `s` to the other, in degrees, read from
+/// values over `2 h`.
+fn turn_read(node: &SdfNode, s: f64, height: f64, h: f64) -> f64 {
+    let v = |x: f64, y: f64| f64::from(eval(node, DVec3::new(x, y, 0.0).as_vec3()));
+    let lean =
+        |x: f64| (v(x + h, height) - v(x - h, height)).atan2(v(x, height + h) - v(x, height - h));
+    (lean(-s) - lean(s)).to_degrees()
+}
+
+/// oracle: two planes joined over a width `W` have the slope `tan(θ/2) (1 − (1 − 2 s sin(θ/2)/W)²)` at `s`
+/// beside the crease, `tan(θ/2)` from `W/(2 sin(θ/2))` on. With the cleft closed, `W` is the added length `Z`;
+/// where the fade leaves `2 Z`, it is `3 Z`, not the larger of the two.
+#[test]
+fn a_closed_cleft_leaves_no_corner_where_a_length_is_added() {
+    const TURN: f64 = 0.8;
+    let half = 0.5 * TURN.to_radians();
+    let h = 1.0 / 64.0;
+    let (mut inside, mut past) = (0, 0);
+    for z in [1.0_f32 / 128.0, 1.0 / 64.0, 1.0 / 32.0] {
+        for (open, s) in [None, Some(2.0 * z)]
+            .into_iter()
+            .flat_map(|open| [0.125, 0.5, 4.0].map(|s| (open, s)))
+        {
+            let node = shallow(TURN, open, z);
+            let width = f64::from(z) + open.map_or(0.0, f64::from);
+            let end = width / (2.0 * half.sin());
+            let left = (1.0 - s / end).max(0.0);
+            let want = 2.0 * (half.tan() * (1.0 - left * left)).atan().to_degrees();
+            // A value is off by less than 8 units of 2^-24 of the place's size; four of them over 2 h, for
+            // both sides. The slope over 2 h is the one in the middle, as it is linear or constant there.
+            let off = (2.0 * 4.0 * 8.0 * 2.0_f64.powi(-24) * (1.0 + s) / (2.0 * h)).to_degrees();
+            assert!(
+                off < 0.1 * TURN,
+                "the tolerance must not hide the corner: {off}"
+            );
+            let got = turn_read(&node, s, 0.0, h);
+            assert!(
+                (got - want).abs() <= off,
+                "open {open:?} z {z} s {s}: {got} for {want}, off {off}"
+            );
+            if s < end {
+                inside += 1;
+            } else {
+                past += 1;
+            }
+            // Closed and nothing added: the whole turn at once.
+            let bare = turn_read(&shallow(TURN, None, 0.0), s, 0.0, h);
+            assert!((bare - TURN).abs() <= off, "s {s}: {bare}");
+        }
+    }
+    assert!(inside >= 3 && past >= 3, "{inside} {past}");
+}
+
+/// A place near the crease between the two sides, `|L₁ − L₂|` small: halved along x between two places of
+/// opposite sign, then moved by up to `off`. `None` where the sides don't change over.
+fn near_the_crease(g: &mut Lcg, j: &BranchJoin, extra: [f64; 3], off: f32) -> Option<Vec3> {
+    let at = Vec3::new(0.0, g.range(-1.7, 1.0), g.range(-1.2, 1.2));
+    let lead = |x: f64| {
+        let p = DVec3::new(x, f64::from(at.y), f64::from(at.z));
+        let trunk = capsule_law(TRUNK, p);
+        let side = |s: usize, limb| {
+            let side = &j.sides[s];
+            let q = p - side.point.as_dvec3();
+            let front = along(side.front, q.dot(side.forward.as_dvec3().normalize()));
+            let k = f64::from(side.width)
+                * (1.0 - along(side.fade, q.length()))
+                * (1.0 - f64::from(side.cut) * front);
+            cubic(trunk, capsule_law(limb, p), k + extra[s])
+        };
+        side(0, LEFT) - side(1, RIGHT)
+    };
+    let (mut lo, mut hi) = (-1.0, 1.0);
+    if lead(lo) <= 0.0 || lead(hi) >= 0.0 {
+        return None;
+    }
+    for _ in 0..40 {
+        let mid = 0.5 * (lo + hi);
+        if lead(mid) > 0.0 {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    Some(at + Vec3::X * lo as f32 + g.place(off))
+}
+
+/// The value with all three lengths added, in three zones of the cleft's own width: closed, narrower than
+/// what is added, wider. A closed cleft shows what is added only where the two sides differ by less.
+#[test]
+fn a_length_is_added_to_every_width() {
+    let mut g = Lcg(71);
+    let (mut zones, mut moved) = ([0_u32; 3], [0_u32; 3]);
+    for _ in 0..40 {
+        let j = sample(&mut g);
+        let extra = [g.range(0.01, 0.1), g.range(0.01, 0.1), g.range(0.01, 0.1)];
+        let node = node(&longer(&j, extra));
+        let extra = extra.map(f64::from);
+        for i in 0..1500 {
+            let crease = if i % 3 == 2 {
+                near_the_crease(&mut g, &j, extra, 0.02)
+            } else {
+                None
+            };
+            let p = crease.unwrap_or_else(|| somewhere(&mut g, i));
+            let (want, parts) = law_with(&j, extra, p.as_dvec3());
+            let got = f64::from(eval(&node, p));
+            assert!((got - want).abs() < 4e-6, "{p}: {got} for {want}");
+            let zone = if parts.width <= 0.0 {
+                if parts.apart >= extra[2] {
+                    continue;
+                }
+                0
+            } else if parts.width < extra[2] {
+                1
+            } else {
+                2
+            };
+            zones[zone] += 1;
+            for (k, n) in moved.iter_mut().enumerate() {
+                let mut without = extra;
+                without[k] = 0.0;
+                *n += u32::from((law_with(&j, without, p.as_dvec3()).0 - want).abs() > 1e-4);
+            }
+        }
+    }
+    assert!(zones.iter().all(|&n| n >= 1000), "{zones:?}");
+    assert!(moved.iter().all(|&n| n >= 100), "{moved:?}");
+}
+
+/// A text without the number is a join with nothing added, bit for bit; one with it keeps it.
+#[test]
+fn a_text_without_an_added_length_adds_nothing() {
+    use alice_sdf::io::{from_json_string, to_json_string};
+    use alice_sdf::types::SdfTree;
+    let mut g = Lcg(73);
+    let mut read = [0; 2];
+    for _ in 0..20 {
+        let j = sample(&mut g);
+        let old = to_json_string(&SdfTree::new(node(&j))).expect("written");
+        let bare: String = old.lines().filter(|l| !l.contains("\"extra\"")).collect();
+        assert_eq!(old.matches("\"extra\"").count(), 3, "one for each width");
+        assert!(!bare.contains("extra"));
+        let kept = SdfTree::new(node(&longer(&j, [0.03, 0.05, 0.07])));
+        let again = from_json_string(&to_json_string(&kept).expect("written")).expect("read");
+        let bare = from_json_string(&bare).expect("read");
+        for i in 0..500 {
+            let p = somewhere(&mut g, i);
+            let (a, b) = (eval(&node(&j), p), eval(&kept.root, p));
+            assert_eq!(a.to_bits(), eval(&bare.root, p).to_bits(), "{p}");
+            assert_eq!(b.to_bits(), eval(&again.root, p).to_bits(), "{p}");
+            read[0] += 1;
+            read[1] += usize::from(a.to_bits() != b.to_bits());
+        }
+    }
+    assert!(read[0] == 10_000 && read[1] >= 1000, "{read:?}");
+}
+
+/// A length that is not finite, below 0 or too small to be a normal number is refused by name, whichever
+/// width it is for, and so is one whose sum with the width is not finite.
+#[test]
+fn an_added_length_out_of_range_is_refused() {
+    let good = sample(&mut Lcg(79));
+    let refused = |j: BranchJoin| {
+        SdfNode::branch_join(capsule(TRUNK), capsule(LEFT), capsule(RIGHT), j).err()
+    };
+    let bads = [
+        -0.01,
+        -1e-40,
+        1e-40,
+        f32::NAN,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+    ];
+    for k in 0..3 {
+        for bad in bads {
+            let mut extra = [0.0; 3];
+            extra[k] = bad;
+            let said = refused(longer(&good, extra));
+            assert_eq!(said, Some(BranchJoinError::Added), "{k} {bad}");
+        }
+        let mut most = [0.0; 3];
+        most[k] = f32::MAX;
+        let mut wide = longer(&good, most);
+        (wide.sides[0].width, wide.sides[1].width, wide.cleft.width) =
+            (f32::MAX, f32::MAX, f32::MAX);
+        assert_eq!(refused(wide), Some(BranchJoinError::Added), "{k}");
+    }
+    assert_eq!(refused(longer(&good, [-0.0, f32::MIN_POSITIVE, 0.0])), None);
+}
+
+/// Boxes and the slope bound with lengths added: no value outside its box, no difference quotient above the
+/// bound, and the boxes read the added length where the cleft is closed.
+#[test]
+fn boxes_and_slope_hold_with_added_lengths() {
+    use alice_sdf::interval::{eval_interval, eval_lipschitz, Vec3Interval};
+    let mut g = Lcg(83);
+    let (mut read, mut below) = (0, 0);
+    for _ in 0..40 {
+        let j = sample(&mut g);
+        let extra = [g.range(0.05, 0.3), g.range(0.05, 0.3), g.range(0.05, 0.3)];
+        let (long, short) = (node(&longer(&j, extra)), node(&j));
+        let bound = eval_lipschitz(&long);
+        assert_eq!(bound.to_bits(), eval_lipschitz(&short).to_bits());
+        for i in 0..200 {
+            let (p, r) = (somewhere(&mut g, i), g.range(0.001, 0.1));
+            let around = Vec3Interval::from_bounds(p - Vec3::splat(r), p + Vec3::splat(r));
+            let (with, without) = (eval_interval(&long, around), eval_interval(&short, around));
+            for _ in 0..8 {
+                let (a, b) = (p + g.place(1.0) * r, p + g.place(1.0) * r);
+                let (va, vb) = (eval(&long, a), eval(&long, b));
+                assert!(with.lo <= va && va <= with.hi, "{a}: {va} outside {with:?}");
+                // two values, each off by a few units in the last place of what they are made of
+                let most = bound * a.distance(b) + 8e-7;
+                assert!((va - vb).abs() <= most, "{a} {b}: {va} {vb}, bound {bound}");
+                read += 1;
+                below += usize::from(va < without.lo);
+            }
+        }
+    }
+    assert!(read == 64_000 && below >= 100, "{read} {below}");
+}
+
+/// oracle: along +x both sides rise by 1 and the cleft's width falls by the fade. With the sides equal the
+/// value is `x − (kc + Z)/6`, so it rises by `1 + K S'/6`; in the middle of the fade `S' = 1.5/(to − from)`.
+/// The bound has to hold there and at least nine tenths of its share for the cleft have to be reached.
+#[test]
+fn the_slope_bound_is_nearly_reached_with_an_added_length() {
+    let (wide, from, to) = (0.2_f32, 0.5_f32, 0.6_f32);
+    let mut j = sample(&mut Lcg(89));
+    for s in &mut j.sides {
+        s.width = 0.0;
+        s.swell.amount = 0.0;
+        s.point = Vec3::ZERO;
+    }
+    // the share stays full: both sides have gone some 500 into the trunk
+    (j.cleft.width, j.cleft.full, j.cleft.turn, j.cleft.meet) = (wide, 100.0, 0.05, 0.0);
+    j.cleft.fade = BranchFade { from, to };
+    let j = longer(&j, [0.0, 0.0, 0.5 * wide]);
+    let side = SdfNode::plane(Vec3::X, 0.0);
+    let trunk = SdfNode::sphere(1.0).translate(-1000.0, 0.0, 0.0);
+    let node = SdfNode::branch_join(trunk, side.clone(), side, j).expect("a join in range");
+    let bound = f64::from(eval_lipschitz(&node));
+    let (h, mut most, mut read) = (1.0_f32 / 256.0, 0.0_f64, 0);
+    for i in 0..=64 {
+        let x = 0.45 + 0.2 * i as f32 / 64.0;
+        let (a, b) = (Vec3::X * (x - h), Vec3::X * (x + h));
+        let steep = f64::from(eval(&node, b) - eval(&node, a)) / f64::from(b.x - a.x);
+        // two values, each off by less than 8 units of 2^-24
+        assert!(
+            steep <= bound + 16.0 * 2.0_f64.powi(-24) / f64::from(2.0 * h),
+            "{x}: {steep} over {bound}"
+        );
+        most = most.max(steep);
+        read += 1;
+    }
+    let want = 1.0 + f64::from(wide) * 1.5 / f64::from(to - from) / 6.0;
+    assert!(
+        (most - want).abs() < 0.01,
+        "steepest {most}, closed form {want}"
+    );
+    assert!(
+        read == 65 && most - 1.0 >= 0.9 * (bound - 1.0),
+        "{most} of {bound}"
+    );
+}
+
+/// Every route that gives a value for this node, with the lengths added, against the f64 law at places where
+/// the cleft is closed and what is added shows; and with 0, the bits of the join without them.
+#[test]
+fn every_route_adds_the_length_in_a_closed_cleft() {
+    // eighths to and fro: exact, and deep enough to leave the native recursion
+    let deep = |mut n: SdfNode| {
+        for i in 0..600 {
+            let d = if i % 2 == 0 { 0.25 } else { -0.25 };
+            n = n.translate(d, 0.0, 0.0);
+        }
+        n
+    };
+    let point = |n: &SdfNode, p: Vec3| {
+        let v = eval_interval(n, Vec3Interval::from_bounds(p, p));
+        assert!(v.hi - v.lo < 1e-4, "{p}: {v:?}");
+        0.5 * (v.lo + v.hi)
+    };
+    let mut g = Lcg(97);
+    let mut seen = [0_u32; 4];
+    for _ in 0..40 {
+        let j = sample(&mut g);
+        let extra = [g.range(0.01, 0.1), g.range(0.01, 0.1), g.range(0.01, 0.1)];
+        let flat = node(&longer(&j, extra));
+        let (under, twice) = (deep(flat.clone()), flat.clone().scale(2.0));
+        let extra = extra.map(f64::from);
+        let mut without = extra;
+        without[2] = 0.0;
+        for _ in 0..100 {
+            let Some(p) = near_the_crease(&mut g, &j, extra, 0.02) else {
+                continue;
+            };
+            let p = (p * 4096.0).round() / 4096.0;
+            let (want, parts) = law_with(&j, extra, p.as_dvec3());
+            let gain = law_with(&j, without, p.as_dvec3()).0 - want;
+            if parts.width > 0.0 || gain < 1e-3 {
+                continue;
+            }
+            for (n, got) in seen.iter_mut().zip([
+                eval(&flat, p),
+                eval(&under, p),
+                0.5 * eval(&twice, 2.0 * p),
+                point(&flat, p),
+            ]) {
+                assert!(
+                    (f64::from(got) - want).abs() < 5e-5,
+                    "{p}: {got} for {want}"
+                );
+                *n += 1;
+            }
+        }
+    }
+    assert!(seen.iter().all(|&n| n >= 1000), "places per route {seen:?}");
 }

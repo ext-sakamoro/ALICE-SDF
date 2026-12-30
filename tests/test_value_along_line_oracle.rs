@@ -751,6 +751,7 @@ fn an_open_centre_is_refused_by_name() {
             SdfNode::sphere(0.3),
             JoinAroundData {
                 width: 0.1,
+                extra: 0.0,
                 kernel: SmoothKernel::Cubic,
                 fade,
                 least: None,

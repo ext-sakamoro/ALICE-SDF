@@ -435,6 +435,7 @@ fn without_bytecode() -> Vec<(&'static str, SdfNode)> {
     };
     let around = alice_sdf::operations::JoinAroundData {
         width: 0.1,
+        extra: 0.0,
         kernel: alice_sdf::operations::SmoothKernel::Cubic,
         fade,
         least: None,
@@ -444,6 +445,7 @@ fn without_bytecode() -> Vec<(&'static str, SdfNode)> {
     let side = |x| alice_sdf::operations::BranchSide {
         point: Vec3::new(x, 0.0, 0.0),
         width: 0.1,
+        extra: 0.0,
         fade: span(0.5, 1.0),
         forward: Vec3::Z,
         front: span(0.0, 0.3),
@@ -461,6 +463,7 @@ fn without_bytecode() -> Vec<(&'static str, SdfNode)> {
         sides: [side(0.3), side(-0.3)],
         cleft: alice_sdf::operations::BranchCleft {
             width: 0.1,
+            extra: 0.0,
             full: 0.05,
             soften: 0.001,
             turn: 0.5,

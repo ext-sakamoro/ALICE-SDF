@@ -43,6 +43,7 @@ fn joined(swell: Option<f32>) -> SdfNode {
             ball(0.5, 0.6),
             JoinAroundData {
                 width: 0.6,
+                extra: 0.0,
                 kernel: SmoothKernel::Cubic,
                 fade: everywhere(),
                 least: None,
@@ -60,6 +61,7 @@ fn joined(swell: Option<f32>) -> SdfNode {
 fn joined_with_a_least_width() -> SdfNode {
     let join = JoinAroundData {
         width: 0.1,
+        extra: 0.0,
         kernel: SmoothKernel::Cubic,
         fade: everywhere(),
         least: Some(LeastWidth {
@@ -97,6 +99,7 @@ fn branched(amount: f32) -> SdfNode {
     let side = |x| BranchSide {
         point: Vec3::new(x, 0.0, 0.0),
         width: 0.6,
+        extra: 0.0,
         fade: open,
         forward: Vec3::Z,
         front: open,
@@ -121,6 +124,7 @@ fn branched(amount: f32) -> SdfNode {
             sides: [side(0.4), side(-0.4)],
             cleft: BranchCleft {
                 width: 0.5,
+                extra: 0.0,
                 full: 0.05,
                 soften: 0.001,
                 turn: 0.5,

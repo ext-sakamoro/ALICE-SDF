@@ -50,6 +50,7 @@ const fn side(x: f32) -> BranchSide {
     BranchSide {
         point: Vec3::new(x, 0.0, 0.0),
         width: 0.1,
+        extra: 0.0,
         fade: span(0.5, 1.0),
         forward: Vec3::Z,
         front: span(0.0, 0.3),
@@ -139,6 +140,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     let fading = JoinAroundData {
         width: 0.1,
+        extra: 0.0,
         kernel: SmoothKernel::Cubic,
         fade: near,
         least: None,
@@ -164,6 +166,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         sides: [side(0.3), side(-0.3)],
         cleft: BranchCleft {
             width: 0.1,
+            extra: 0.0,
             full: 0.05,
             soften: 0.001,
             turn: 0.5,

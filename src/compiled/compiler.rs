@@ -2343,6 +2343,7 @@ mod tests {
         };
         let around = crate::operations::JoinAroundData {
             width: 0.1,
+            extra: 0.0,
             kernel: crate::operations::SmoothKernel::Cubic,
             fade,
             least: None,
@@ -2352,6 +2353,7 @@ mod tests {
         let side = |x| crate::operations::BranchSide {
             point: Vec3::new(x, 0.0, 0.0),
             width: 0.1,
+            extra: 0.0,
             fade: span(0.5, 1.0),
             forward: Vec3::Z,
             front: span(0.0, 0.3),
@@ -2369,6 +2371,7 @@ mod tests {
             sides: [side(0.3), side(-0.3)],
             cleft: crate::operations::BranchCleft {
                 width: 0.1,
+                extra: 0.0,
                 full: 0.05,
                 soften: 0.001,
                 turn: 0.5,

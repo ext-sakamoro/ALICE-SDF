@@ -1,7 +1,7 @@
 //! Smooth union whose width fades with the place, with an optional swell beside the crease.
 //!
 //! ```text
-//! k = width · F(p)
+//! k = width · F(p) + extra
 //! v = min(a, b) − D(|a − b|, k) − height · 16 u²(1 − u)² · F1 · F2 · …,   u = min(|a − b| / reach, 1)
 //! ```
 //!
@@ -23,12 +23,18 @@
 //! eighths (quartic). With `turn = 0` the width takes
 //! over in one jump of its rate, which leaves a corner in the skin.
 //!
+//! # An added length
+//!
+//! `extra` is added to the fading width, so that the join never closes: two flat sides whose normals differ
+//! by `θ` then meet in a crease of radius `extra cos(θ/2) / (2 sin(θ/2))²` (cubic) where the fade is at its end. A
+//! least width acts on the sum, `k'` of `width · F(p) + extra`, and keeps the last word.
+//!
 //! # Slope
 //!
 //! For children of slope `La` and `Lb`, with `c = 3/16` (quartic) or `1/6` (cubic):
 //! `max(La, Lb) + c · width · f + |height| (3.0793 (La + Lb) / reach + f1 + f2 + …)`, `f` being the slope of
 //! each fade. [`crate::interval::eval_lipschitz`] reports it. The value is not divided by it.
-//! A least width adds nothing: `k'` changes by 0 to 1 times what `k` does.
+//! A least width adds nothing: `k'` changes by 0 to 1 times what `k` does. An added length has no slope.
 //!
 //! Author: Moroya Sakamoto
 
@@ -88,6 +94,9 @@ impl LeastWidth {
 pub struct JoinAroundData {
     /// The width where the fade is 1, >= 0
     pub width: f32,
+    /// A length added to the width after its fade, >= 0 (0: the join closes where the fade ends)
+    #[serde(default)]
+    pub extra: f32,
     /// The kernel: quartic or cubic
     pub kernel: SmoothKernel,
     /// How the width fades with the place
@@ -103,6 +112,9 @@ pub struct JoinAroundData {
 pub enum JoinAroundError {
     /// The width is negative or not finite
     Width,
+    /// The length added to the width is not finite, below 0 or too small to be a normal number, or the sum of
+    /// the two is not finite
+    Added,
     /// The least width is not above 0, its turn is below 0, or the widest join they give is not finite
     LeastWidth,
     /// The kernel is neither quartic nor cubic: no slope bound is derived for it
@@ -119,6 +131,7 @@ impl std::fmt::Display for JoinAroundError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Width => f.write_str("join around: the width must be finite and at least 0"),
+            Self::Added => f.write_str("join around: the length added to the width must be 0 or a normal number above it, and the sum finite"),
             Self::LeastWidth => {
                 f.write_str("join around: the least width must be above 0, its turn at least 0 and their sum finite")
             }
@@ -190,6 +203,10 @@ impl JoinAround {
         if !data.width.is_finite() || data.width < 0.0 {
             return Err(E::Width);
         }
+        let normal = data.extra == 0.0 || data.extra >= f32::MIN_POSITIVE;
+        if !(normal && (data.width + data.extra).is_finite()) {
+            return Err(E::Added);
+        }
         if !matches!(data.kernel, SmoothKernel::Quartic | SmoothKernel::Cubic) {
             return Err(E::Kernel);
         }
@@ -213,7 +230,7 @@ impl JoinAround {
             }
         };
         let law = Self { data, fade, swell };
-        if !law.width(law.data.width).is_finite() {
+        if !law.width(law.data.width + law.data.extra).is_finite() {
             return Err(E::LeastWidth);
         }
         Ok(law)
@@ -229,7 +246,7 @@ impl JoinAround {
         self.data.swell.as_ref().map_or(0.0, |s| s.height)
     }
 
-    /// The width of the join where the fading one is `k`
+    /// The width of the join where the fading one, with the added length, is `k`: the least width comes last
     #[inline]
     fn width(&self, k: f32) -> f32 {
         self.data.least.map_or(k, |l| l.over(k))
@@ -237,7 +254,7 @@ impl JoinAround {
 
     /// How far below the smaller of the two values the join can lie, rounded up
     pub(crate) fn deepest(&self) -> f32 {
-        let widest = self.width(self.data.width) * 1.000_001;
+        let widest = self.width(self.data.width + self.data.extra) * 1.000_001;
         let blend = widest * self.data.kernel.max_deficit_per_width();
         next_up(blend + self.height().law_max(0.0) * 1.000_001)
     }
@@ -248,7 +265,7 @@ impl JoinAround {
     pub fn blend(&self, a: f32, b: f32, p: Vec3) -> f32 {
         let near = a.law_min(b);
         let x = (a - b).abs();
-        let k = self.width(self.data.width * self.fade.at(p, near));
+        let k = self.width(self.data.width * self.fade.at(p, near) + self.data.extra);
         let joined = if k >= f32::MIN_POSITIVE && x < k {
             near - self.data.kernel.deficit_r(x, k)
         } else {
@@ -266,7 +283,10 @@ impl JoinAround {
     /// The range of [`Self::blend`] over a box, from the children's ranges there
     pub(crate) fn over(&self, a: Interval, b: Interval, bounds: Vec3Interval) -> Interval {
         let near = a.min(b);
-        let k = self.fade.over(bounds, near) * self.data.width;
+        let mut k = self.fade.over(bounds, near) * self.data.width;
+        if self.data.extra > 0.0 {
+            k = k + Interval::point(self.data.extra);
+        }
         // the width never falls when the fading one grows; its few operations round
         let widest = match self.data.least {
             None => k.hi,

@@ -4,10 +4,10 @@
 //! `h = max(1 − |a − b|/w, 0)`, the cubic smooth minimum (the plain one where `w` is 0):
 //!
 //! ```text
-//! each side:  k = width (1 − S(far)) (1 − cut S(front)),   L = C(T, B; k)
+//! each side:  k = width (1 − S(far)) (1 − cut S(front)) + extra,   L = C(T, B; k)
 //!             u = amount · 16 x²(1 − x)² (1 − S(min(T, B)/skin)) S(turned) (1 − S(far')),   x = min(|T − B|/reach, 1)
 //!             g = max(T − L, 0)
-//! the cleft:  h = g1 g2 / (g1 + g2 + soften),   kc = K · C(1, h/full; turn) · (1 − S(C(r1, r2; meet)))
+//! the cleft:  h = g1 g2 / (g1 + g2 + soften),   kc = K · C(1, h/full; turn) · (1 − S(C(r1, r2; meet))) + extra
 //! value:      C(L1, L2; kc) − C(u1 + u2, cap; 3 cap/4),   cap the larger of the two amounts
 //! ```
 //!
@@ -18,8 +18,15 @@
 //! # A width of 0
 //!
 //! Where a width is 0 (set so, or because a fade has closed it) the join is the smaller of its two values,
-//! by a branch: nothing is added to a width to keep it above 0, so the value there is the plain union's,
-//! bit for bit.
+//! by a branch, and the value there is the plain union's, bit for bit. Two sides that cross there leave a
+//! corner in the skin.
+//!
+//! # An added length
+//!
+//! `extra` is added to a width after everything that fades it, so that the join never closes. Two flat
+//! sides whose normals differ by `θ` then meet in a crease of radius `extra cos(θ/2) / (2 sin(θ/2))²` where the fade
+//! is at its end: a shallow crossing is rounded, a steep one stays a crease. Wherever the two values are
+//! equal the join lies `extra / 6` lower, also where nothing is joined and both sides are the trunk.
 //!
 //! # Slope
 //!
@@ -27,6 +34,7 @@
 //! With `s(f)` the slope of a fade: `λ = max(LT, LB) + width/6 (s(far) + cut s(front))` for each side,
 //! `|∇g| ≤ LT + λ`, `|∇h| ≤` the larger of the two, `|∇kc| ≤ K (|∇h|/full + s(fade))`, and the value's
 //! slope is at most `max(λ1, λ2) + |∇kc|/6` plus the slopes of the two swells.
+//! An added length has no slope and changes nothing in this.
 //! [`crate::interval::eval_lipschitz`] reports it. The value is not divided by it.
 //!
 //! Author: Moroya Sakamoto
@@ -81,6 +89,9 @@ pub struct BranchSide {
     pub point: Vec3,
     /// The width of the join at it, >= 0
     pub width: f32,
+    /// A length added to the width after its fades, >= 0 (0: the join closes where they end)
+    #[serde(default)]
+    pub extra: f32,
     /// The distance from the point over which the width goes to 0
     pub fade: BranchFade,
     /// The direction that is in front
@@ -98,6 +109,9 @@ pub struct BranchSide {
 pub struct BranchCleft {
     /// Its width where both branches have joined the trunk far enough, >= 0 (0: the smaller of the two)
     pub width: f32,
+    /// A length added to the width after its share and its fade, >= 0 (0: the join closes where they end)
+    #[serde(default)]
+    pub extra: f32,
     /// How far that is, > 0
     pub full: f32,
     /// A length added below the line of the share, > 0
@@ -126,6 +140,9 @@ pub enum BranchJoinError {
     NotFinite,
     /// A width is below 0
     Width,
+    /// The length added to a width is not finite, below 0 or too small to be a normal number, or the sum of
+    /// the two is not finite
+    Added,
     /// The part taken off in front is not in `[0, 1]`
     Cut,
     /// A direction is zero
@@ -149,6 +166,9 @@ impl std::fmt::Display for BranchJoinError {
         f.write_str(match self {
             Self::NotFinite => "branch join: every number must be finite",
             Self::Width => "branch join: a width must be at least 0",
+            Self::Added => {
+                "branch join: the length added to a width must be 0 or a normal number above it, and the sum finite"
+            }
             Self::Cut => "branch join: the cut must lie in [0, 1]",
             Self::Direction => "branch join: a direction must not be zero",
             Self::Fade => "branch join: from and to of a fade must differ",
@@ -283,6 +303,20 @@ struct Joined<V> {
     away: V,
 }
 
+/// Whether the length added to a width is 0 or a normal number above it, and their sum finite
+fn added((width, extra): (f32, f32)) -> bool {
+    (extra == 0.0 || extra >= f32::MIN_POSITIVE) && (width + extra).is_finite()
+}
+
+/// A range of widths with a length added, rounded outwards; the range itself where nothing is added
+fn longer(k: Interval, extra: f32) -> Interval {
+    if extra > 0.0 {
+        k + Interval::point(extra)
+    } else {
+        k
+    }
+}
+
 impl BranchJoinLaw {
     /// Checks the parameters
     ///
@@ -308,6 +342,10 @@ impl BranchJoinLaw {
         }
         if c.width < 0.0 || data.sides.iter().any(|s| s.width < 0.0) {
             return Err(E::Width);
+        }
+        let widths = data.sides.iter().map(|s| (s.width, s.extra));
+        if !widths.chain([(c.width, c.extra)]).all(added) {
+            return Err(E::Added);
         }
         if !(c.full > 0.0 && c.soften > 0.0 && (1.0 / c.full).is_finite()) {
             return Err(E::CleftLength);
@@ -384,7 +422,8 @@ impl BranchJoinLaw {
     /// How far below the smallest of the three values the join can lie, rounded up
     pub(crate) fn deepest(&self) -> f32 {
         let [a, b] = &self.data.sides;
-        let widths = a.width.law_max(b.width) + self.data.cleft.width;
+        let c = &self.data.cleft;
+        let widths = (a.width + a.extra).law_max(b.width + b.extra) + (c.width + c.extra);
         next_up((widths / 6.0 + self.cap) * (1.0 + ROUNDING))
     }
 
@@ -393,7 +432,8 @@ impl BranchJoinLaw {
         let (data, law) = (&self.data.sides[s], &self.sides[s]);
         let q = p - data.point;
         let away = (q.x * q.x + q.y * q.y + q.z * q.z).sqrt();
-        let k = data.width * (1.0 - law.far.at(p, away)) * (1.0 - data.cut * law.front.at(p, 0.0));
+        let k = data.width * (1.0 - law.far.at(p, away)) * (1.0 - data.cut * law.front.at(p, 0.0))
+            + data.extra;
         let over = trunk - branch;
         let swell = if data.swell.amount > 0.0 {
             data.swell.amount
@@ -427,7 +467,7 @@ impl BranchJoinLaw {
         } else {
             0.0
         };
-        let joined = cubic(one.value, two.value, kc);
+        let joined = cubic(one.value, two.value, kc + c.extra);
         if self.cap > 0.0 {
             joined - cubic(one.swell + two.swell, self.cap, 0.75 * self.cap)
         } else {
@@ -445,7 +485,10 @@ impl BranchJoinLaw {
         let (data, law) = (&self.data.sides[s], &self.sides[s]);
         let away = bounds.translate(data.point).length();
         let cut = rest(law.front.over(bounds, Interval::ZERO) * data.cut);
-        let k = rest(law.far.over(bounds, away)) * cut * data.width;
+        let k = longer(
+            rest(law.far.over(bounds, away)) * cut * data.width,
+            data.extra,
+        );
         let over = trunk - branch;
         // it grows with `T − B` and with the width
         let gone = widened(gone(over.lo, k.lo), gone(over.hi, k.hi));
@@ -500,7 +543,7 @@ impl BranchJoinLaw {
         } else {
             Interval::ZERO
         };
-        let joined = cubic_over(one.value, two.value, kc);
+        let joined = cubic_over(one.value, two.value, longer(kc, c.extra));
         if self.cap > 0.0 {
             joined
                 - cubic_over(

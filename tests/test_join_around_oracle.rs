@@ -2,6 +2,7 @@
 //!
 //! oracle (f64, written out here, never the crate's own function), over two balls:
 //! - `k = width · F(|p − c|)`, deficit `k h³/6` (cubic) or `k h³(4 − h)/16` (quartic), `h = 1 − |a − b|/k`
+//! - an added length `e`: `k + e` in place of `k`, before any least width
 //! - with a least width `z`: `k' = max(k, z) + t h³/6`, `h = max(1 − |k − z|/t, 0)`, in place of `k`
 //! - swell `H · 16 u²(1 − u)² · Π F`, `u = |a − b|/reach`
 //! - slope: `max(La, Lb) + c · width · 1.5/|to − from| + H (3.0793 (La + Lb)/reach + Σ 1.5/|to − from|)`
@@ -50,6 +51,7 @@ fn ball(at: DVec3) -> SdfNode {
 const fn plain(kernel: SmoothKernel) -> JoinAroundData {
     JoinAroundData {
         width: 0.5,
+        extra: 0.0,
         kernel,
         fade: Fade {
             of: FadeOf::Distance {
@@ -145,7 +147,7 @@ fn fade(f: &Fade, p: DVec3, value: f64) -> f64 {
 fn law(j: &JoinAroundData, p: DVec3) -> (f64, f64, f64) {
     let (a, b) = (p.distance(LEFT) - RADIUS, p.distance(RIGHT) - RADIUS);
     let (near, x) = (a.min(b), (a - b).abs());
-    let k = f64::from(j.width) * fade(&j.fade, p, near);
+    let k = f64::from(j.width) * fade(&j.fade, p, near) + f64::from(j.extra);
     let k = j.least.map_or(k, |l| widened(k, l));
     let h = if k > 0.0 { (1.0 - x / k).max(0.0) } else { 0.0 };
     let blend = match j.kernel {
@@ -495,4 +497,218 @@ fn a_stored_join_is_read_back_and_checked_again() {
     let broken = negated("turn", join.least.expect("a least width").turn);
     let said = from_json_string(&broken).expect_err("refused").to_string();
     assert!(said.contains("least width"), "{said}");
+}
+
+/// The added length comes in before the least width, which keeps the last word: places where the other order
+/// gives another value are counted.
+#[test]
+fn an_added_length_goes_in_before_the_least_width() {
+    let mut g = Lcg(67);
+    for kernel in [SmoothKernel::Cubic, SmoothKernel::Quartic] {
+        let mut lone = plain(kernel);
+        lone.extra = 0.12;
+        let mut both = held(kernel);
+        both.extra = 0.05;
+        for (name, join, need) in [("no least width", lone, 0), ("a least width", both, 500)] {
+            let tree = node(&join);
+            let (mut closed, mut told) = (0, 0);
+            for i in 0..40_000 {
+                let p = g.place(1.0);
+                let p = if i % 2 == 0 {
+                    Vec3::new(p.x * 0.08, p.y, p.z)
+                } else {
+                    p
+                };
+                let (want, blend, _) = law(&join, p.as_dvec3());
+                let got = f64::from(eval(&tree, p));
+                assert!(
+                    (got - want).abs() < 1e-6,
+                    "{kernel:?} {name} at {p}: {got} vs {want}"
+                );
+                let k = f64::from(join.width) * fade(&join.fade, p.as_dvec3(), 0.0);
+                closed += usize::from(blend > 1e-4 && k == 0.0);
+                // the least width first, the length on top of it
+                if let Some(l) = join.least {
+                    let near = want + blend;
+                    let x = (p.as_dvec3().distance(LEFT) - p.as_dvec3().distance(RIGHT)).abs();
+                    let k = widened(k, l) + f64::from(join.extra);
+                    let h = (1.0 - x / k).max(0.0);
+                    let other = match kernel {
+                        SmoothKernel::Cubic => k * h.powi(3) / 6.0,
+                        _ => k * h.powi(3) * (4.0 - h) / 16.0,
+                    };
+                    told += usize::from((near - other - want).abs() > 1e-5);
+                }
+            }
+            assert!(
+                closed > 1000,
+                "{name}: joined where the fade is 0: {closed}"
+            );
+            assert!(told >= need, "{name}: places that tell the order {told}");
+        }
+    }
+}
+
+/// Boxes with an added length, alone and under a least width; the bound of the slope is the one without it.
+#[test]
+fn boxes_and_slope_hold_with_an_added_length() {
+    let mut g = Lcg(71);
+    let (mut read, mut below) = (0, 0);
+    for kernel in [SmoothKernel::Cubic, SmoothKernel::Quartic] {
+        for (join, extra) in [
+            (plain(kernel), 0.2),
+            (held(kernel), 0.2),
+            (swollen(kernel), 0.1),
+        ] {
+            let long = node(&JoinAroundData {
+                extra,
+                ..join.clone()
+            });
+            let short = node(&join);
+            assert_eq!(
+                eval_lipschitz(&long).to_bits(),
+                eval_lipschitz(&short).to_bits()
+            );
+            for i in 0..2000 {
+                let (p, r) = (g.place(1.0), g.range(0.001, 0.1));
+                let p = if i % 2 == 0 {
+                    Vec3::new(p.x * 0.08, p.y, p.z)
+                } else {
+                    p
+                };
+                let around = Vec3Interval::from_bounds(p - Vec3::splat(r), p + Vec3::splat(r));
+                let (with, without) = (eval_interval(&long, around), eval_interval(&short, around));
+                for _ in 0..8 {
+                    let q = p + g.place(1.0) * r;
+                    let v = eval(&long, q);
+                    assert!(with.lo <= v && v <= with.hi, "{q}: {v} outside {with:?}");
+                    read += 1;
+                    below += usize::from(v < without.lo);
+                }
+            }
+        }
+    }
+    assert!(read == 96_000 && below >= 100, "{read} {below}");
+}
+
+#[test]
+fn an_added_length_out_of_range_is_refused_by_name() {
+    let join = |width: f32, extra: f32| {
+        let data = JoinAroundData {
+            width,
+            extra,
+            ..held(SmoothKernel::Cubic)
+        };
+        ball(LEFT).join_around(ball(RIGHT), data).err()
+    };
+    for bad in [
+        -0.01,
+        -1e-40,
+        1e-40,
+        f32::NAN,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+    ] {
+        assert_eq!(join(0.5, bad), Some(JoinAroundError::Added), "{bad}");
+    }
+    assert_eq!(join(f32::MAX, f32::MAX), Some(JoinAroundError::Added));
+    for good in [0.0, -0.0, f32::MIN_POSITIVE, 0.3] {
+        assert_eq!(join(0.5, good), None, "{good}");
+    }
+}
+
+/// Every route that gives a value for this node, with a length added, against the f64 law at places where the
+/// fade has closed the join and what is added shows; and with nothing added, the plain smaller value's bits.
+#[test]
+fn every_route_adds_the_length_where_the_join_is_closed() {
+    // quarters to and fro: exact at the places used, and deep enough to leave the native recursion
+    let deep = |mut n: SdfNode| {
+        for i in 0..600 {
+            n = n.translate(if i % 2 == 0 { 0.25 } else { -0.25 }, 0.0, 0.0);
+        }
+        n
+    };
+    let point = |n: &SdfNode, p: Vec3| {
+        let v = eval_interval(n, Vec3Interval::from_bounds(p, p));
+        assert!(v.hi - v.lo < 1e-4, "{p}: {v:?}");
+        0.5 * (v.lo + v.hi)
+    };
+    let routes = |n: &SdfNode| (n.clone(), deep(n.clone()), n.clone().scale(2.0));
+    let union = routes(&ball(LEFT).union(ball(RIGHT)));
+    let mut g = Lcg(73);
+    for kernel in [SmoothKernel::Cubic, SmoothKernel::Quartic] {
+        let mut join = plain(kernel);
+        let bare = routes(&node(&join));
+        join.extra = 0.12;
+        let long = routes(&node(&join));
+        let (mut seen, mut same) = ([0_u32; 4], 0);
+        for _ in 0..20_000 {
+            let p = g.place(1.0);
+            let p = (Vec3::new(p.x * 0.05, p.y, p.z) * 4096.0).round() / 4096.0;
+            let (want, blend, _) = law(&join, p.as_dvec3());
+            if fade(&join.fade, p.as_dvec3(), 0.0) > 0.0 || blend < 1e-3 {
+                continue;
+            }
+            for (n, got) in seen.iter_mut().zip([
+                eval(&long.0, p),
+                eval(&long.1, p),
+                0.5 * eval(&long.2, 2.0 * p),
+                point(&long.0, p),
+            ]) {
+                assert!(
+                    (f64::from(got) - want).abs() < 5e-5,
+                    "{p}: {got} for {want}"
+                );
+                *n += 1;
+            }
+            for (a, b) in [
+                (eval(&bare.0, p), eval(&union.0, p)),
+                (eval(&bare.1, p), eval(&union.1, p)),
+                (eval(&bare.2, 2.0 * p), eval(&union.2, 2.0 * p)),
+            ] {
+                assert_eq!(a.to_bits(), b.to_bits(), "{p}");
+                same += 1;
+            }
+        }
+        assert!(seen.iter().all(|&n| n >= 1000), "places per route {seen:?}");
+        assert!(same >= 3000, "{same}");
+    }
+}
+
+/// A text without the number is a join with nothing added, bit for bit; one with it keeps it.
+#[test]
+fn a_text_without_an_added_length_adds_nothing() {
+    use alice_sdf::io::{from_json_string, to_json_string};
+    use alice_sdf::types::SdfTree;
+    let mut g = Lcg(79);
+    let (mut read, mut told) = (0, 0);
+    for kernel in [SmoothKernel::Cubic, SmoothKernel::Quartic] {
+        for join in [plain(kernel), held(kernel), swollen(kernel)] {
+            let none = node(&join);
+            let written = to_json_string(&SdfTree::new(none.clone())).expect("written");
+            assert_eq!(written.matches("\"extra\"").count(), 1);
+            let bare: String = written
+                .lines()
+                .filter(|l| !l.contains("\"extra\""))
+                .collect();
+            assert!(!bare.contains("extra"));
+            let bare = from_json_string(&bare).expect("read").root;
+            let long = node(&JoinAroundData {
+                extra: 0.07,
+                ..join
+            });
+            let again = to_json_string(&SdfTree::new(long.clone())).expect("written");
+            let again = from_json_string(&again).expect("read").root;
+            for _ in 0..500 {
+                let p = g.place(1.0);
+                let p = Vec3::new(p.x * 0.08, p.y, p.z);
+                let (a, b) = (eval(&none, p), eval(&long, p));
+                assert_eq!(a.to_bits(), eval(&bare, p).to_bits(), "{p}");
+                assert_eq!(b.to_bits(), eval(&again, p).to_bits(), "{p}");
+                read += 1;
+                told += usize::from(a.to_bits() != b.to_bits());
+            }
+        }
+    }
+    assert!(read == 3000 && told >= 1000, "{read} {told}");
 }
