@@ -46,11 +46,11 @@ fn declared_child_fields() -> BTreeMap<String, Vec<String>> {
 
 /// Variant name -> the fields the shared walk (`for_each_child!` in `src/types/drop.rs`)
 /// binds in its pattern and passes to `visit`, from its source.
-fn walked_child_fields() -> BTreeMap<String, Vec<String>> {
-    let start = WALK_SOURCE
+fn walked_child_fields(source: &str) -> BTreeMap<String, Vec<String>> {
+    let start = source
         .find("macro_rules! for_each_child")
         .expect("the walk");
-    let body = &WALK_SOURCE[start..];
+    let body = &source[start..];
     let body = &body[..body.find("\n    }};\n}").expect("the walk's end")];
     let mut out = BTreeMap::new();
     let mut pending: Vec<(String, Vec<String>)> = Vec::new();
@@ -65,8 +65,18 @@ fn walked_child_fields() -> BTreeMap<String, Vec<String>> {
         }
         visited.clear();
     };
-    for line in body.lines() {
-        let line = line.trim();
+    // a pattern may stand on several lines: they are read as one
+    let mut lines: Vec<String> = Vec::new();
+    for line in body.lines().map(str::trim) {
+        match lines.last_mut() {
+            Some(l) if l.contains("Self::") && l.contains('{') && !l.contains('}') => {
+                l.push(' ');
+                l.push_str(line);
+            }
+            _ => lines.push(line.to_owned()),
+        }
+    }
+    for line in &lines {
         let pat = line.trim_start_matches("| ");
         if let Some(rest) = pat.strip_prefix("Self::") {
             if !pending.is_empty() || open.is_empty() {
@@ -108,7 +118,7 @@ fn walked_child_fields() -> BTreeMap<String, Vec<String>> {
 #[test]
 fn every_variant_walks_exactly_its_child_fields() {
     let declared = declared_child_fields();
-    let walked = walked_child_fields();
+    let walked = walked_child_fields(WALK_SOURCE);
     assert!(declared.len() > 100, "read {} variants", declared.len());
     assert!(
         declared.values().filter(|f| !f.is_empty()).count() > 20,
@@ -129,6 +139,27 @@ fn every_variant_walks_exactly_its_child_fields() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The reader itself: a pattern on several lines gives its fields, and a visit left out of such an arm
+/// is missing in what it reads
+#[test]
+fn a_visit_left_out_is_read_as_missing() {
+    let arm = "visit(trunk);\n                visit(left);\n                visit(right);\n";
+    assert_eq!(WALK_SOURCE.matches(arm).count(), 1);
+    assert!(
+        WALK_SOURCE.contains("Self::BranchJoin {\n"),
+        "no pattern on several lines left to read"
+    );
+    for (dropped, rest) in [
+        ("trunk", ["left", "right"]),
+        ("left", ["trunk", "right"]),
+        ("right", ["trunk", "left"]),
+    ] {
+        let short = arm.replacen(&format!("visit({dropped});"), "", 1);
+        let walked = walked_child_fields(&WALK_SOURCE.replacen(arm, &short, 1));
+        assert_eq!(walked["BranchJoin"], rest, "without visit({dropped})");
+    }
 }
 
 #[test]

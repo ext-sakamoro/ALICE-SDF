@@ -752,9 +752,11 @@ impl DataArr {
     }
 }
 
-/// A tree the shader emit refuses: a node without shader text ([`shader_unsupported_nodes`]), or data
-/// reads (of a loft's or a stack's arrays) whose index range, proven from the node's validated data at
-/// emit time, would leave their array
+/// A tree the shader emit refuses
+///
+/// Either a node without shader text ([`shader_unsupported_nodes`]), or data reads (of a loft's or a
+/// stack's arrays) whose index range, proven from the node's validated data at emit time, would leave
+/// their array
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TranspileError {
     /// One line per refusal: the node's name for a node without shader text; the array, the read and

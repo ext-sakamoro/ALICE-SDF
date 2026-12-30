@@ -1734,7 +1734,8 @@ pub(crate) const LIPSCHITZ_NATIVE_LEVELS: u32 = 152;
 /// The bound of `node` at `depth` levels below the root: native recursion for the first
 /// `native_levels` levels (most scenes have fewer), the work-stack loop below that (both apply the
 /// same visit and laws; `native_levels` is `LIPSCHITZ_NATIVE_LEVELS` except in the test that runs
-/// both drivers alone, 0 and `u32::MAX`, and compares them bitwise)
+/// both drivers alone, 0 and `u32::MAX`, and compares them bitwise). A node with three children goes to
+/// the loop at any depth.
 pub(crate) fn lipschitz_rec(node: &SdfNode, depth: u32, native_levels: u32) -> f32 {
     if depth >= native_levels {
         return lipschitz_iter(node);
@@ -1747,10 +1748,9 @@ pub(crate) fn lipschitz_rec(node: &SdfNode, depth: u32, native_levels: u32) -> f
             let lb = lipschitz_rec(b, depth + 1, native_levels);
             bin_law(law, la, lb)
         }
-        LVisit::Three(children, join) => {
-            let [t, a, b] = children.map(|c| lipschitz_rec(c, depth + 1, native_levels));
-            join.slope(t, [a, b])
-        }
+        // three bounds held at once would double the frame of every level, for the one node that has
+        // three children: the loop takes the subtree
+        LVisit::Three(..) => lipschitz_iter(node),
     }
 }
 
