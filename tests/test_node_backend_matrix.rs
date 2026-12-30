@@ -509,7 +509,7 @@ fn without_bytecode() -> Vec<(&'static str, SdfNode)> {
                 lowest: -1.0,
                 highest: 1.0,
                 end_join: 0.1,
-                reach: 0.2,
+                reach: [0.2; 2],
                 inward: 0.0,
                 rest: [0.0; 2],
             })

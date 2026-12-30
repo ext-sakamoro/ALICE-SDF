@@ -8,7 +8,19 @@
 //! `d` is the signed distance from the place to the skin of the sections, both in the node's own space: nothing
 //! is measured in an unbent space, so the bend's stretch doesn't enter. `p` is the larger of the signed
 //! distances to the two end planes, each square to the straight part it closes. The skin runs on straight past
-//! each plane by `reach`; the rows may still change there, but not where it ends.
+//! each plane by its own `reach`; the rows may still change there, but not where it ends.
+//!
+//! # Past the rim
+//!
+//! Straight past the rim the sign of `d` changes while `d` is near 0 and `p` is at least the reach `r`. From
+//! `r = k` on the join takes `p` alone there and `v` has no step. A shorter reach leaves a step of
+//! `k (1 − r/k)³/6`. It is allowed up to `r 2⁻²⁴`, which is between half and one last place of the value there
+//! at any scale: `r` from about `0.99292 k` on. A shorter one is refused.
+//!
+//! The estimate over a box adds the step. The value stays below the distance to the body: just past the rim
+//! the rounded edge lies more than `0.1 k` farther away than `p`, and the step is under `10⁻⁷ k`. Farther out that
+//! margin shrinks as `k²/2p`; it stays over the step up to a `p` of some million `k`, where one last place of the
+//! value is itself about `k`.
 //!
 //! One section is `|x/w|^P + |(z − c)/H|^P = 1`, `H` the way from the middle `c` to the front or the back. Between
 //! the rows the four numbers follow a uniform quadratic B-spline. The line lies in the plane `x = 0`, runs
@@ -100,8 +112,9 @@ pub struct BentSectionStackData {
     pub highest: f32,
     /// Width of the cubic join between the sections and an end plane
     pub end_join: f32,
-    /// How far the sections run on past each plane, at least `end_join`
-    pub reach: f32,
+    /// How far the sections run on past the lower and the upper plane. Each is at least `end_join`, or so little
+    /// under it (about 0.7 percent) that the step left in the value past the rim is at most one last place of it
+    pub reach: [f32; 2],
     /// How far later operations may take the skin inward
     pub inward: f32,
     /// Lengths over which the rows stop changing, at the lower and the upper end; 0 for a dead stop
@@ -145,8 +158,11 @@ pub enum BentSectionStackError {
         /// The upper end
         highest: f32,
     },
-    /// The sections end within the end join
+    /// The sections end so far within the end join that past the rim a step over one last place of the value
+    /// would be left
     Reach {
+        /// 0 the lower end, 1 the upper one
+        end: usize,
         /// The least reach these numbers need
         least: f32,
     },
@@ -214,7 +230,13 @@ impl std::fmt::Display for BentSectionStackError {
                 f,
                 "the ends {lowest} and {highest} must stand in order on the straight parts"
             ),
-            Self::Reach { least } => write!(f, "the sections must run on by at least {least}"),
+            Self::Reach { end, least } => {
+                write!(
+                    f,
+                    "end {end}: the sections must run on by at least {least}, a shorter end leaves the value a \
+                     step over its last place"
+                )
+            }
             Self::Inward { value } => write!(f, "the length inward {value} must not be below 0"),
             Self::Rest { end } => write!(
                 f,
@@ -297,8 +319,8 @@ pub(crate) fn deserialize_stack<'de, D: serde::Deserializer<'de>>(
 impl BentSectionStack {
     /// Check the numbers and work out what every value needs
     ///
-    /// `ends` are the heights of the lower and the upper end plane, `rest` the lengths over which the rows stop
-    /// changing there.
+    /// `ends` are the heights of the lower and the upper end plane, `reach` how far the sections run on past
+    /// each, `rest` the lengths over which the rows stop changing there.
     ///
     /// # Errors
     ///
@@ -312,7 +334,7 @@ impl BentSectionStack {
         line: BentLine,
         ends: [f32; 2],
         end_join: f32,
-        reach: f32,
+        reach: [f32; 2],
         inward: f32,
         rest: [f32; 2],
     ) -> Result<Self, BentSectionStackError> {
@@ -383,10 +405,26 @@ impl BentSectionStack {
         (d.law_max(e) + k * h * h * h / 6.0) as f32
     }
 
-    /// The bound on the value's slope
+    /// The bound on the value's slope, apart from the steps past the rims
+    ///
+    /// A step is at most one last place of the value there. See [`BentSectionStackData::reach`]
     #[must_use]
     pub const fn slope(&self) -> f32 {
         1.0
+    }
+
+    /// The value's steps past both rims, added; 0 where the sections run on by the join's width.
+    ///
+    /// A section is convex, so a straight way enters and leaves the tube past one rim at most once each, and the
+    /// two steps have opposite signs: what is left between two places is at most one step for each end
+    pub(crate) fn steps(&self) -> f32 {
+        let [low, high] = self.data.reach;
+        let sum = step_past_rim(low, self.data.end_join) + step_past_rim(high, self.data.end_join);
+        if sum > 0.0 {
+            next_up(sum as f32)
+        } else {
+            0.0
+        }
     }
 
     /// Lower and upper corner of a box that holds every place with a value up to `delta`
@@ -416,6 +454,20 @@ impl BentSectionStack {
             corner(wide, high, 1.0, next_up),
         )
     }
+}
+
+/// Between half and one last place of a 32-bit number, as a share of it
+const LAST_PLACE: f64 = 1.0 / 16_777_216.0;
+
+/// The least reach as a share of the join's width: the root of `(1 - q)^3 / 6 = q 2^-24`, rounded up. Only the
+/// refusal names it; the condition itself is what decides
+const LEAST_REACH: f64 = 0.992_918_667_123_3;
+
+/// The step the join leaves in the value past the rim, where the skin's distance changes its sign
+fn step_past_rim(reach: f32, join: f32) -> f64 {
+    let k = f64::from(join);
+    let h = (1.0 - f64::from(reach) / k).law_max(0.0);
+    k * h * h * h / 6.0
 }
 
 /// The larger of the signed distances to the two end planes
@@ -448,7 +500,8 @@ fn check(data: &BentSectionStackData) -> Result<(), BentSectionStackError> {
         data.lowest,
         data.highest,
         data.end_join,
-        data.reach,
+        data.reach[0],
+        data.reach[1],
         data.inward,
         data.rest[0],
         data.rest[1],
@@ -492,9 +545,11 @@ fn check(data: &BentSectionStackData) -> Result<(), BentSectionStackError> {
     if data.lowest >= data.highest {
         return Err(ends);
     }
-    if data.reach < data.end_join {
+    let short = |r: &f32| step_past_rim(*r, data.end_join) > f64::from(*r) * LAST_PLACE;
+    if let Some(end) = data.reach.iter().position(short) {
         return Err(E::Reach {
-            least: data.end_join,
+            end,
+            least: next_up((f64::from(data.end_join) * LEAST_REACH) as f32),
         });
     }
     if data.inward < 0.0 {

@@ -95,7 +95,10 @@
       "lowest": 0.0,
       "highest": 5.0,
       "end_join": 0.6,
-      "reach": 0.7,
+      "reach": [
+        0.7,
+        0.7
+      ],
       "inward": 0.0,
       "rest": [
         0.1,

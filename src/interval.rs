@@ -868,7 +868,15 @@ pub fn eval_interval(node: &SdfNode, bounds: Vec3Interval) -> Interval {
         // divided by its own local Lipschitz bound at construction: 1-Lipschitz
         SdfNode::SmoothSectionStack(_) => ia_lipschitz(node, bounds, 1.0),
         SdfNode::ProfiledBar(bar) => ia_lipschitz(node, bounds, bar.slope()),
-        SdfNode::BentSectionStack(stack) => ia_lipschitz(node, bounds, stack.slope()),
+        SdfNode::BentSectionStack(stack) => {
+            let near = ia_lipschitz(node, bounds, stack.slope());
+            let steps = stack.steps();
+            if steps > 0.0 {
+                Interval::new(near.lo - steps, near.hi + steps)
+            } else {
+                near
+            }
+        }
         SdfNode::JoinAround { a, b, join } => {
             join.over(eval_interval(a, bounds), eval_interval(b, bounds), bounds)
         }

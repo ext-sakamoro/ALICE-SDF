@@ -55,7 +55,7 @@ struct Body {
     lowest: f32,
     highest: f32,
     end_join: f32,
-    reach: f32,
+    reach: [f32; 2],
     inward: f32,
     rest: [f32; 2],
 }
@@ -105,7 +105,7 @@ fn tube(angle: f32) -> Body {
         lowest: 0.0,
         highest: 5.0,
         end_join: 0.6,
-        reach: 0.7,
+        reach: [0.7; 2],
         inward: 0.0,
         rest: [0.0, 0.0],
     }
@@ -171,8 +171,8 @@ fn line(b: &Body) -> (f64, f64, f64) {
 fn from_line(b: &Body, p: DVec3) -> f64 {
     let (start, len, a) = line(b);
     let (top, low) = (
-        f64::from(b.highest + b.reach),
-        f64::from(b.lowest - b.reach),
+        f64::from(b.highest + b.reach[1]),
+        f64::from(b.lowest - b.reach[0]),
     );
     // how far from a round tube's piece: across it, and past its open rim if there is one
     let piece = |across: f64, past: f64| {
@@ -232,8 +232,15 @@ fn tube_value(b: &Body, p: DVec3) -> f64 {
 
 #[test]
 fn a_round_tube_straight_and_bent_is_the_closed_form() {
-    for angle in [0.0f32, 0.4, 0.9] {
-        let b = tube(angle);
+    let ends = [[0.7f32, 0.7], [0.7, 1.7], [1.9, 0.6]];
+    for (angle, reach) in [0.0f32, 0.4, 0.9]
+        .into_iter()
+        .flat_map(|a| ends.map(|r| (a, r)))
+    {
+        let b = Body {
+            reach,
+            ..tube(angle)
+        };
         let node = b.node();
         let mut g = Lcg(11);
         let mut zones = [0usize; 5];
@@ -346,8 +353,8 @@ fn line_at(b: &Body, s: f64) -> (f64, f64, f64) {
 /// the skin at the height `y` along the line and the angle `f` round the section, with its height
 fn sheet(b: &Body, rows: usize, turns: usize) -> Vec<Vec<DVec3>> {
     let (top, low) = (
-        f64::from(b.highest + b.reach),
-        f64::from(b.lowest - b.reach),
+        f64::from(b.highest + b.reach[1]),
+        f64::from(b.lowest - b.reach[0]),
     );
     (0..=rows)
         .map(|i| {
@@ -383,8 +390,8 @@ fn net_distance(b: &Body, net: &[Vec<DVec3>], p: DVec3) -> f64 {
     let p = DVec3::new(p.x.abs(), p.y, p.z);
     let (rows, turns) = (net.len() - 1, net[0].len() - 1);
     let (top, low) = (
-        f64::from(b.highest + b.reach),
-        f64::from(b.lowest - b.reach),
+        f64::from(b.highest + b.reach[1]),
+        f64::from(b.lowest - b.reach[0]),
     );
     let d2 = |i: usize, j: usize| net[i][j].distance_squared(p);
     let mut best = f64::INFINITY;
@@ -438,8 +445,15 @@ fn unlike_sections_are_the_distance_to_their_own_skin() {
         assert!(e < 1e-5, "the net itself is off by {e} at {p}");
     }
     let mut plant = 0;
-    for angle in [0.0f32, 0.4, 0.9] {
-        let b = waisted(angle);
+    for (angle, reach) in [
+        (0.0f32, [0.7f32, 1.4]),
+        (0.4, [1.4, 0.7]),
+        (0.9, [0.7, 0.7]),
+    ] {
+        let b = Body {
+            reach,
+            ..waisted(angle)
+        };
         let node = b.node();
         let net = sheet(&b, 120, 48);
         let k = f64::from(b.end_join);
@@ -766,9 +780,14 @@ fn every_refusal_has_its_name() {
         "ends exchanged",
     );
     refuse(
-        &|b| b.reach = 0.59,
-        |e| matches!(e, E::Reach { .. }),
-        "sections end within the join",
+        &|b| b.reach[0] = 0.59,
+        |e| matches!(e, E::Reach { end: 0, .. }),
+        "sections end within the join below",
+    );
+    refuse(
+        &|b| b.reach[1] = 0.59,
+        |e| matches!(e, E::Reach { end: 1, .. }),
+        "sections end within the join above",
     );
     refuse(
         &|b| b.inward = -0.1,
@@ -798,9 +817,14 @@ fn every_refusal_has_its_name() {
     refuse(
         &|b| b.lowest = 2.0,
         |e| matches!(e, E::Ends { .. }),
-        "an end inside the bend",
+        "the lower end inside the bend",
     );
-    assert_eq!(seen, 20);
+    refuse(
+        &|b| b.highest = 3.52,
+        |e| matches!(e, E::Ends { .. }),
+        "the upper end inside the bend's ease",
+    );
+    assert_eq!(seen, 22);
 }
 
 #[test]
@@ -891,7 +915,7 @@ fn a_length_inward_is_named_and_changes_no_value() {
 
 #[test]
 fn the_sections_run_on_by_their_reach() {
-    // over the rim the sign changes; with the reach at least the join's width no step is left
+    // over the rim the sign changes; with the reach over the join's width no step is left
     let b = tube(0.9);
     let node = b.node();
     let mut largest = 0.0f64;
@@ -914,6 +938,146 @@ fn the_sections_run_on_by_their_reach() {
     assert!(largest < 1.002, "slope {largest} over the rim");
 }
 
+/// Each end keeps the length that was named for it: exchanged, or with one of the two for both, there are places
+/// whose value is another
+#[test]
+fn each_end_has_its_own_reach() {
+    for angle in [0.0f32, 0.9] {
+        let with = |reach| {
+            Body {
+                reach,
+                ..tube(angle)
+            }
+            .node()
+        };
+        let named = with([0.7, 1.7]);
+        for (other, name) in [
+            ([1.7f32, 0.7f32], "exchanged"),
+            ([0.7, 0.7], "the lower for both"),
+            ([1.7, 1.7], "the upper for both"),
+        ] {
+            let other = with(other);
+            let mut g = Lcg(83);
+            let differ = (0..20_000)
+                .filter(|_| {
+                    let p = g.place();
+                    (eval(&named, p) - eval(&other, p)).abs() > 1e-3
+                })
+                .count();
+            assert!(
+                differ > 200,
+                "angle {angle}, {name}: {differ} places differ"
+            );
+        }
+    }
+}
+
+/// The tube with everything that is a length times `scale`; the end join is 0.825 before it
+fn scaled(scale: f32, end: usize, reach: f32) -> Body {
+    let b = tube(0.0);
+    let mut both = [scale; 2];
+    both[end] = reach * scale;
+    Body {
+        rows: b.rows.iter().map(|r| r.map(|v| v * scale)).collect(),
+        first: b.first * scale,
+        spacing: b.spacing * scale,
+        line: BentLine {
+            start: b.line.start * scale,
+            length: b.line.length * scale,
+            ..b.line
+        },
+        lowest: b.lowest * scale,
+        highest: b.highest * scale,
+        end_join: 0.825 * scale,
+        reach: both,
+        ..b
+    }
+}
+
+/// How short an end may be: the step `k (1 - r/k)^3 / 6` left past the rim is at most `r 2^-24`. With 0.82 on 0.825
+/// it is 3.71e-8 of `k` against 5.92e-8, with 0.81 it is 1.00e-6: worked out by hand, at any scale alike
+#[test]
+fn an_end_may_be_shorter_than_the_join_by_one_last_place_of_the_value() {
+    use BentSectionStackError as E;
+    for scale in [1.0f32, 1.3, 100.0] {
+        for end in [0, 1] {
+            let E::Reach { end: named, least } = scaled(scale, end, 0.81)
+                .build()
+                .expect_err("a step is left")
+            else {
+                panic!("scale {scale}, end {end}: refused for another reason");
+            };
+            assert_eq!(named, end, "scale {scale}");
+            assert!(
+                least > 0.8191 * scale && least < 0.8192 * scale,
+                "scale {scale}: {least}"
+            );
+            // the length the refusal names is taken, one a ten-thousandth shorter isn't
+            let mut at_least = scaled(scale, end, 1.0);
+            at_least.reach[end] = least;
+            assert!(at_least.build().is_ok(), "scale {scale}, end {end}");
+            at_least.reach[end] = least * 0.9999;
+            assert!(at_least.build().is_err(), "scale {scale}, end {end}");
+
+            let b = scaled(scale, end, 0.82);
+            let node = b.node();
+            let (inside, outside) = (0.999_999 * scale, 1.000_001 * scale);
+            let mut read = 0;
+            for i in 0..200 {
+                // from the rim on, up to where the join ends
+                let up = (0.820_01 + 0.004_9 * i as f32 / 200.0) * scale;
+                let y = if end == 0 { -up } else { b.highest + up };
+                let [v, w] = [inside, outside].map(|x| eval(&node, Vec3::new(x, y, 0.0)));
+                let apart = v.to_bits().abs_diff(w.to_bits());
+                assert!(apart <= 1, "scale {scale}, end {end}, {up}: {v} and {w}");
+                read += 1;
+            }
+            assert_eq!(read, 200);
+        }
+    }
+}
+
+/// Over a box the step past the rim is added on both sides: `r` close under 1, where it is most of a last place
+#[test]
+fn the_estimate_over_a_box_holds_the_step_past_the_rim() {
+    let (k, r) = (0.987f32, 0.9801f32);
+    let node = Body {
+        end_join: k,
+        reach: [1.2, r],
+        ..tube(0.0)
+    }
+    .node();
+    let step = f64::from(k) * (1.0 - f64::from(r) / f64::from(k)).powi(3) / 6.0;
+    assert!(step > 5e-8, "{step}");
+    let mut g = Lcg(89);
+    let mut n = 0;
+    for _ in 0..2_000 {
+        let c = Vec3::new(g.range(0.99, 1.01), 5.0 + g.range(0.981, 0.986), 0.0);
+        let h = Vec3::splat(g.range(1e-6, 1e-5));
+        let over = Vec3Interval::from_bounds(c - h, c + h);
+        let v = eval_interval(&node, over);
+        let m = Vec3::new(over.x.midpoint(), over.y.midpoint(), over.z.midpoint());
+        let half = DVec3::new(
+            f64::from(over.x.width()),
+            f64::from(over.y.width()),
+            f64::from(over.z.width()),
+        )
+        .length()
+            / 2.0;
+        let at = f64::from(eval(&node, m));
+        // the half diagonal is a 32-bit number: a ten-millionth of it is its rounding
+        let need = half * (1.0 - 2e-7) + step;
+        assert!(
+            f64::from(v.hi) - at >= need && at - f64::from(v.lo) >= need,
+            "{c}: {} to {} round {at}, {need} is needed",
+            v.lo,
+            v.hi
+        );
+        n += 1;
+    }
+    assert_eq!(n, 2_000);
+}
+
 /// A straight body whose half width still grows by 2 for each unit of height past one end plane, from 1 at the
 /// plane up to 5; the rows end 2.25 past it
 fn flaring(end: usize) -> Body {
@@ -925,7 +1089,7 @@ fn flaring(end: usize) -> Body {
     Body {
         rows: (0..21).map(row).collect(),
         first: -2.5,
-        reach: 3.0,
+        reach: [3.0; 2],
         ..tube(0.0)
     }
 }
@@ -937,8 +1101,13 @@ fn rows_that_go_on_past_the_rim_are_refused() {
         let b = flaring(end);
         assert!(b.build().is_ok(), "end {end}: at rest at the rim");
         for reach in [0.7f32, 1.0, 1.9] {
-            let e = Body { reach, ..b.clone() }.build().expect_err("it leans");
-            assert_eq!(e, E::Rim { end }, "reach {reach}");
+            let mut short = b.clone();
+            short.reach[end] = reach;
+            assert_eq!(short.build().expect_err("it leans"), E::Rim { end });
+            // the other end's sections are at rest: its own reach may be as short
+            let mut other = b.clone();
+            other.reach[1 - end] = reach;
+            assert!(other.build().is_ok(), "end {end}, reach {reach}");
         }
         // at rest at the rim: no step where the sign changes past it
         let node = b.node();
@@ -1035,7 +1204,7 @@ fn a_stored_stack_is_read_back_and_checked_again() {
     use alice_sdf::types::SdfTree;
     let mut g = Lcg(71);
     let b = Body {
-        reach: 1.6,
+        reach: [1.6; 2],
         inward: 0.0625,
         ..waisted(0.9)
     };
@@ -1082,12 +1251,37 @@ fn a_stored_stack_with_an_unknown_name_is_refused() {
     }
 }
 
+/// The two lengths stand in the text as a pair, the lower one first; the older form, one number for both, is refused
+#[test]
+fn a_stored_stack_keeps_both_lengths_and_one_for_both_is_refused() {
+    use alice_sdf::io::{from_json_string, to_json_string};
+    use alice_sdf::types::SdfTree;
+    let b = Body {
+        reach: [0.75, 1.625],
+        ..waisted(0.9)
+    };
+    let text = to_json_string(&SdfTree::new(b.node())).expect("written");
+    let read = from_json_string(&text).expect("read");
+    let SdfNode::BentSectionStack(back) = &read.root else {
+        panic!("another node");
+    };
+    assert_eq!(back.data().reach, [0.75, 1.625]);
+    let at = text.find("\"reach\":").expect("the name is in the text");
+    let end = at + text[at..].find(']').expect("a pair") + 1;
+    let older = format!("{}\"reach\": 1.625{}", &text[..at], &text[end..]);
+    let said = from_json_string(&older).expect_err("refused").to_string();
+    assert!(
+        said.contains("reach") || said.contains("invalid type"),
+        "{said}"
+    );
+}
+
 /// The box of a thickened stack holds every place the thickening adds
 #[test]
 fn the_box_of_a_thickened_stack_holds_what_it_adds() {
     use alice_sdf::tight_aabb::compute_tight_aabb;
     let b = Body {
-        reach: 1.6,
+        reach: [1.6; 2],
         ..waisted(0.9)
     };
     let mut g = Lcg(73);

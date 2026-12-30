@@ -1,0 +1,110 @@
+{
+ "version": "fixture",
+ "root": {
+  "BentSectionStack": {
+   "rows": [
+    {
+     "half_width": 1.0,
+     "front": 1.0,
+     "back": -1.0,
+     "middle": 0.0
+    },
+    {
+     "half_width": 1.0,
+     "front": 1.0,
+     "back": -1.0,
+     "middle": 0.0
+    },
+    {
+     "half_width": 1.0,
+     "front": 1.0,
+     "back": -1.0,
+     "middle": 0.0
+    },
+    {
+     "half_width": 1.0,
+     "front": 1.0,
+     "back": -1.0,
+     "middle": 0.0
+    },
+    {
+     "half_width": 1.0,
+     "front": 1.0,
+     "back": -1.0,
+     "middle": 0.0
+    },
+    {
+     "half_width": 1.0,
+     "front": 1.0,
+     "back": -1.0,
+     "middle": 0.0
+    },
+    {
+     "half_width": 1.0,
+     "front": 1.0,
+     "back": -1.0,
+     "middle": 0.0
+    },
+    {
+     "half_width": 1.0,
+     "front": 1.0,
+     "back": -1.0,
+     "middle": 0.0
+    },
+    {
+     "half_width": 1.0,
+     "front": 1.0,
+     "back": -1.0,
+     "middle": 0.0
+    },
+    {
+     "half_width": 1.0,
+     "front": 1.0,
+     "back": -1.0,
+     "middle": 0.0
+    },
+    {
+     "half_width": 1.0,
+     "front": 1.0,
+     "back": -1.0,
+     "middle": 0.0
+    },
+    {
+     "half_width": 1.0,
+     "front": 1.0,
+     "back": -1.0,
+     "middle": 0.0
+    },
+    {
+     "half_width": 1.0,
+     "front": 1.0,
+     "back": -1.0,
+     "middle": 0.0
+    }
+   ],
+   "first": -0.5,
+   "spacing": 0.5,
+   "exponent": 2.0,
+   "line": {
+    "start": 3.5,
+    "length": 1.5,
+    "angle": 0.9,
+    "ease": 0.0,
+    "depth": 0.0
+   },
+   "lowest": 0.0,
+   "highest": 5.0,
+   "end_join": 0.825,
+   "reach": [
+    1.7,
+    0.82
+   ],
+   "inward": 0.0,
+   "rest": [
+    0.0,
+    0.0
+   ]
+  }
+ },
+ "metadata": null
+}

@@ -249,7 +249,10 @@ impl Skin {
         let rows = data.rows.len();
         let ends = [first + 0.5 * step, first + (rows as f64 - 1.5) * step];
         let rest = data.rest.map(of);
-        let (low, high) = (of(data.lowest - data.reach), of(data.highest + data.reach));
+        let (low, high) = (
+            of(data.lowest - data.reach[0]),
+            of(data.highest + data.reach[1]),
+        );
         let mut cuts: Vec<f64> = (0..rows - 1)
             .map(|i| first + (i as f64 + 0.5) * step)
             .chain([

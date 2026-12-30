@@ -6,7 +6,8 @@
 //! this crate reads the same two files; this crate's values of a scene are also what
 //! `cargo run --example values_at_places -- <scene>.json < <scene>.places` prints.
 //!
-//! Second sources: the 12 rows of `smooth_blend_soft_fifth` were worked out apart from this crate, and 5 rows of
+//! Second sources: the 12 rows of `smooth_blend_soft_fifth` were worked out apart from this crate, and so were the
+//! 16 rows of `bent_section_stack_two_ends` (a round tube, the closed form with 40 digits), and 5 rows of
 //! `profiled_bar_through` are recorded in `test_profiled_bar_oracle.rs` as well. The other rows were recorded with
 //! this crate on one platform and have no second source: they hold the values fast, they don't show them right.
 //!
@@ -22,7 +23,7 @@ use alice_sdf::prelude::*;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-const SCENES: [&str; 15] = [
+const SCENES: [&str; 16] = [
     "smooth_blend_soft_fifth",
     "join_around_least_width",
     "branch_join",
@@ -38,6 +39,7 @@ const SCENES: [&str; 15] = [
     "bent_section_stack_straight",
     "branch_join_no_swell",
     "branch_join_wide_cleft",
+    "bent_section_stack_two_ends",
 ];
 
 fn file(name: &str) -> PathBuf {
