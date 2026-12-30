@@ -1,0 +1,490 @@
+# Temporary: runs on this branch only and shows in one go what an earlier red hides. Not for main.
+name: Trial
+
+on:
+  push:
+    branches: ['wip/20261230-joint-nodes-trial']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: trial-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_NET_RETRY: "5"
+  CARGO_HTTP_MULTIPLEXING: "false"
+
+jobs:
+  test:
+    name: Test — ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            name: macOS (ARM64)
+          - os: ubuntu-latest
+            name: Linux (x86_64)
+          - os: windows-latest
+            name: Windows (x86_64)
+    runs-on: ${{ matrix.os }}
+    env:
+      ALICE_GPU_SLOT: ci-hosted
+
+    steps:
+      - uses: actions/checkout@v5
+        if: ${{ !cancelled() }}
+      - uses: dtolnay/rust-toolchain@stable
+        if: ${{ !cancelled() }}
+      - uses: Swatinem/rust-cache@v2
+        if: ${{ !cancelled() }}
+
+      - name: Fetch every platform's locked crates
+        if: ${{ !cancelled() }}
+        run: cargo fetch --locked
+
+      - name: Offline metadata needs the fetch (cold cargo home)
+        if: ${{ !cancelled() && (runner.os == 'Linux') }}
+        run: |
+          export CARGO_HOME="$RUNNER_TEMP/cold-cargo-home"
+          mkdir -p "$CARGO_HOME"
+          if cargo metadata --format-version 1 --locked --offline > /dev/null 2>&1; then
+            echo "::error::offline metadata succeeded with an empty cargo home; this check measures nothing"
+            exit 1
+          fi
+          cargo fetch --locked
+          cargo metadata --format-version 1 --locked --offline > /dev/null
+          echo "offline metadata: fails cold, passes after fetch"
+
+      - name: Build (default)
+        if: ${{ !cancelled() }}
+        uses: nick-fields/retry@v4
+        with:
+          timeout_minutes: 30
+          max_attempts: 3
+          command: cargo build --lib
+
+      - name: Test (core)
+        if: ${{ !cancelled() }}
+        run: cargo test --lib
+
+      - name: Test (shader transpilers + texture-fit lib tests)
+        if: ${{ !cancelled() }}
+        run: cargo test --lib --features "glsl,hlsl,gpu,texture-fit"
+
+      - name: GPU unit tests (ran / skipped, reported)
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --lib --features "gpu,gpu-mesh" test_gpu_ -- --nocapture --test-threads=1 2>&1 | tee gpu-unit.log
+          python3 scripts/gpu_test_count.py gpu-unit.log --ran 0
+
+      - name: Test (integration)
+        if: ${{ !cancelled() }}
+        run: cargo test --tests --no-fail-fast
+
+      - name: The example of the joined nodes runs
+        if: ${{ !cancelled() }}
+        run: cargo run --example bent_and_joined
+
+      - name: Test (goldens and the semantics identifier, counted)
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for spec in test_det_golden:4 sdf_semantics_id:4; do
+            name=${spec%%:*}
+            cargo test --test "$name" 2>&1 | tee "counted-$name.log"
+            python3 scripts/libtest_count.py "counted-$name.log" --min "${spec#*:}" --what "$name"
+          done
+
+      - name: Test (integration, feature-gated oracles — svo / texture-fit)
+        if: ${{ !cancelled() }}
+        run: cargo test --features "svo,texture-fit" --test test_svo_query_oracle --test test_texture_fit_oracle
+
+      - name: Test (the examples' whole text carries the semantics identifier)
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --features "msl,glsl,hlsl,blinkscript,rust" --test test_g8_example_text 2>&1 | tee g8-example-text.log
+          python3 scripts/libtest_count.py g8-example-text.log --min 5 --what "example text provenance tests"
+
+      - name: Test (min/max signed-zero Law parity)
+        if: ${{ !cancelled() }}
+        run: cargo test --features "jit,svo" --test test_minmax_signed_zero_probe
+
+      - name: Test (HexPrism hex_radius is the apothem on every backend)
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --features "jit,glsl,hlsl,gpu" --test test_hex_prism_apothem 2>&1 | tee hex-prism-apothem.log
+          python3 scripts/libtest_count.py hex-prism-apothem.log --min 3 --what "hex prism apothem tests"
+
+      - name: Test (svo-gated lib tests of the unordered map)
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --lib --features svo unordered::tests:: 2>&1 | tee unordered-svo.log
+          python3 scripts/libtest_count.py unordered-svo.log --min 2 --what "unordered map lib tests (svo)"
+
+      - name: Test (integration, analytic oracles — aaa) [T4]
+        if: ${{ !cancelled() }}
+        run: cargo test --features "aaa,image,codec,texture-fit" --test test_gi_volume_oracle --test test_terrain_destruction_oracle --test test_svo_api_oracle --test test_volume_api_oracle --test test_terrain_api_oracle --test test_gi_api_oracle --test test_destruction_api_oracle --test test_provenance
+      - name: Test (provenance of the Nanite HLSL material — hlsl)
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --features hlsl --test test_provenance nanite_hlsl_material 2>&1 | tee provenance-hlsl.log
+          python3 scripts/libtest_count.py provenance-hlsl.log --min 1 --what "Nanite HLSL material provenance tests (hlsl)"
+      - name: Test (provenance of the SVO chunk — svo)
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --features svo --test test_provenance svo_chunk 2>&1 | tee provenance-svo.log
+          python3 scripts/libtest_count.py provenance-svo.log --min 3 --what "SVO chunk provenance tests (svo)"
+
+      - name: Test (integration, physics bridge determinism oracle)
+        if: ${{ !cancelled() }}
+        run: cargo test --features physics --test test_physics_bridge_determinism
+
+      - name: Test (integration, live SDF oracle — physics)
+        if: ${{ !cancelled() }}
+        run: cargo test --features physics --test test_live_sdf_oracle --test test_live_sdf_closed_loop
+
+      - name: det-math is one version with physics, and the JIT matches it
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          n=$(cargo tree --features "jit,physics" -i alice-det-math -e normal --prefix none | grep -cE '^alice-det-math v')
+          echo "alice-det-math versions with jit,physics: $n"
+          [ "$n" -eq 1 ] || { cargo tree --features "jit,physics" -i alice-det-math -e normal; exit 1; }
+          cargo test --features "jit,physics" --test test_det_parity --test test_jit_sincos_det --test test_det_near_zero_parity
+
+      - name: glam fast-math feature is off (oracle, then the resolved graph)
+        if: ${{ !cancelled() && (runner.os == 'Linux') }}
+        run: |
+          python3 scripts/test_glam_feature_check.py
+          python3 scripts/glam_feature_check.py
+
+      - name: bincode in no feature set, alice-serial only behind asdf (oracle, then the resolved graph)
+        if: ${{ !cancelled() && (runner.os == 'Linux') }}
+        run: |
+          python3 scripts/test_bincode_reach_check.py
+          python3 scripts/bincode_reach_check.py
+
+      - name: Test (integration, NPR shader validation — glsl + gpu)
+        if: ${{ !cancelled() }}
+        run: cargo test --features "glsl,gpu" --test npr_shader_validate
+
+      - name: Test (GLSL on the CPU through the shim)
+        if: ${{ !cancelled() && (runner.os != 'Windows') }}
+        shell: bash
+        env:
+          ALICE_SDF_REQUIRE_CXX: "1"
+        run: |
+          set -euo pipefail
+          cargo test --features glsl --test test_glsl_cpu_shim 2>&1 | tee glsl-cpu-shim.log
+          python3 scripts/libtest_count.py glsl-cpu-shim.log --min 7 --what "GLSL CPU shim tests"
+
+      - name: Test (integration, Rust source emit oracle — rust)
+        if: ${{ !cancelled() }}
+        run: cargo test --features rust --test test_rust_transpiler_oracle
+
+      - name: Node backend support matrix (jit + msl + glsl + hlsl + rust)
+        if: ${{ !cancelled() }}
+        run: cargo test --features jit,msl,rust,glsl,hlsl,ffi,volume --test test_node_backend_matrix --test test_repeat_finite_copies
+
+      - name: Shader text has no fused multiply-add (msl + glsl + hlsl + blinkscript)
+        if: ${{ !cancelled() }}
+        run: cargo test --features msl,glsl,hlsl,blinkscript --test test_shader_no_fused_multiply_add
+
+      - name: Deep tree transpile (gpu + glsl + hlsl)
+        if: ${{ !cancelled() }}
+        run: cargo test --features gpu,glsl,hlsl --test transpile_deep_tree --test transpile_deep_nest
+
+      - name: Guard (extern decl vs src/ffi export, ordered types and return type)
+        if: ${{ !cancelled() }}
+        run: python3 scripts/test_abi_decl_check.py && python3 scripts/abi_decl_check.py
+
+      - name: Test (integration, FFI binding oracle)
+        if: ${{ !cancelled() }}
+        run: cargo test --features ffi --test test_binding_oracle
+
+      - name: Test (godot GDExtension, ubuntu only)
+        if: ${{ !cancelled() && (matrix.os == 'ubuntu-latest') }}
+        run: "cargo test --lib --features godot godot::"
+
+      - name: Test (integration, HLSL / BlinkScript value parity)
+        if: ${{ !cancelled() }}
+        env:
+          ALICE_SDF_REQUIRE_CXX: "1"
+        run: cargo test --features "hlsl,blinkscript" --test test_hlsl_blinkscript_parity --test test_hlsl_export_oracle --test test_round_tie_parity --test test_shader_precise_temporaries
+
+      - name: Test (integration, JIT parity oracles) [T3]
+        if: ${{ !cancelled() }}
+        run: cargo test --features jit --test test_det_parity --test test_evaluator_opcode_parity --test test_relaxed_tracing --test test_raycast_oracle --test test_round_tie_parity --test test_jit_dynamic_oracle --test test_det_near_zero_parity --test test_det_near_zero_probe --test test_jit_sincos_det --test test_law_nan_operands --test test_repeat_finite_copies
+
+      - name: Test (MSL → Metal oracle, macOS only)
+        if: ${{ !cancelled() && (matrix.os == 'macos-latest') }}
+        run: cargo test --features msl --test test_msl_metal_oracle -- --nocapture
+
+      - name: update_params on the Metal engine
+        if: ${{ !cancelled() && (matrix.os == 'macos-latest') }}
+        run: cargo test --features msl --test test_gpu_dynamic_shape -- --nocapture
+
+      - name: Test (shader text semantics identifier — msl, macOS only)
+        if: ${{ !cancelled() && (matrix.os == 'macos-latest') }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --features msl --test test_shader_text_provenance -- --nocapture 2>&1 | tee shader-text-provenance-msl.log
+          python3 scripts/libtest_count.py shader-text-provenance-msl.log --min 13 --what "shader text provenance tests (msl)"
+
+      - name: Test (GpuEvaluator on Metal does not fuse a multiply-add, macOS only)
+        if: ${{ !cancelled() && (matrix.os == 'macos-latest') }}
+        shell: bash
+        env:
+          ALICE_SDF_REQUIRE_METAL: "1"
+        run: |
+          set -euo pipefail
+          cargo test --features msl --test test_gpu_fma_contraction -- --nocapture 2>&1 | tee gpu-fma.log
+          python3 scripts/libtest_count.py gpu-fma.log --min 1 --what "GpuEvaluator fma contraction tests (msl, Metal)"
+
+      - name: GLSL const and variable arrays agree on a loft (Metal through wgpu, macOS only)
+        if: ${{ !cancelled() && (matrix.os == 'macos-latest') }}
+        shell: bash
+        env:
+          ALICE_SDF_REQUIRE_GPU: "1"
+        run: |
+          set -euo pipefail
+          cargo test --features "gpu,glsl" --test test_glsl_array_form const_and_variable_arrays_agree_on_a_loft -- --ignored --exact --nocapture 2>&1 | tee glsl-const-loft.log
+          python3 scripts/libtest_count.py glsl-const-loft.log --min 1 --what "GLSL const and variable arrays on a loft (Metal)"
+
+      - name: WGSL chunk ulp rule (Metal through wgpu, macOS only)
+        if: ${{ !cancelled() && (matrix.os == 'macos-latest') }}
+        shell: bash
+        env:
+          ALICE_SDF_REQUIRE_GPU: "1"
+        run: |
+          set -euo pipefail
+          cargo test --features gpu --test test_wgsl_chunk_ulp -- --ignored --nocapture 2>&1 | tee wgsl-chunk-ulp.log
+          python3 scripts/libtest_count.py wgsl-chunk-ulp.log --min 2 --what "WGSL chunk ulp rule (Metal)"
+          grep -q "loft_faded: max |gpu - cpu| " wgsl-chunk-ulp.log
+          grep -q "height map 300 x 300: max |gpu - cpu| " wgsl-chunk-ulp.log
+
+      - name: Test (doctests)
+        if: ${{ !cancelled() }}
+        run: cargo test --doc
+
+      - name: Test (doctests, GpuEvalFuture lifetime)
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --doc --features gpu GpuEvalFuture 2>&1 | tee doc-gpu.log
+          python3 scripts/libtest_count.py doc-gpu.log --min 2 --what "GpuEvalFuture doctests"
+
+      - name: Test (FFI + shaders)
+        if: ${{ !cancelled() }}
+        run: cargo test --lib --features "ffi,hlsl,glsl"
+
+      - name: Build (no default features) [T0]
+        if: ${{ !cancelled() }}
+        run: cargo build --lib --no-default-features
+
+      - name: Build (JIT) [T3]
+        if: ${{ !cancelled() }}
+        run: cargo build --lib --no-default-features --features "jit"
+
+      - name: Build + test (bridges physics / codec / asp / sdf-cache) [T3]
+        if: ${{ !cancelled() }}
+        run: cargo test --lib --no-default-features --features "physics,codec,asp,sdf-cache"
+
+      - name: Build (Unity meta) [T2]
+        if: ${{ !cancelled() }}
+        run: cargo build --lib --no-default-features --features "unity"
+
+      - name: Build (Unreal meta) [T2]
+        if: ${{ !cancelled() }}
+        run: cargo build --lib --no-default-features --features "unreal"
+
+      - name: Test (AAA meta) [T4]
+        if: ${{ !cancelled() }}
+        run: cargo test --lib --no-default-features --features "aaa"
+
+      - name: Benchmark compilation check
+        if: ${{ !cancelled() }}
+        run: cargo bench --no-run
+
+  clippy:
+    name: Clippy (core strict, -D warnings)
+    runs-on: ubuntu-latest
+    env:
+      LINT_FEATURES: "aaa,all-shaders,asdf,asp,blinkscript,cli,codec,destruction,ffi,font,gi,glsl,godot,gpu,gpu-mesh,gpu-slot-guard,hlsl,test-hooks,image,jit,msl,openvdb,physics,python,rust,sdf-cache,svo,svo-gpu,terrain,texture-fit,unity,unreal,volume"
+    steps:
+      - uses: actions/checkout@v5
+        if: ${{ !cancelled() }}
+      - uses: dtolnay/rust-toolchain@stable
+        if: ${{ !cancelled() }}
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        if: ${{ !cancelled() }}
+
+      - name: clippy feature coverage (oracle, then check)
+        if: ${{ !cancelled() }}
+        run: |
+          python3 scripts/test_clippy_feature_coverage.py
+          python3 scripts/clippy_feature_coverage.py
+      - name: Clippy strict (no-default-features)
+        if: ${{ !cancelled() }}
+        run: cargo clippy --lib --no-default-features
+        env:
+          RUSTFLAGS: "-Dwarnings"
+
+      - name: Clippy strict (default, all targets)
+        if: ${{ !cancelled() }}
+        run: cargo clippy --all-targets
+        env:
+          RUSTFLAGS: "-Dwarnings"
+
+      - name: Clippy strict (every feature but wasm, all targets)
+        if: ${{ !cancelled() }}
+        run: cargo clippy --all-targets --features "$LINT_FEATURES"
+        env:
+          RUSTFLAGS: "-Dwarnings"
+
+      - name: Clippy (library code, f32 / f64 / f32x8 max and min forbidden)
+        if: ${{ !cancelled() }}
+        env:
+          CLIPPY_CONF_DIR: .github/clippy-lib
+          RUSTFLAGS: "-Dwarnings"
+        run: cargo clippy --lib --features "$LINT_FEATURES"
+      - name: Clippy (library code on wasm32, max and min forbidden)
+        if: ${{ !cancelled() }}
+        env:
+          CLIPPY_CONF_DIR: .github/clippy-lib
+          RUSTFLAGS: "-Dwarnings"
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo clippy --lib --target wasm32-unknown-unknown --features wasm
+      - name: Library clippy configuration is current and fires (canary)
+        if: ${{ !cancelled() }}
+        run: python3 scripts/clippy_lib_gate.py
+      - name: Hidden max / min check (tests)
+        if: ${{ !cancelled() }}
+        run: python3 scripts/test_clippy_lib_hidden_check.py
+      - name: No max / min hides under an allow of the lint
+        if: ${{ !cancelled() }}
+        run: python3 scripts/clippy_lib_hidden_check.py --features "$LINT_FEATURES"
+      - name: API boundary manifest (tests, then check, 0 compared fails)
+        if: ${{ !cancelled() }}
+        run: |
+          python3 scripts/test_api_boundary.py
+          python3 -c 'import os, tomllib; f = tomllib.load(open("scripts/api_boundary.toml", "rb"))["features"]; assert f == os.environ["LINT_FEATURES"], ("scripts/api_boundary.toml features differ from LINT_FEATURES", f)'
+          python3 scripts/api_boundary.py
+
+      - name: Build feature-gated examples (gpu / glsl / hlsl / blinkscript / msl / rust)
+        if: ${{ !cancelled() }}
+        run: cargo build --examples --features "glsl,hlsl,blinkscript,gpu,msl,rust"
+        env:
+          RUSTFLAGS: "-Dwarnings"
+
+  stack-budget:
+    name: Stack budget (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        if: ${{ !cancelled() }}
+      - uses: dtolnay/rust-toolchain@stable
+        if: ${{ !cancelled() }}
+      - name: wasm32 targets for the pinned toolchain
+        if: ${{ !cancelled() }}
+        run: rustup target add wasm32-wasip1 wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        if: ${{ !cancelled() }}
+        with:
+          shared-key: stack-budget
+      - name: Install wasmtime
+        if: ${{ !cancelled() }}
+        uses: bytecodealliance/actions/wasmtime/setup@v1
+      - name: wasmtime and Chrome are on the path
+        if: ${{ !cancelled() }}
+        run: |
+          wasmtime --version
+          if [ "$RUNNER_OS" = macOS ]; then
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --version
+          else
+            google-chrome --version
+          fi
+      - name: Frame gate and browser canary (tests of the prologue readers and the result check)
+        if: ${{ !cancelled() }}
+        run: |
+          python3 scripts/test_stack_frame_gate.py
+          python3 scripts/test_browser_stack_canary.py
+      - name: Stack budget (native debug / release, wasm32 release)
+        if: ${{ !cancelled() }}
+        run: scripts/stack_budget.sh
+
+  scip:
+    name: SCIP reach (L0 ratchet, integration ledger)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        if: ${{ !cancelled() }}
+      - uses: actions/setup-python@v6
+        if: ${{ !cancelled() }}
+        with:
+          python-version: "3.12"
+      - name: Install rust-analyzer and the wasm32 target
+        if: ${{ !cancelled() }}
+        run: |
+          rustup show active-toolchain
+          rustup component add rust-analyzer
+          rustup target add wasm32-unknown-unknown
+          rust-analyzer --version
+      - uses: Swatinem/rust-cache@v2
+        if: ${{ !cancelled() }}
+      - name: scip_reach oracle (検査器自身の試験)
+        if: ${{ !cancelled() }}
+        run: |
+          python3 scripts/test_scip_reach.py
+          python3 scripts/test_scip_scope.py
+          python3 scripts/test_test_only_features.py
+          python3 scripts/test_only_features.py
+      - name: Build SCIP indexes
+        if: ${{ !cancelled() }}
+        run: scripts/scip_index.sh
+      - name: No new L0 item, no stale baseline entry
+        if: ${{ !cancelled() }}
+        run: python3 scripts/scip_reach.py --check-baseline
+      - name: No local boundary entry reaches a parser
+        if: ${{ !cancelled() }}
+        run: |
+          python3 scripts/test_api_boundary_parsers.py
+          python3 scripts/api_boundary_parsers.py
+      - name: Every writer the call graph finds is classified
+        if: ${{ !cancelled() }}
+        run: python3 scripts/provenance_writers.py --index target/scip
+      - name: docs/integration-status.md is up to date
+        if: ${{ !cancelled() }}
+        run: |
+          python3 scripts/scip_reach.py --write docs/integration-status.md
+          if ! git diff --exit-code docs/integration-status.md; then
+            echo "::error::docs/integration-status.md is stale: run 'scripts/scip_index.sh && python3 scripts/scip_reach.py --write docs/integration-status.md' and commit the result"
+            exit 1
+          fi
