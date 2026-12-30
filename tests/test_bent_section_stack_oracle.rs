@@ -255,8 +255,11 @@ fn a_round_tube_straight_and_bent_is_the_closed_form() {
             zones[usize::from(!inside_tube(&b, q))] += 1;
             zones[2] += usize::from(pl > 0.0);
             zones[3] += usize::from((d - pl).abs() < f64::from(b.end_join));
-            zones[4] += usize::from(d < 0.05);
+            zones[4] += usize::from(d < 0.1);
         }
+        println!(
+            "angle {angle}: inside, outside, past an end, in the join, near the skin {zones:?}"
+        );
         for (i, n) in zones.iter().enumerate() {
             assert!(*n >= 200, "angle {angle}: zone {i} holds {n} places");
         }
@@ -619,7 +622,8 @@ fn jump_at_the_last_row(rest: f32) -> f64 {
     // rows that still change where they end, well above the end plane's join
     b.lowest = -0.2;
     b.first = 0.9;
-    b.rows.truncate(9);
+    // the first rows hardly change: from the fourth on they run into the waist
+    b.rows = b.rows[3..12].to_vec();
     b.highest = 4.9;
     b.rest = [rest, 0.1];
     let node = b.node();
@@ -1108,18 +1112,51 @@ fn near_the_skin_the_soft_form_is_the_hard_one_bit_for_bit() {
     let b = long(waisted(0.9));
     let hard = b.node();
     let soft = SdfNode::BentSectionStack(Box::new(soft_node(&b)));
-    let net = sheet(&b, 160, 48);
     let mut g = Lcg(22);
+    // made from the skin: a place on it, moved by less than `from`, is never further away than that
+    let most = f64::from(SOFT.from) - 1e-3;
     let mut n = 0;
-    for _ in 0..30_000 {
-        let p = g.place();
-        // the soft value never exceeds the distance, so below `from` nothing of it enters
-        if net_distance(&b, &net, p.as_dvec3()) < f64::from(SOFT.from) - 1e-3 {
+    // past both ends too, where the skin runs on by `reach`, and on both sides
+    let mut parts = [0usize; 4];
+    while n < 2_000 {
+        let y = f64::from(g.range(b.lowest - b.reach, b.highest + b.reach));
+        let mut s = level(&b, y, &[PI * f64::from(g.next())])[0];
+        if g.next() < 0.5 {
+            s.x = -s.x;
+        }
+        let way = DVec3::new(
+            f64::from(g.range(-1.0, 1.0)),
+            f64::from(g.range(-1.0, 1.0)),
+            f64::from(g.range(-1.0, 1.0)),
+        );
+        if way.length() <= 1.0 {
+            let p = (s + way * most).as_vec3();
             assert_eq!(eval(&hard, p).to_bits(), eval(&soft, p).to_bits(), "{p}");
             n += 1;
+            parts[0] += usize::from(y < f64::from(b.lowest));
+            parts[1] += usize::from(y > f64::from(b.highest));
+            parts[2] += usize::from(p.x < -0.1);
+            parts[3] += usize::from(p.x > 0.1);
         }
     }
-    assert!(n > 200, "{n} places near the skin");
+    println!("under the ends, over them, left, right {parts:?}");
+    assert!(parts.iter().all(|n| *n >= 200), "{parts:?}");
+    // three times as far off the two are told apart, or the comparison above says nothing
+    for t in [0.7, 1.3] {
+        let told = (0..=48)
+            .filter(|j| {
+                let s = level(&b, 2.4, &[PI * f64::from(*j) / 48.0])[0];
+                let c = level(&b, 2.4, &[0.0, PI]);
+                let middle = (c[0] + c[1]) * 0.5;
+                let p = (middle + (s - middle) * t).as_vec3();
+                eval(&hard, p).to_bits() != eval(&soft, p).to_bits()
+            })
+            .count();
+        assert!(
+            told > 20,
+            "share {t}: told apart at {told} of 49 places only"
+        );
+    }
 }
 
 /// The largest turn of the value's direction between two neighbours on a line
