@@ -109,6 +109,13 @@ const ROWS_ADDED_AFTER_443238E4: &[&str] = &[
     "branch_join_added_length_sides",
     "branch_join_added_length_cleft",
     "join_around_added_length",
+    "profiled_bar_one_place",
+    "profiled_bar_one_place_stretched",
+    "profiled_bar_straight",
+    "profiled_bar_straight_eased",
+    "profiled_bar_flattening_eased",
+    "join_around_least_width_and_swell",
+    "twist_stop_no_angle",
 ];
 
 /// The alice-det-math functions folded since `443238e4…` (and so in no earlier identifier's fold)

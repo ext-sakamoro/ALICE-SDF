@@ -6,12 +6,12 @@ _Generated from `tests/*.rs` (no timestamp: the file changes only when its conte
 
 | Category | Count |
 |----------|-------|
-| 🟢 Not ignored | 1723 |
+| 🟢 Not ignored | 1741 |
 | 🔴 Red by design | 7 |
 | ⏱ Gated (runtime / diagnostic / manual) | 10 |
 | ⚪ Pending (bare `#[ignore]`) | 0 |
 | 🟠 Known defect in one arm (the test runs) | 2 |
-| **Total** | **1740** |
+| **Total** | **1758** |
 
 `Not ignored` means only that the test carries no `#[ignore]`: this report does not run it.
 CI's `cargo test` is what says whether it passes.
@@ -55,7 +55,7 @@ Run them with `python3 scripts/run_ignored.py` or `cargo test --release -- --ign
 - `this_crate_writes_what_the_alembic_library_writes_for_the_same_mesh` (test_alembic_oracle.rs) — needs the Alembic library programs of tests/oracle (the alembic-oracle CI job)
 - `write_bincode1_fixtures` (test_bincode1_fixtures.rs) — writes tests/fixtures/bincode1; run only to capture
 
-## 🟢 Not ignored (1723)
+## 🟢 Not ignored (1741)
 
 Per-file counts (the test names are in `tests/`):
 
@@ -74,6 +74,7 @@ Per-file counts (the test names are in `tests/`):
 | `test_smooth_ops_oracle.rs` | 21 |
 | `test_tight_aabb_fold_oracle.rs` | 21 |
 | `test_loft_oracle.rs` | 20 |
+| `test_branch_join_oracle.rs` | 19 |
 | `test_grid_warp_oracle.rs` | 18 |
 | `test_shape_analysis_oracle.rs` | 18 |
 | `test_smooth_blend_oracle.rs` | 18 |
@@ -90,12 +91,12 @@ Per-file counts (the test names are in `tests/`):
 | `test_gpu_law_parity.rs` | 14 |
 | `test_validity_air_proof.rs` | 14 |
 | `test_io_format_oracle.rs` | 13 |
+| `test_join_around_oracle.rs` | 13 |
 | `test_profiled_bar_oracle.rs` | 13 |
 | `test_rotation_by_height_oracle.rs` | 13 |
 | `test_texture_fit_oracle.rs` | 13 |
 | `test_union_bound_oracle.rs` | 13 |
 | `test_value_along_line_oracle.rs` | 13 |
-| `test_branch_join_oracle.rs` | 12 |
 | `test_validity_oracle.rs` | 12 |
 | `mesh_bvh_closest_triangle.rs` | 11 |
 | `test_binding_oracle.rs` | 11 |
@@ -134,7 +135,6 @@ Per-file counts (the test names are in `tests/`):
 | `test_glsl_cpu_shim.rs` | 8 |
 | `test_glsl_export_oracle.rs` | 8 |
 | `test_gpu_eval_api_oracle.rs` | 8 |
-| `test_join_around_oracle.rs` | 8 |
 | `test_mesh_reorder_oracle.rs` | 8 |
 | `test_npr_analytic.rs` | 8 |
 | `test_point_transform_oracle.rs` | 8 |
@@ -165,6 +165,7 @@ Per-file counts (the test names are in `tests/`):
 | `det_math_calls.rs` | 6 |
 | `sdf_node_children.rs` | 6 |
 | `test_autodiff_oracle.rs` | 6 |
+| `test_det_golden.rs` | 6 |
 | `test_diff_oracle.rs` | 6 |
 | `test_gpu_workgroup_size.rs` | 6 |
 | `test_hlsl_export_oracle.rs` | 6 |
@@ -206,8 +207,8 @@ Per-file counts (the test names are in `tests/`):
 | `test_add_by_place_oracle.rs` | 4 |
 | `test_bake_mass_oracle.rs` | 4 |
 | `test_bar_join_turn_cases_oracle.rs` | 4 |
+| `test_binary_refusal.rs` | 4 |
 | `test_constraint_oracle.rs` | 4 |
-| `test_det_golden.rs` | 4 |
 | `test_dual_contouring_invariants.rs` | 4 |
 | `test_eval_grid_oracle.rs` | 4 |
 | `test_exact_eval_cache.rs` | 4 |

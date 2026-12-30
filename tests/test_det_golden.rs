@@ -248,10 +248,145 @@ fn the_added_length_shows_in_its_golden_rows() {
     assert_eq!(rows, 3);
 }
 
+/// Cases of the bar, the join around and the stopped twist between those of the corpus: a bar whose ends are one
+/// place, one without a bow, a least width and a swell in one join, a twist by no angle. Beside each: the same
+/// tree with one thing changed that the row is about.
+fn bar_join_turn_scenes() -> Vec<(&'static str, SdfNode, Vec<SdfNode>)> {
+    use alice_sdf::operations::{Fade, FadeOf, JoinAroundData, LeastWidth, SmoothKernel, Swell};
+    use alice_sdf::types::{BarDivisor, BarRadii, ProfiledBar, TwistStop};
+    let bar = |b: Vec3, flatten: f32, ease: f32, divisor: BarDivisor| {
+        SdfNode::profiled_bar(ProfiledBar {
+            a: Vec3::new(0.0, -0.5, 0.0),
+            b,
+            radii: BarRadii::Through([0.25, 0.375, 0.3125, 0.1875]),
+            bow: 0.0,
+            across: Vec3::new(0.6, 0.0, 0.8),
+            flatten,
+            ease,
+            shortest: 1e-3,
+            divisor,
+        })
+        .expect("a bar in range")
+    };
+    let (same, far) = (Vec3::new(0.0, -0.5, 0.0), Vec3::new(0.25, 0.75, 0.125));
+    let full = BarDivisor::Full;
+    let flat = BarDivisor::Flattening;
+    let join = |least: bool, height: f32| {
+        let fade = |of, from, to| Fade { of, from, to };
+        let around = |y| FadeOf::Distance {
+            point: Vec3::new(0.0, y, 0.0),
+        };
+        let data = JoinAroundData {
+            width: 0.5,
+            extra: 0.0,
+            kernel: SmoothKernel::Cubic,
+            fade: fade(around(0.25), 1.0, 0.25),
+            least: least.then_some(LeastWidth {
+                least: 0.0625,
+                turn: 0.09375,
+            }),
+            swell: Some(Swell {
+                height,
+                reach: 0.625,
+                fades: vec![fade(FadeOf::Value, 0.5, 0.0), fade(around(0.125), 1.5, 0.5)],
+            }),
+        };
+        let ball = |x: f32| SdfNode::sphere(0.75).translate(x, 0.0, 0.0);
+        ball(-0.625)
+            .join_around(ball(0.625), data)
+            .expect("a join in range")
+    };
+    let turned = |angle: f32| {
+        SdfNode::box3d(1.0, 2.5, 0.5)
+            .twist_stop(TwistStop {
+                angle,
+                start: -0.5,
+                length: 1.25,
+                ease: 0.5,
+            })
+            .expect("a twist in range")
+    };
+    vec![
+        (
+            "profiled_bar_one_place",
+            bar(same, 1.0, 0.0, full),
+            vec![bar(same, 1.0625, 0.0, full)],
+        ),
+        (
+            "profiled_bar_one_place_stretched",
+            bar(same, 1.25, 0.0, full),
+            vec![bar(same, 1.0, 0.0, full), bar(same, 1.1875, 0.0, full)],
+        ),
+        (
+            "profiled_bar_straight",
+            bar(far, 1.0, 0.0, full),
+            vec![bar(far, 1.0, 0.0, flat)],
+        ),
+        (
+            "profiled_bar_straight_eased",
+            bar(far, 1.0, 0.5, full),
+            vec![bar(far, 1.0, 0.0, full)],
+        ),
+        (
+            "profiled_bar_flattening_eased",
+            bar(far, 0.75, 0.5, flat),
+            vec![bar(far, 0.75, 0.0, flat), bar(far, 0.75, 0.5, full)],
+        ),
+        (
+            "join_around_least_width_and_swell",
+            join(true, 0.0625),
+            vec![join(false, 0.0625), join(true, 0.0)],
+        ),
+        ("twist_stop_no_angle", turned(0.0), vec![turned(0.0625)]),
+    ]
+}
+
+/// Half the grid's size, and every second place close to the plane between the join's two balls
+fn near_grid() -> Vec<Vec3> {
+    grid()
+        .into_iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let p = p * 0.5;
+            Vec3::new(if i % 2 == 0 { p.x } else { p.x * 0.125 }, p.y, p.z)
+        })
+        .collect()
+}
+
+/// What each of these rows is about shows in it: with that changed, many of its values are others. A twist by no
+/// angle is its child, bit for bit.
+#[test]
+fn the_bar_join_and_turn_rows_show_what_they_are_about() {
+    let pts = near_grid();
+    let bits = |n: &SdfNode| -> Vec<u32> { pts.iter().map(|&p| eval(n, p).to_bits()).collect() };
+    let mut read = 0;
+    for (name, node, changed) in bar_join_turn_scenes() {
+        let own = bits(&node);
+        for (i, other) in changed.iter().enumerate() {
+            let told = own
+                .iter()
+                .zip(bits(other))
+                .filter(|(a, b)| **a != *b)
+                .count();
+            assert!(told > 40, "{name}, change {i}: {told} of {}", pts.len());
+            read += 1;
+        }
+        if name == "twist_stop_no_angle" {
+            assert_eq!(own, bits(&SdfNode::box3d(1.0, 2.5, 0.5)), "{name}");
+        }
+    }
+    assert_eq!(read, 10);
+}
+
 fn far_hashes() -> Vec<(&'static str, String)> {
     far_scenes()
         .into_iter()
         .chain(added_length_scenes(0.125))
+        .chain(
+            bar_join_turn_scenes()
+                .into_iter()
+                .map(|(name, node, _)| (name, node, near_grid())),
+        )
         .map(|(name, node, pts)| (name, hash_node(&node, &pts)))
         .collect()
 }
