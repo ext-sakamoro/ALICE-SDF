@@ -474,12 +474,21 @@ fn a_stored_join_is_read_back_and_checked_again() {
         let p = g.place(1.0);
         assert_eq!(eval(&tree.root, p).to_bits(), eval(&back.root, p).to_bits());
     }
-    let broken = text.replace("\"width\": 0.5", "\"width\": -0.5");
-    assert_ne!(broken, text, "the width is in the text");
+    // The stored text with one number of it turned negative. The number is written the way the file writes an
+    // `f32`, so 0.08 is looked for as 0.07999999821186066
+    let negated = |name: &str, value: f32| {
+        let stored = serde_json::Value::from(f64::from(value));
+        let broken = text.replace(
+            &format!("\"{name}\": {stored}"),
+            &format!("\"{name}\": -{stored}"),
+        );
+        assert_ne!(broken, text, "the {name} is in the text");
+        broken
+    };
+    let broken = negated("width", join.width);
     let said = from_json_string(&broken).expect_err("refused").to_string();
     assert!(said.contains("width"), "{said}");
-    let broken = text.replace("\"turn\": 0.08", "\"turn\": -0.08");
-    assert_ne!(broken, text, "the turn is in the text");
+    let broken = negated("turn", join.least.expect("a least width").turn);
     let said = from_json_string(&broken).expect_err("refused").to_string();
     assert!(said.contains("least width"), "{said}");
 }
