@@ -9,6 +9,14 @@ For releases prior to v1.5.0 (v0.1.0 – v1.3.0), see [CHANGELOG-history.md](CHA
 ## [Unreleased]
 
 ### Added
+- `SdfNode::ProfiledBar` (`SdfNode::profiled_bar`、`primitives::ProfiledBarLaw`): 半径が 4 つの値を通るか 2 つの値の間をまっすぐ変わる棒 反り (bow) と平たさ (flattening)、両端の緩め (ease) を持つ 値は傾きの上界で割ってあり、残る傾きは `eval_lipschitz` が返す 半径が 0 を下回る棒と、急に止まる端にまっすぐな半径を置く組は名前つきで拒否 試験 `tests/test_profiled_bar_oracle.rs`
+- `SdfNode::BentSectionStack` (`SdfNode::bent_section_stack`、`primitives::BentSectionStackData`): 直線 → 1 つの曲がり → 直線と進む中心線に沿った平らな断面 `|x/w|^P + |(z − c)/H|^P = 1` の積み重ね 両端は平面で閉じ、角は 3 次の核で丸める 値は表面までの距離で傾きは 1 作れない形は理由の名前つきで拒否し、保存した木も読み込み時に同じ検査をかける (JSON では知らない項目名も拒否) 試験 `tests/test_bent_section_stack_oracle.rs`
+- `SdfNode::JoinAround` (`SdfNode::join_around`、`operations::JoinAround`): 幅が場所のフェードで細くなる滑らかな和 (4 次か 3 次の核) 継ぎ目の脇の膨らみと、幅の下限 (`LeastWidth`) を選べる 試験 `tests/test_join_around_oracle.rs`
+- `SdfNode::BranchJoin` (`SdfNode::branch_join`、`operations::BranchJoinLaw`): 幹と 2 本の枝を 1 つの演算でつなぐ 枝の間の割れ目の幅は、両方の枝が幹にどれだけ入ったかで広がる 左右を入れ替えても同じ bits 試験 `tests/test_branch_join_oracle.rs`
+- `SdfNode::AddByPlace` (`SdfNode::add_by_place`、`operations::AddByPlace`): 子の値に `量 × フェードの積` を足す 2 つ目の量との間をもう 1 つのフェードで選べる フェード (`operations::Fade`) は場所・値のほか、曲がる線からの深さと線に沿った高さ (`FadeOf::LineDepth` / `LineHeight`) を読む 線の曲がりの中心で高さの傾きが抑えられない積は拒否 試験 `tests/test_add_by_place_oracle.rs`、`tests/test_value_along_line_oracle.rs`
+- `SdfNode::TwistStop` (`SdfNode::twist_stop`、`modifiers::TwistStopLaw`): Y 軸まわりのねじりが、ある長さで決めた角度に届き、その先は同じ角度のまま 始まりと終わりを緩められる 試験 `tests/test_twist_stop_oracle.rs`
+- `SdfNode::RotationByHeight` (`SdfNode::rotation_by_height`、`modifiers::RotationByHeightLaw`): 縦の軸まわりの回転か水平の軸まわりのうなずきが、2 つの高さの間で入る 形が折り返す組は、作る時も読み込む時も拒否 試験 `tests/test_rotation_by_height_oracle.rs`
+- 上の 7 つの node に共通: enum の最後に足したので、保存した木の番号はそのまま CPU の評価・勾配・区間・Lipschitz・tight AABB (試験 `tests/test_box_of_joined_parts_oracle.rs`) に対応 bytecode への compile は node の名前つきで拒否 (`UnsupportedPrimitive`)、shader への変換は `shader_unsupported_nodes` が名前を返す
 - `SmoothKernel::QuadraticSoftFifth`: `SdfNode::SmoothBlend` の 5 つ目の核 幅 `k/1.1` の `SmoothUnion` の端で一度に変わる曲がり方を、幅の 5 分の 1 をかけて変わるようにする 食い込みは a = b で `k(1 + 1/300)/4.4`、`|a − b| = k` で 2 階微分まで 0 につながる 核は最後に足したので、既存の核の番号・値・保存形式は変わらない 試験 `tests/test_smooth_blend_oracle.rs`
 - `SmoothKernel::Cubic`: `SdfNode::SmoothBlend` の 4 つ目の核 食い込みは `k·h³/6` (`h = max(1 − |a − b|/k, 0)`)、a = b で `k/6`、`|a − b| = k` で 2 階微分まで 0 につながる 既存の 3 つの核の番号・値・保存形式は変わらない 核は最後に足したので、保存した木の核の番号はそのまま読める 試験 `tests/test_smooth_blend_oracle.rs`
 - `RustSource` (`compiled::rust`) が `Polygon2D` を書く: 頂点 (`aux_data`) を関数内の `const` 配列にし、辺の loop を `shapes_2d::sdf_polygon_2d_flat` と同じ演算・同じ順で書く (最小・最大は det-math の `min` / `max`、3 点未満は 1e10) 生成した Rust は `eval_compiled` と bit まで一致する 試験 `tests/test_rust_transpiler_oracle.rs` に多角形 11 例 (三角形 / 凸 / 凹 / subtract の穴 / 時計回りと反時計回り / 2 点 / 重なる頂点 / 一直線の点 / 変換と blend) と、頂点・辺の上と 1 ulp 隣・押し出しの端の点を足し、tree の `eval` と `eval_compiled` が多角形で bit 一致することも確かめる

@@ -30,7 +30,7 @@ ALICE-SDFは、ポリゴンメッシュの代わりに**形状の数学的記述
 - **頂点フィルタ** - Octahedral（法線/タンジェント、角度誤差 1% 未満で 50〜75% 削減）、Quaternion（回転、最大成分＋循環スウィズル）、Exponential（浮動小数の仮数＋共有指数）
 - **トライアングルストリップ化** - Evans-Skiena-Varshney 貪欲ストリップアルゴリズム（8トライアングル先読みバッファ、閉じたメッシュでインデックス数を約 48% 削減）、プリミティブリスタート／退化三角形結合の両モード対応
 - **Naniteスタイル meshlet クラスタ** - V2 隣接情報 + `cone_weight` 拡張と `NormalCone`（basic + `cone_apex`）による Vulkan `VK_EXT_mesh_shader` / DirectX 12 mesh shader カリング対応
-- **74プリミティブ、25演算、7トランスフォーム、24モディファイア**（`SdfNode` の 130 variant、`SdfNode::category()` で数えた値）
+- **80プリミティブ、28演算、9トランスフォーム、29モディファイア**（`SdfNode` の 146 variant、`SdfNode::category()` で数えた値）
 - **5層メッシュ永続化** - ABMバイナリフォーマット、LODチェーン永続化、FIFO排出チャンクキャッシュ、Unity/UE5/UE6ネイティブエクスポート
 - **Chamfer & Stairsブレンド** - ハードエッジベベルおよびステップ状CSG遷移
 - **区間演算（Interval Arithmetic）** - 空間プルーニング用の保守的AABB評価とリプシッツ定数追跡
@@ -130,7 +130,7 @@ SDFは任意の点から表面までの最短距離を返します:
 
 ```
 SdfNode
-  |-- プリミティブ (74): Sphere, Box3D, Cylinder, Torus, Plane, Capsule, Cone, Ellipsoid,
+  |-- プリミティブ (80): Sphere, Box3D, Cylinder, Torus, Plane, Capsule, Cone, Ellipsoid,
   |                    RoundedCone, Pyramid, Octahedron, HexPrism, Link, Triangle, Bezier,
   |                    RoundedBox, CappedCone, CappedTorus, InfiniteCylinder, RoundedCylinder,
   |                    TriangularPrism, CutSphere, CutHollowSphere, DeathStar, SolidAngle,
@@ -146,8 +146,10 @@ SdfNode
   |                    FischerKochS, PMY,                                          ← TPMS曲面
   |                    Circle2D, Rect2D, Segment2D, Polygon2D,                   ← 2Dプリミティブ（押し出し）
   |                    RoundedRect2D, Annular2D,                                   ← 2Dプリミティブ（押し出し）
+  |                    Loft, LoftCurves, SectionStack, SmoothSectionStack,         ← 断面をつないだ立体
+  |                    ProfiledBar, BentSectionStack,                             ← 半径の変わる棒、曲がる線に沿った平らな断面
   |                    Terrain                                                     ← 手続き的バイオーム地形（FBM + Voronoi侵食）
-  |-- 演算 (25): Union, Intersection, Subtraction,
+  |-- 演算 (28): Union, Intersection, Subtraction,
   |              SmoothUnion, SmoothIntersection, SmoothSubtraction,
   |              ChamferUnion, ChamferIntersection, ChamferSubtraction,
   |              StairsUnion, StairsIntersection, StairsSubtraction,
@@ -155,12 +157,16 @@ SdfNode
   |              XOR, Morph,                                                       ← ブーリアン/補間
   |              ColumnsUnion, ColumnsIntersection, ColumnsSubtraction,            ← hg_sdfカラム
   |              Pipe, Engrave, Groove, Tongue,                                    ← hg_sdf高度操作
-  |              MetricBlend                                                       ← 泡の内側と外側で別の場
-  |-- トランスフォーム (7): Translate, Rotate, Scale, ScaleNonUniform,
+  |              MetricBlend,                                                      ← 泡の内側と外側で別の場
+  |              SmoothBlend,                                                      ← 核を選べるスムースブーリアン
+  |              JoinAround, BranchJoin                                            ← 場所で幅の変わる接合
+  |-- トランスフォーム (9): Translate, Rotate, Scale, ScaleNonUniform,
   |                        ProjectiveTransform,                                    ← 逆行列付き射影変換
   |                        LatticeDeform,                                          ← 自由形状変形（FFD）グリッド
-  |                        SdfSkinning                                             ← ボーンウェイトスケルタル変形
-  |-- モディファイア (24): Twist, Bend, RepeatInfinite, RepeatFinite, Noise, Round, Onion, Elongate,
+  |                        SdfSkinning,                                            ← ボーンウェイトスケルタル変形
+  |                        GridWarp,                                               ← アフィン写像の格子（ポーズから静止姿勢へ戻す）
+  |                        BellPull                                                ← 折り返さない Gaussian の引き
+  |-- モディファイア (29): Twist, Bend, RepeatInfinite, RepeatFinite, Noise, Round, Onion, Elongate,
   |                   Mirror, Revolution, Extrude, Taper, Displacement, SineDisplacement, PolarRepeat, SweepBezier,
   |                   Shear,                                                       ← 3軸せん断変形
   |                   OctantMirror,                                                ← 48重対称性
@@ -169,7 +175,11 @@ SdfNode
   |                   HeightmapDisplacement,                                       ← ハイトマップ駆動表面変位
   |                   SurfaceRoughness,                                            ← FBMノイズラフネス
   |                   Animated,                                                    ← タイムライン駆動パラメータアニメーション
-  |                   WithMaterial                                                 ← PBRマテリアル割り当て
+  |                   WithMaterial,                                                ← PBRマテリアル割り当て
+  |                   Pose,                                                        ← 剛体運動をポーズとして印付け（静止点用）
+  |                   RepeatCells,                                                 ← 隣を鏡映できるセル反復
+  |                   TwistStop, RotationByHeight,                                 ← ある区間で回り、その先は一定の回転
+  |                   AddByPlace                                                   ← フェードの積で決まる場所に値を足す
 ```
 
 ## 使い方
