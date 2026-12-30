@@ -1,0 +1,50 @@
+name: Bar, join and turn cases
+
+# Runs tests/test_bar_join_turn_cases_oracle.rs alone, on the three systems of the CI workflow's test job
+on:
+  push:
+    branches: ['wip/20261231-bar-join-turn-cases']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_NET_RETRY: "5"
+  CARGO_HTTP_MULTIPLEXING: "false"
+
+jobs:
+  cases:
+    name: Cases (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+
+      # the tests speak for the sources they were written against, and for no others
+      - name: The sources are the ones the tests were written against
+        run: |
+          set -euo pipefail
+          tree=$(git rev-parse HEAD:src)
+          echo "commit $(git rev-parse HEAD)"
+          echo "src tree $tree"
+          test "$tree" = d2682d276d2f5738bb72b72859f61246574698f5
+
+      - name: Test (counted)
+        run: |
+          set -euo pipefail
+          rustc -vV
+          cargo test --locked --test test_bar_join_turn_cases_oracle 2>&1 | tee cases.log
+          python3 scripts/libtest_count.py cases.log --min 4 --what "bar, join and turn cases"
