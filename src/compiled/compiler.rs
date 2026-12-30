@@ -2255,6 +2255,17 @@ mod tests {
         }
     }
 
+    /// The first code after a list of codes that starts at 0 and has no gap.
+    fn first_free(codes: &[u32]) -> f32 {
+        for (i, c) in codes.iter().enumerate() {
+            assert_eq!(
+                *c as usize, i,
+                "codes start at 0 and have no gap: {codes:?}"
+            );
+        }
+        codes.len() as f32
+    }
+
     /// A `SmoothBlend` instruction whose kernel / mode code the compiler never writes
     /// (a corrupted program) evaluates to NaN in the scalar and the SIMD tables: no
     /// guessed kernel, no panic. Valid codes still evaluate.
@@ -2277,9 +2288,21 @@ mod tests {
             .iter()
             .position(|x| x.opcode == OpCode::SmoothBlend)
             .expect("the program has a SmoothBlend instruction");
+        // the first codes no kernel and no mode has, from the enums' own lists
+        let free_kernel = first_free(&SmoothKernel::ALL.map(SmoothKernel::code));
+        let free_mode = first_free(
+            &[
+                BlendMode::Union,
+                BlendMode::Intersection,
+                BlendMode::Subtraction,
+            ]
+            .map(BlendMode::code),
+        );
         for (k, m) in [
-            (4.0, 0.0),
-            (0.0, 3.0),
+            (free_kernel, 0.0),
+            (0.0, free_mode),
+            (0.0, free_kernel),
+            (free_kernel, free_mode),
             (0.5, 0.0),
             (0.0, -1.0),
             (f32::NAN, 0.0),
