@@ -55,8 +55,15 @@ fn caller_id() -> Provenance {
 /// The identifier alice-sdf stamped with alice-det-math 0.5.2 at 39507d1b (`6e98f0be…`); this
 /// build no longer reproduces it (it is not in `PREVIOUS_SDF_SEMANTICS_IDS`), so the loaders refuse
 /// it, while the shared judge given it as an earlier identifier reads it as `VerifiedPrevious`
-const EARLIER: [u8; 32] = {
-    let hex = *b"6e98f0bed3f8691ca470ae2fe2c404c893856a3e3f6a9cda9d67528ae8074b37";
+const EARLIER: [u8; 32] =
+    id_from_hex(b"6e98f0bed3f8691ca470ae2fe2c404c893856a3e3f6a9cda9d67528ae8074b37");
+
+/// The identifier before the cubic kernel and the quadratic one with a soft end (`443238e4…`):
+/// only golden rows were added after it, so the loaders read what it stamped
+const KEPT: [u8; 32] =
+    id_from_hex(b"443238e4a561285522719dad6a7cec11e988f39406108593c375cd5762cb133d");
+
+const fn id_from_hex(hex: &[u8; 64]) -> [u8; 32] {
     let mut id = [0u8; 32];
     let mut i = 0;
     while i < 32 {
@@ -64,7 +71,7 @@ const EARLIER: [u8; 32] = {
         i += 1;
     }
     id
-};
+}
 
 const fn hex_digit(c: u8) -> u8 {
     if c <= b'9' {
@@ -1004,6 +1011,27 @@ fn asdf_loaders_check_the_identifier() {
             other => panic!("expected SemanticsMismatch, got {other:?}"),
         }
     }
+    std::fs::remove_file(&path).ok();
+}
+
+/// A tree stored under `443238e4…`, the one earlier identifier this build reproduces, still loads,
+/// through both loaders, to the same tree
+#[test]
+fn an_asdf_stored_under_the_previous_identifier_still_loads() {
+    let tree = SdfTree::new(SdfNode::sphere(1.0).smooth_union(SdfNode::box3d(1.0, 2.0, 0.5), 0.25));
+    assert_eq!(alice_sdf::PREVIOUS_SDF_SEMANTICS_IDS, &[KEPT]);
+    let path = temp("previous.asdf");
+    io::save_asdf_with_provenance(&tree, &path, &Provenance::new(KEPT)).unwrap();
+    // bytes 16..48 of the header are the identifier
+    assert_eq!(std::fs::read(&path).unwrap()[16..48], KEPT);
+    let text = |t: &SdfTree| serde_json::to_string(t).unwrap();
+    assert_eq!(text(&io::load_asdf(&path).unwrap()), text(&tree));
+    let (back, semantics) = io::load_asdf_unverified(&path).unwrap().into_parts();
+    assert_eq!(
+        semantics,
+        StoredSemantics::VerifiedPrevious(Provenance::new(KEPT))
+    );
+    assert_eq!(text(&back), text(&tree));
     std::fs::remove_file(&path).ok();
 }
 
@@ -3415,14 +3443,11 @@ fn alembic_without_identifier_is_missing_and_a_malformed_archive_unreadable() {
 //   heightmap_stamped.png  2a2916103a5cf31330f5a3330dec140a1722c6f4e1497a9610b2c459469d1c13
 //                          Heightmap::from_image_bytes(plain.png, &HeightmapImageConfig::new(
 //                          40.0, 16.0, 12.0)).to_png(..) (16-bit grey, the identifier in tEXt)
-//   heightmap_stamped_21a604a0.png
-//                          2a2916103a5cf31330f5a3330dec140a1722c6f4e1497a9610b2c459469d1c13
-//                          the same written by the build whose identifier was 21a604a0… (before
-//                          the quadratic kernel with a soft end), read as VerifiedPrevious
 //   heightmap_stamped_443238e4.png
 //                          95b00f67ee9e31086ace7bf2119b3937780dfb9ac75c56e32b3f4b2b73375e3a
 //                          the same written by the build whose identifier was 443238e4… (before
-//                          the cubic kernel), read as VerifiedPrevious: only golden rows were added
+//                          the cubic kernel and the quadratic one with a soft end), read as
+//                          VerifiedPrevious: only golden rows were added
 //   heightmap_stamped_d7389231.png
 //                          326570f12b9b9763e85ab9e0950ef00e287a998ea59b3c428b6d5fc2874aeefd
 //                          the same written by the build whose identifier was d7389231… (before
@@ -3588,43 +3613,21 @@ fn heightmap_images_carry_and_check_the_identifier() {
     std::fs::remove_file(&path).ok();
     assert_eq!(pinned.heights, back.heights);
 
-    // the same image written under 21a604a0… (before the quadratic kernel with a soft end) and under
-    // 443238e4… (before the cubic kernel) reads as VerifiedPrevious, to the same heights: the two
-    // kernels only added golden rows
-    let kept_ids = [
-        (
-            "heightmap_stamped_21a604a0.png",
-            "21a604a00787f3f0ffcab9a82a0bf4576bde0a5c4738a301484a804c9b8938cb",
-        ),
-        (
-            "heightmap_stamped_443238e4.png",
-            "443238e4a561285522719dad6a7cec11e988f39406108593c375cd5762cb133d",
-        ),
-    ]
-    .map(|(file, hex)| {
-        let id: [u8; 32] =
-            core::array::from_fn(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap());
-        (file, id)
-    });
+    // the same image written under 443238e4… (before the cubic kernel and the quadratic one with a
+    // soft end) reads as VerifiedPrevious, to the same heights: only golden rows were added
+    assert_eq!(alice_sdf::PREVIOUS_SDF_SEMANTICS_IDS, &[KEPT]);
+    let kept = std::fs::read(fixture("heightmap_stamped_443238e4.png")).unwrap();
+    assert!(provenance::from_bytes(&kept)
+        .unwrap()
+        .is_written_under(&Provenance::new(KEPT)));
+    let (kept_hm, kept_status) = Heightmap::from_image_bytes(&kept, &cfg)
+        .unwrap()
+        .into_parts();
     assert_eq!(
-        alice_sdf::PREVIOUS_SDF_SEMANTICS_IDS,
-        &kept_ids.map(|(_, id)| id)
+        kept_status,
+        StoredSemantics::VerifiedPrevious(Provenance::new(KEPT))
     );
-    for (file, id) in kept_ids {
-        let kept = std::fs::read(fixture(file)).unwrap();
-        assert!(provenance::from_bytes(&kept)
-            .unwrap()
-            .is_written_under(&Provenance::new(id)));
-        let (kept_hm, kept_status) = Heightmap::from_image_bytes(&kept, &cfg)
-            .unwrap()
-            .into_parts();
-        assert_eq!(
-            kept_status,
-            StoredSemantics::VerifiedPrevious(Provenance::new(id)),
-            "{file}"
-        );
-        assert_eq!(kept_hm.heights, back.heights, "{file}");
-    }
+    assert_eq!(kept_hm.heights, back.heights);
 
     // the same image written under the identifiers before that is refused, naming the identifier it
     // carries: the repeat_finite fix moved three golden rows, so none of them names this build's
