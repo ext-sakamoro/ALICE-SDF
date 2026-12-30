@@ -9,9 +9,25 @@
 //!
 //! holds over the whole patch. `m` is taken towards the place from the nearest point of the patch's flat
 //! picture, which leaves only the last term where the foot lies inside. A patch whose bound isn't below the
-//! best place by more than `δ` is left out, any other is halved. The bound's loss shrinks with the patch, so
-//! this ends by itself; no count of steps ends it. `δ` is `1e-6` of the body's height, and it is the only
-//! error: a place nearer by less than `δ` may be missed, never one nearer by more.
+//! best place by more than `δ` is left out, any other is halved on the side that loses more. `δ` is `1e-6` of
+//! the body's height, and it is the only error: a place nearer by less than `δ` may be missed, never one
+//! nearer by more.
+//!
+//! # Why it ends
+//!
+//! No count of steps ends the search; this does. Let `L` be the sum of the two sides' losses, each with its
+//! share of the last term, and `s` the distance to that nearest point of the flat picture.
+//!
+//! - `m·r ≥ s − L`, so the bound is at least `s − 2L`
+//! - the skin at that same height and angle, both inside the patch, is at most `s + L` away. It is tried
+//!   whenever the patch can't be left out, whether or not the patch's middle was nearer than the best place.
+//!   From then on the best place is at most `s + L` away
+//! - together the bound is at least `best − 3L`, and the patch is left out at the latest when `3L ≤ δ`
+//!
+//! A side's loss is at most its half size times the skin's rate plus its share of the last term, so it goes to
+//! 0 as that side is halved. The side halved is the one with the larger loss, so the other's is no larger, and
+//! `L` goes to 0. Trying the middles alone isn't enough: where the skin runs straight in height, that side
+//! loses nothing and is never halved, and a nearest place at another height than the middle is never reached.
 //!
 //! Author: Moroya Sakamoto
 
@@ -162,6 +178,8 @@ impl Tree {
         let mut stack: WorkStack<Patch, 32> = WorkStack::new();
         stack.push(whole);
         while let Some(q) = stack.pop() {
+            #[cfg(test)]
+            tests::spend();
             let piece = &skin.pieces[q.piece];
             let level = skin.level(piece, q.h);
             let spot = skin.spot(&level, q.half, skin.round_at(q.j));
@@ -181,7 +199,6 @@ impl Tree {
                     },
                 ));
             }
-            let far = best.map_or(f64::INFINITY, |b| sqrt64(b.square));
             let m = piece.rates[q.half];
             let v = q.v * CELL;
             // towards the place from the nearest point of the flat picture
@@ -193,11 +210,8 @@ impl Tree {
                     0.0
                 }
             };
-            let flat = along(
-                along(r, spot.h, -foot(spot.h, q.u)),
-                spot.g,
-                -foot(spot.g, v),
-            );
+            let (up, round) = (foot(spot.h, q.u), foot(spot.g, v));
+            let flat = along(along(r, spot.h, -up), spot.g, -round);
             let size = length(flat);
             let turned = 0.5 * q.u * v * m.hg;
             let curved = [0.5 * q.u * q.u * m.hh + turned, 0.5 * v * v * m.gg + turned];
@@ -208,8 +222,34 @@ impl Tree {
                 loss[1] += v * dot(d, spot.g).abs();
                 bound = dot(d, r) - loss[0] - loss[1];
             }
-            if bound >= far - self.miss - ROUNDING * far {
+            let left_out = |best: &Option<Foot>| {
+                let far = best.map_or(f64::INFINITY, |b| sqrt64(b.square));
+                bound >= far - self.miss - ROUNDING * far
+            };
+            if left_out(best) {
                 continue;
+            }
+            // the skin where the flat picture is nearest: without it the search need not end
+            let start = Foot {
+                piece: q.piece,
+                half: q.half,
+                h: q.h,
+                g: q.j * CELL,
+                square,
+                spot,
+            };
+            let there = placed(
+                skin,
+                p,
+                start,
+                (q.h + up).law_max(piece.from).law_min(piece.to),
+                (start.g + round).law_max(0.0).law_min(FRAC_PI_2),
+            );
+            if best.is_none_or(|b| there.square < b.square) {
+                *best = Some(settle(skin, p, there));
+                if left_out(best) {
+                    continue;
+                }
             }
             // halve the side that loses more
             let parts = if loss[0] >= loss[1] {
@@ -444,4 +484,104 @@ fn settle_in(skin: &Skin, p: V3, start: Foot) -> (Foot, Push) {
         Push::None
     };
     (foot, push)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{BentLine, BentSectionStack, SectionRow};
+    use glam::Vec3;
+    use std::cell::Cell;
+
+    thread_local! {
+        /// Patches looked at, and how many may be
+        static SPENT: Cell<(u64, u64)> = const { Cell::new((0, u64::MAX)) };
+    }
+
+    /// One patch more. Over the limit the search itself is stopped, so a search without an end turns red
+    /// by its count and in no time
+    pub(super) fn spend() {
+        SPENT.with(|s| {
+            let (n, most) = s.get();
+            assert!(n < most, "more than {most} patches for one place");
+            s.set((n + 1, most));
+        });
+    }
+
+    /// Unlike sections, straight run-ons at both ends, bent by `angle`
+    #[allow(
+        clippy::disallowed_methods,
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        reason = "numbers of a test body, not of the law"
+    )]
+    fn waisted(angle: f32, reach: f32) -> BentSectionStack {
+        let row = |i: usize| {
+            let y = f64::from(-0.5 + 0.5 * i as f32);
+            let w = 1.1 - 0.35 * (-(y - 2.4).powi(2)).exp();
+            let m = 0.1 * (0.8 * y).sin();
+            SectionRow {
+                half_width: w as f32,
+                front: (m + 0.75 * w + 0.05) as f32,
+                back: (m - 0.65 * w) as f32,
+                middle: m as f32,
+            }
+        };
+        let line = BentLine {
+            start: 3.5,
+            length: 1.5,
+            angle,
+            ease: 0.1,
+            depth: 0.0,
+        };
+        BentSectionStack::new(
+            (0..13).map(row).collect(),
+            -0.5,
+            0.5,
+            2.25,
+            line,
+            [0.0, 5.0],
+            0.6,
+            reach,
+            0.0,
+            [0.1, 0.1],
+        )
+        .expect("a stack")
+    }
+
+    /// Places whose nearest skin lies in the straight run-on, at another height than the middle of any patch
+    /// halved in angle alone: angle, reach, and the place by its bits. With the middles alone the search had
+    /// no end here
+    const STRAIGHT: [(f32, f32, [u32; 3]); 13] = [
+        (0.4, 0.7, [0xbe0a_cf00, 0x3f9c_abae, 0x408d_3aef]),
+        (0.4, 0.7, [0x403a_46b9, 0x3f99_e4db, 0x408d_7fec]),
+        (0.4, 0.7, [0x400c_6b26, 0x3f86_98c2, 0x4080_7de8]),
+        (0.4, 0.7, [0x3fe8_f35c, 0x3fc3_8908, 0x40a6_80aa]),
+        (0.9, 0.7, [0x3f73_4071, 0x407d_f84d, 0x40a3_e573]),
+        (0.9, 0.7, [0x3dcc_2260, 0x3f80_1eac, 0x4030_391c]),
+        (0.9, 0.7, [0x3f97_33b8, 0x4033_7fe4, 0x4082_784a]),
+        (0.9, 0.7, [0xbeb3_f478, 0x4087_e536, 0x40a9_e06a]),
+        (0.9, 0.7, [0x4029_6418, 0x4031_0d5e, 0x4082_0d88]),
+        (0.9, 0.7, [0xbeb8_7c50, 0x406e_e0b2, 0x409b_ce68]),
+        (0.9, 0.7, [0x3f6e_ad0c, 0x4082_7bba, 0x40a6_bdd6]),
+        (0.9, 0.7, [0x4002_a262, 0x406d_8742, 0x409c_301e]),
+        (0.9, 1.6, [0x3d87_1020, 0x4018_5d30, 0x406d_e122]),
+    ];
+
+    /// Most patches one place may take. At 200,000 places drawn at random in a box round these bodies the
+    /// most was 1,276, at the places above 273: sixteen times the first leaves room for another rounding,
+    /// and a search without an end passes any number
+    const MOST: u64 = 20_000;
+
+    #[test]
+    fn the_search_ends_where_the_skin_runs_straight() {
+        for (angle, reach, bits) in STRAIGHT {
+            let node = waisted(angle, reach);
+            let p = Vec3::from_array(bits.map(f32::from_bits));
+            SPENT.with(|s| s.set((0, MOST)));
+            let v = node.eval(p);
+            let (n, _) = SPENT.with(|s| s.replace((0, u64::MAX)));
+            assert!(v.is_finite(), "{v} at {p}");
+            assert!(n > 0, "nothing was counted at {p}");
+        }
+    }
 }
