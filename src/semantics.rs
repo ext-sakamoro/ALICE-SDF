@@ -343,9 +343,10 @@ pub const SDF_SEMANTICS_ID: [u8; 32] =
 
 /// Earlier identifiers whose distances this build still computes to the same bits, newest first
 ///
-/// `443238e4…` (after the repeat_finite fix, before the cubic kernel): the cubic kernel only added
-/// three golden rows, every row of that build has the same bits here (`tests/sdf_semantics_id.rs`
-/// `the_443238e4_rows_are_unchanged`). None before it: the repeat_finite fix (a finite repetition
+/// `21a604a0…` (after the cubic kernel, before the quadratic one with a soft end) and `443238e4…`
+/// (after the repeat_finite fix, before the cubic kernel): each of the two kernels only added three
+/// golden rows, every row of those builds has the same bits here (`tests/sdf_semantics_id.rs`
+/// `the_21a604a0_rows_are_unchanged`, `the_443238e4_rows_are_unchanged`). None before it: the repeat_finite fix (a finite repetition
 /// clamps its cell index to ±floor(count/2), so an odd count draws whole copies only) moved the three repeat_finite golden rows, which every
 /// earlier build holds. `d7389231…` (after the cell repetition), `db7ff4a4…` (after the bell
 /// pull) and `dca9b092…` (after the heightmap face blend) read as a mismatch;
@@ -361,9 +362,10 @@ pub const SDF_SEMANTICS_ID: [u8; 32] =
 /// 39507d1b), `151079595…` (0.5.1, 7.0.0) and the det-math identifiers 6.0 / 6.1 exposed
 /// (`85e08846…`, `135c407d…`) read as a mismatch; `tests/sdf_semantics_id.rs` shows which golden
 /// windows moved.
-pub const PREVIOUS_SDF_SEMANTICS_IDS: &[[u8; 32]] = &[hex32(
-    "443238e4a561285522719dad6a7cec11e988f39406108593c375cd5762cb133d",
-)];
+pub const PREVIOUS_SDF_SEMANTICS_IDS: &[[u8; 32]] = &[
+    hex32("21a604a00787f3f0ffcab9a82a0bf4576bde0a5c4738a301484a804c9b8938cb"),
+    hex32("443238e4a561285522719dad6a7cec11e988f39406108593c375cd5762cb133d"),
+];
 
 /// Whether a stored identifier names what this build computes
 ///

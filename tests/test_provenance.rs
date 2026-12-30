@@ -3415,6 +3415,10 @@ fn alembic_without_identifier_is_missing_and_a_malformed_archive_unreadable() {
 //   heightmap_stamped.png  2a2916103a5cf31330f5a3330dec140a1722c6f4e1497a9610b2c459469d1c13
 //                          Heightmap::from_image_bytes(plain.png, &HeightmapImageConfig::new(
 //                          40.0, 16.0, 12.0)).to_png(..) (16-bit grey, the identifier in tEXt)
+//   heightmap_stamped_21a604a0.png
+//                          2a2916103a5cf31330f5a3330dec140a1722c6f4e1497a9610b2c459469d1c13
+//                          the same written by the build whose identifier was 21a604a0… (before
+//                          the quadratic kernel with a soft end), read as VerifiedPrevious
 //   heightmap_stamped_443238e4.png
 //                          95b00f67ee9e31086ace7bf2119b3937780dfb9ac75c56e32b3f4b2b73375e3a
 //                          the same written by the build whose identifier was 443238e4… (before
@@ -3584,28 +3588,43 @@ fn heightmap_images_carry_and_check_the_identifier() {
     std::fs::remove_file(&path).ok();
     assert_eq!(pinned.heights, back.heights);
 
-    // the same image written under 443238e4… (before the cubic kernel, which only added golden rows)
-    // reads as VerifiedPrevious, to the same heights
-    let id_443238e4: [u8; 32] = core::array::from_fn(|i| {
-        u8::from_str_radix(
-            &"443238e4a561285522719dad6a7cec11e988f39406108593c375cd5762cb133d"[2 * i..2 * i + 2],
-            16,
-        )
-        .unwrap()
+    // the same image written under 21a604a0… (before the quadratic kernel with a soft end) and under
+    // 443238e4… (before the cubic kernel) reads as VerifiedPrevious, to the same heights: the two
+    // kernels only added golden rows
+    let kept_ids = [
+        (
+            "heightmap_stamped_21a604a0.png",
+            "21a604a00787f3f0ffcab9a82a0bf4576bde0a5c4738a301484a804c9b8938cb",
+        ),
+        (
+            "heightmap_stamped_443238e4.png",
+            "443238e4a561285522719dad6a7cec11e988f39406108593c375cd5762cb133d",
+        ),
+    ]
+    .map(|(file, hex)| {
+        let id: [u8; 32] =
+            core::array::from_fn(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap());
+        (file, id)
     });
-    assert_eq!(alice_sdf::PREVIOUS_SDF_SEMANTICS_IDS, &[id_443238e4]);
-    let kept = std::fs::read(fixture("heightmap_stamped_443238e4.png")).unwrap();
-    assert!(provenance::from_bytes(&kept)
-        .unwrap()
-        .is_written_under(&Provenance::new(id_443238e4)));
-    let (kept_hm, kept_status) = Heightmap::from_image_bytes(&kept, &cfg)
-        .unwrap()
-        .into_parts();
     assert_eq!(
-        kept_status,
-        StoredSemantics::VerifiedPrevious(Provenance::new(id_443238e4))
+        alice_sdf::PREVIOUS_SDF_SEMANTICS_IDS,
+        &kept_ids.map(|(_, id)| id)
     );
-    assert_eq!(kept_hm.heights, back.heights);
+    for (file, id) in kept_ids {
+        let kept = std::fs::read(fixture(file)).unwrap();
+        assert!(provenance::from_bytes(&kept)
+            .unwrap()
+            .is_written_under(&Provenance::new(id)));
+        let (kept_hm, kept_status) = Heightmap::from_image_bytes(&kept, &cfg)
+            .unwrap()
+            .into_parts();
+        assert_eq!(
+            kept_status,
+            StoredSemantics::VerifiedPrevious(Provenance::new(id)),
+            "{file}"
+        );
+        assert_eq!(kept_hm.heights, back.heights, "{file}");
+    }
 
     // the same image written under the identifiers before that is refused, naming the identifier it
     // carries: the repeat_finite fix moved three golden rows, so none of them names this build's
