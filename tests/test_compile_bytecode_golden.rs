@@ -132,7 +132,9 @@ fn every_scene_keeps_its_bytecode() {
                     ));
                 }
             }
-            None => differ.push(format!("{name}: not in {TABLE}")),
+            None => differ.push(format!(
+                "{name}: {n} instructions 0x{h:016x} not in {TABLE}"
+            )),
         }
     }
     for (name, _, _) in &table {

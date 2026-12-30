@@ -1,0 +1,107 @@
+{
+  "version": "fixture",
+  "root": {
+    "BentSectionStack": {
+      "rows": [
+        {
+          "half_width": 1.099922,
+          "front": 0.836,
+          "back": -0.753891,
+          "middle": -0.038942
+        },
+        {
+          "half_width": 1.098897,
+          "front": 0.874173,
+          "back": -0.714283,
+          "middle": 0.0
+        },
+        {
+          "half_width": 1.090532,
+          "front": 0.906841,
+          "back": -0.669904,
+          "middle": 0.038942
+        },
+        {
+          "half_width": 1.0507,
+          "front": 0.90976,
+          "back": -0.611219,
+          "middle": 0.071736
+        },
+        {
+          "half_width": 0.9443,
+          "front": 0.851429,
+          "back": -0.520591,
+          "middle": 0.093204
+        },
+        {
+          "half_width": 0.80175,
+          "front": 0.75127,
+          "back": -0.42118,
+          "middle": 0.099957
+        },
+        {
+          "half_width": 0.753483,
+          "front": 0.706042,
+          "back": -0.398834,
+          "middle": 0.09093
+        },
+        {
+          "half_width": 0.855813,
+          "front": 0.759406,
+          "back": -0.488732,
+          "middle": 0.067546
+        },
+        {
+          "half_width": 0.995631,
+          "front": 0.830222,
+          "back": -0.613661,
+          "middle": 0.033499
+        },
+        {
+          "half_width": 1.072943,
+          "front": 0.84887,
+          "back": -0.703251,
+          "middle": -0.005837
+        },
+        {
+          "half_width": 1.095746,
+          "front": 0.827557,
+          "back": -0.756487,
+          "middle": -0.044252
+        },
+        {
+          "half_width": 1.099594,
+          "front": 0.799015,
+          "back": -0.790417,
+          "middle": -0.07568
+        },
+        {
+          "half_width": 1.099977,
+          "front": 0.779822,
+          "back": -0.810145,
+          "middle": -0.09516
+        }
+      ],
+      "first": -0.5,
+      "spacing": 0.5,
+      "exponent": 2.25,
+      "line": {
+        "start": 3.5,
+        "length": 1.5,
+        "angle": 0.9,
+        "ease": 0.1,
+        "depth": 0.0
+      },
+      "lowest": 0.0,
+      "highest": 5.0,
+      "end_join": 0.6,
+      "reach": 0.7,
+      "inward": 0.0,
+      "rest": [
+        0.1,
+        0.1
+      ]
+    }
+  },
+  "metadata": null
+}

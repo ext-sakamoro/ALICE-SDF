@@ -168,10 +168,17 @@ fn tree_evaluator_bits_match_recorded_hashes() {
     }
     assert!(!got.is_empty(), "the corpus is empty: nothing was compared");
     let (missing, mismatches) = compare(&got, GOLDEN);
+    let rows: Vec<String> = got
+        .iter()
+        .filter(|(name, _)| missing.iter().any(|m| m == name))
+        .map(|(name, hash)| format!("    (\"{name}\", \"{hash}\"),"))
+        .collect();
     assert!(
         missing.is_empty(),
-        "corpus nodes without a golden entry (re-pin): {}",
-        missing.join(", ")
+        "corpus nodes without a golden entry (re-pin):\n{}\n{} golden mismatches:\n{}",
+        rows.join("\n"),
+        mismatches.len(),
+        mismatches.join("\n")
     );
     assert!(
         mismatches.is_empty(),

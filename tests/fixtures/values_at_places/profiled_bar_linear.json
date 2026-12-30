@@ -1,0 +1,34 @@
+{
+  "version": "fixture",
+  "root": {
+    "ProfiledBar": {
+      "a": [
+        0.1,
+        -0.2,
+        0.3
+      ],
+      "b": [
+        1.3,
+        0.4,
+        0.7
+      ],
+      "radii": {
+        "Linear": [
+          0.3,
+          0.18
+        ]
+      },
+      "bow": 0.1,
+      "across": [
+        -0.4,
+        0.9,
+        0.2
+      ],
+      "flatten": 0.6,
+      "ease": 0.2,
+      "shortest": 0.001,
+      "divisor": "Full"
+    }
+  },
+  "metadata": null
+}

@@ -690,9 +690,19 @@ fn every_variant_reaches_the_backends_the_ledger_records() {
     let ledger_names: Vec<&String> = ledger.keys().collect();
     let mut sorted_variants: Vec<&String> = variants.iter().collect();
     sorted_variants.sort();
+    let without: Vec<String> = variants
+        .iter()
+        .filter(|v| !ledger.contains_key(*v))
+        .map(|v| {
+            let cells: Vec<&str> = m[v].iter().map(|c| c.as_deref().unwrap_or("?")).collect();
+            format!("| `{v}` | {} |", cells.join(" | "))
+        })
+        .collect();
     assert_eq!(
-        ledger_names, sorted_variants,
-        "{LEDGER} does not list exactly the SdfNode variants"
+        ledger_names,
+        sorted_variants,
+        "{LEDGER} does not list exactly the SdfNode variants; measured rows it has not (`?`: feature off):\n{}",
+        without.join("\n")
     );
 
     let mut diffs = Vec::new();

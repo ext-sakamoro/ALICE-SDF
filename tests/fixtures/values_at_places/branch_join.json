@@ -1,0 +1,148 @@
+{
+  "version": "fixture",
+  "root": {
+    "BranchJoin": {
+      "trunk": {
+        "Capsule": {
+          "point_a": [
+            0.0,
+            0.3,
+            0.0
+          ],
+          "point_b": [
+            0.0,
+            1.5,
+            0.0
+          ],
+          "radius": 0.8
+        }
+      },
+      "left": {
+        "Capsule": {
+          "point_a": [
+            0.5,
+            0.0,
+            0.0
+          ],
+          "point_b": [
+            0.6,
+            -1.6,
+            0.3
+          ],
+          "radius": 0.45
+        }
+      },
+      "right": {
+        "Capsule": {
+          "point_a": [
+            -0.5,
+            0.0,
+            0.0
+          ],
+          "point_b": [
+            -0.7,
+            -1.5,
+            0.9
+          ],
+          "radius": 0.4
+        }
+      },
+      "join": {
+        "sides": [
+          {
+            "point": [
+              0.5,
+              0.1,
+              0.0
+            ],
+            "width": 0.6,
+            "fade": {
+              "from": 0.8,
+              "to": 1.8
+            },
+            "forward": [
+              0.0,
+              0.2,
+              1.0
+            ],
+            "front": {
+              "from": -0.2,
+              "to": 0.5
+            },
+            "cut": 0.4,
+            "swell": {
+              "amount": 0.03,
+              "reach": 0.45,
+              "skin": 0.45,
+              "towards": [
+                0.15,
+                0.6,
+                0.7
+              ],
+              "turned": {
+                "from": -0.2,
+                "to": 0.4
+              },
+              "fade": {
+                "from": 0.9,
+                "to": 1.5
+              }
+            }
+          },
+          {
+            "point": [
+              -0.5,
+              0.1,
+              0.0
+            ],
+            "width": 0.5,
+            "fade": {
+              "from": 0.8,
+              "to": 1.8
+            },
+            "forward": [
+              0.0,
+              0.2,
+              1.0
+            ],
+            "front": {
+              "from": -0.2,
+              "to": 0.5
+            },
+            "cut": 0.3,
+            "swell": {
+              "amount": 0.04,
+              "reach": 0.45,
+              "skin": 0.45,
+              "towards": [
+                -0.15,
+                0.6,
+                0.7
+              ],
+              "turned": {
+                "from": -0.2,
+                "to": 0.4
+              },
+              "fade": {
+                "from": 0.9,
+                "to": 1.5
+              }
+            }
+          }
+        ],
+        "cleft": {
+          "width": 0.3,
+          "full": 0.05,
+          "soften": 0.001,
+          "turn": 0.3,
+          "meet": 0.05,
+          "fade": {
+            "from": 0.8,
+            "to": 1.3
+          }
+        }
+      }
+    }
+  },
+  "metadata": null
+}

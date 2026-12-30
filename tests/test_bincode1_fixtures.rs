@@ -34,13 +34,17 @@ fn read(name: &str) -> Vec<u8> {
     std::fs::read(dir().join(name)).unwrap_or_else(|e| panic!("fixture {name}: {e}"))
 }
 
-fn sha256_hex(b: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
+fn hex(b: &[u8]) -> String {
     use std::fmt::Write;
-    Sha256::digest(b).iter().fold(String::new(), |mut s, x| {
+    b.iter().fold(String::new(), |mut s, x| {
         let _ = write!(s, "{x:02x}");
         s
     })
+}
+
+fn sha256_hex(b: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    hex(&Sha256::digest(b))
 }
 
 fn tree(root: SdfNode) -> SdfTree {
@@ -156,6 +160,16 @@ fn every_fixture_matches_its_recorded_sha256() {
 fn the_files_written_now_are_the_files_bincode_wrote() {
     let files = corpus_files();
     let scenes = corpus();
+    let without: Vec<String> = scenes
+        .iter()
+        .filter(|(scene, _)| files.iter().all(|(name, _)| name != scene))
+        .map(|(scene, node)| format!("{scene}: {}", hex(&written(&tree(node.clone())))))
+        .collect();
+    assert!(
+        without.is_empty(),
+        "corpus scenes without a file, and the bytes written now:\n{}",
+        without.join("\n")
+    );
     assert_eq!(files.len(), scenes.len(), "one file per corpus scene");
     assert!(files.len() > 100, "{}", files.len());
     for ((name, want), (scene, node)) in files.iter().zip(scenes) {
@@ -164,7 +178,8 @@ fn the_files_written_now_are_the_files_bincode_wrote() {
         assert!(
             got == *want,
             "{name}: the written file differs (if only the header's identifier moved, re-stamp with \
-             scripts/restamp_asdf_fixtures.py)"
+             scripts/restamp_asdf_fixtures.py), written now: {}",
+            hex(&got)
         );
         assert!(written(&loaded(want)) == *want, "{name}: re-written");
     }

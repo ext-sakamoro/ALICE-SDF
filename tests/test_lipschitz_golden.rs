@@ -152,7 +152,7 @@ fn every_bound_keeps_its_bits() {
                     ));
                 }
             }
-            None => differ.push(format!("{name}: not in {TABLE}")),
+            None => differ.push(format!("{name}: 0x{bits:08x} not in {TABLE}")),
         }
     }
     for (name, _) in &table {

@@ -1,0 +1,58 @@
+{
+  "version": "fixture",
+  "root": {
+    "JoinAround": {
+      "a": {
+        "Translate": {
+          "child": {
+            "Sphere": {
+              "radius": 0.7
+            }
+          },
+          "offset": [
+            -0.6,
+            0.0,
+            0.0
+          ]
+        }
+      },
+      "b": {
+        "Translate": {
+          "child": {
+            "Sphere": {
+              "radius": 0.7
+            }
+          },
+          "offset": [
+            0.6,
+            0.0,
+            0.0
+          ]
+        }
+      },
+      "join": {
+        "width": 0.5,
+        "kernel": "Cubic",
+        "fade": {
+          "of": {
+            "Distance": {
+              "point": [
+                0.0,
+                0.3,
+                0.0
+              ]
+            }
+          },
+          "from": 1.1,
+          "to": 0.3
+        },
+        "least": {
+          "least": 0.1,
+          "turn": 0.08
+        },
+        "swell": null
+      }
+    }
+  },
+  "metadata": null
+}

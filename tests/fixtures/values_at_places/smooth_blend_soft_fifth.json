@@ -1,0 +1,30 @@
+{
+  "version": "fixture",
+  "root": {
+    "SmoothBlend": {
+      "a": {
+        "Sphere": {
+          "radius": 0.6
+        }
+      },
+      "b": {
+        "Translate": {
+          "child": {
+            "Sphere": {
+              "radius": 0.5
+            }
+          },
+          "offset": [
+            0.8,
+            0.0,
+            0.0
+          ]
+        }
+      },
+      "k": 0.3,
+      "kernel": "QuadraticSoftFifth",
+      "mode": "Union"
+    }
+  },
+  "metadata": null
+}
