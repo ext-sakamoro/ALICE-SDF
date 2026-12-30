@@ -473,6 +473,45 @@ fn unlike_sections_are_the_distance_to_their_own_skin() {
     );
 }
 
+/// Places whose nearest skin lies in the straight run-on past an end plane. The search once had no end here,
+/// and the place it held on to was 4e-5 to 0.0027 too far: the value has to be the net's. The net is good to
+/// 1e-5 and the search may miss 6.4e-6
+#[test]
+fn the_nearest_skin_on_a_straight_run_on_is_found() {
+    let places: [(f32, [u32; 3]); 12] = [
+        (0.4, [0xbe0a_cf00, 0x3f9c_abae, 0x408d_3aef]),
+        (0.4, [0x403a_46b9, 0x3f99_e4db, 0x408d_7fec]),
+        (0.4, [0x400c_6b26, 0x3f86_98c2, 0x4080_7de8]),
+        (0.4, [0x3fe8_f35c, 0x3fc3_8908, 0x40a6_80aa]),
+        (0.9, [0x3f73_4071, 0x407d_f84d, 0x40a3_e573]),
+        (0.9, [0x3dcc_2260, 0x3f80_1eac, 0x4030_391c]),
+        (0.9, [0x3f97_33b8, 0x4033_7fe4, 0x4082_784a]),
+        (0.9, [0xbeb3_f478, 0x4087_e536, 0x40a9_e06a]),
+        (0.9, [0x4029_6418, 0x4031_0d5e, 0x4082_0d88]),
+        (0.9, [0xbeb8_7c50, 0x406e_e0b2, 0x409b_ce68]),
+        (0.9, [0x3f6e_ad0c, 0x4082_7bba, 0x40a6_bdd6]),
+        (0.9, [0x4002_a262, 0x406d_8742, 0x409c_301e]),
+    ];
+    let mut by_the_skin = 0;
+    for (angle, bits) in places {
+        let b = waisted(angle);
+        let (node, net, k) = (b.node(), sheet(&b, 120, 48), f64::from(b.end_join));
+        let p = Vec3::from_array(bits.map(f32::from_bits));
+        let q = p.as_dvec3();
+        let (d, e) = (net_distance(&b, &net, q), planes(&b, q));
+        let got = f64::from(eval(&node, p));
+        let want = [-cubic(-d, -e, k), -cubic(d, -e, k)];
+        let off = want.map(|w| (got - w).abs());
+        assert!(
+            off[0].min(off[1]) < 2e-5,
+            "angle {angle} at {p}: {got}, {want:?}"
+        );
+        // where the end plane alone gives the value, the skin's distance isn't seen
+        by_the_skin += usize::from(d > e && off[0] < off[1]);
+    }
+    assert_eq!(by_the_skin, 11, "places judged by the skin's distance");
+}
+
 #[test]
 fn the_sign_is_minus_inside_and_plus_outside() {
     let b = waisted(0.9);
