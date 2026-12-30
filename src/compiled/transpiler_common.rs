@@ -70,9 +70,8 @@ const fn unsupported_name(node: &SdfNode) -> Option<&'static str> {
 ///
 /// A tree with such a node is refused: the `try_transpile*` functions return
 /// [`TranspileError`] with the name, and the `transpile*` functions that return
-/// a shader directly panic with the same text. `GlslShader::transpile_with_scale`
-/// and `GlslShader::transpile_with_live_pull` do neither: they write `0.0` for
-/// the node, so check the tree with this function before calling them.
+/// a shader directly panic with the same text. No node is passed through
+/// unchanged or written as a constant.
 #[must_use]
 pub fn shader_unsupported_nodes(node: &SdfNode) -> Vec<&'static str> {
     let mut out = Vec::new();

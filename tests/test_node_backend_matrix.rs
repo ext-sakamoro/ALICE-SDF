@@ -47,6 +47,8 @@
 //! - every public way from a tree to shader text or a GPU that returns a `Result`
 //!   or an `Option` refuses a tree with a node that has no shader text, as the
 //!   root and as a child, without a panic
+//! - every public way that returns shader text directly panics for such a tree with
+//!   the node's name, and writes no value in its place
 //!
 //! Columns of a feature that is off in this build are not compared. CI runs the
 //! test with `jit,msl,rust,glsl,hlsl` so every column is compared there
@@ -1239,6 +1241,12 @@ fn glsl_ways(out: &mut Vec<Way>) {
     out.push(("GlslShader::try_transpile_with_version", true, |n| {
         text(GlslShader::try_transpile_with_version(n, M, 330))
     }));
+    out.push(("GlslShader::try_transpile_with_scale", true, |n| {
+        text(GlslShader::try_transpile_with_scale(n, M))
+    }));
+    out.push(("GlslShader::try_transpile_with_live_pull", true, |n| {
+        text(GlslShader::try_transpile_with_live_pull(n))
+    }));
     out.push(("SceneShaderBuilder::try_build (GLSL)", false, |n| {
         scene(n, ShaderLanguage::Glsl)
     }));
@@ -1320,13 +1328,11 @@ fn ways() -> Vec<Way> {
     out
 }
 
-/// A tree with a node that has no shader text is refused by every public way that returns a
-/// `Result` or an `Option`, as the root and as a child of a union: no panic, and the node's name in
-/// the refusal wherever its type carries text. The nodes are the ones whose shader cells are `err` in
-/// the committed ledger, each built here; none of the names comes from the transpilers' own list.
+/// Every tree of the two tests below: (the node's name, where it stands, the tree). The nodes are the
+/// ones whose shader cells are `err` in the committed ledger, each built here; none of the names comes
+/// from the transpilers' own list.
 #[cfg(any(feature = "glsl", feature = "gpu", feature = "hlsl", feature = "rust"))]
-#[test]
-fn every_way_that_can_refuse_refuses_a_tree_without_shader_text() {
+fn trees_without_shader_text() -> Vec<(String, &'static str, SdfNode)> {
     use std::collections::BTreeSet;
     let nodes: Vec<(String, SdfNode)> = without_bytecode()
         .into_iter()
@@ -1348,7 +1354,22 @@ fn every_way_that_can_refuse_refuses_a_tree_without_shader_text() {
         built, refused,
         "one tree here per node the ledger records as refused"
     );
+    nodes
+        .into_iter()
+        .flat_map(|(name, node)| {
+            let child = SdfNode::sphere(0.3).union(node.clone());
+            [(name.clone(), "root", node), (name, "child", child)]
+        })
+        .collect()
+}
 
+/// A tree with a node that has no shader text is refused by every public way that returns a
+/// `Result` or an `Option`, as the root and as a child of a union: no panic, and the node's name in
+/// the refusal wherever its type carries text.
+#[cfg(any(feature = "glsl", feature = "gpu", feature = "hlsl", feature = "rust"))]
+#[test]
+fn every_way_that_can_refuse_refuses_a_tree_without_shader_text() {
+    let trees = trees_without_shader_text();
     let ways = ways();
     assert!(!ways.is_empty(), "no way to shader text in this build");
     if cfg!(all(
@@ -1359,44 +1380,156 @@ fn every_way_that_can_refuse_refuses_a_tree_without_shader_text() {
         feature = "ffi",
         feature = "volume"
     )) {
-        assert_eq!(ways.len(), 29, "a way was added or dropped");
+        assert_eq!(ways.len(), 31, "a way was added or dropped");
     }
     let mut wrong = Vec::new();
     let mut calls = 0usize;
-    for (name, node) in &nodes {
-        let trees = [
-            ("root", node.clone()),
-            ("child", SdfNode::sphere(0.3).union(node.clone())),
-        ];
-        for (place, tree) in &trees {
-            for (way, carries_name, call) in &ways {
-                calls += 1;
-                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| call(tree))) {
-                    Err(_) => wrong.push(format!("{way}: panicked for {name} ({place})")),
-                    Ok(Ok(())) => wrong.push(format!("{way}: took {name} ({place})")),
-                    Ok(Err(text)) if *carries_name && !text.contains(name.as_str()) => {
-                        wrong.push(format!("{way}: {name} ({place}) not named: {text}"));
-                    }
-                    Ok(Err(_)) => {}
+    for (name, place, tree) in &trees {
+        for (way, carries_name, call) in &ways {
+            calls += 1;
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| call(tree))) {
+                Err(_) => wrong.push(format!("{way}: panicked for {name} ({place})")),
+                Ok(Ok(())) => wrong.push(format!("{way}: took {name} ({place})")),
+                Ok(Err(text)) if *carries_name && !text.contains(name.as_str()) => {
+                    wrong.push(format!("{way}: {name} ({place}) not named: {text}"));
                 }
+                Ok(Err(_)) => {}
             }
         }
     }
-    assert_eq!(calls, nodes.len() * 2 * ways.len());
+    assert!(calls > 0 && calls == trees.len() * ways.len());
     assert!(
         wrong.is_empty(),
         "{} of {calls} calls:\n  {}",
         wrong.len(),
         wrong.join("\n  ")
     );
-    println!(
-        "{} ways x {} nodes x 2 places refused",
-        ways.len(),
-        nodes.len()
-    );
+    println!("{} ways x {} trees refused", ways.len(), trees.len());
 
     // the ways whose refusal says nothing do build a tree with shader text
     for (way, _, call) in ways.iter().filter(|w| !w.1) {
         assert_eq!(call(&SdfNode::sphere(0.3)), Ok(()), "{way}: a sphere");
+    }
+}
+
+/// One public way that returns shader text directly: its name and the call
+#[cfg(any(feature = "glsl", feature = "gpu", feature = "hlsl"))]
+type PlainWay = (&'static str, fn(&SdfNode) -> String);
+
+/// Every [`PlainWay`] of this build
+#[cfg(any(feature = "glsl", feature = "gpu", feature = "hlsl"))]
+fn plain_ways() -> Vec<PlainWay> {
+    let mut out: Vec<PlainWay> = Vec::new();
+    #[cfg(feature = "gpu")]
+    {
+        use alice_sdf::compiled::{InstancedSdf, TranspileMode, WgslShader};
+        const M: TranspileMode = TranspileMode::Hardcoded;
+        let wgsl: [PlainWay; 7] = [
+            ("WgslShader::transpile", |n| {
+                WgslShader::transpile(n, M).source
+            }),
+            ("WgslShader::transpile_with_node_data", |n| {
+                WgslShader::transpile_with_node_data(n, M).source
+            }),
+            ("WgslShader::transpile_with_union_bounds", |n| {
+                WgslShader::transpile_with_union_bounds(n, M).source
+            }),
+            ("WgslShader::transpile_union_skip_count", |n| {
+                WgslShader::transpile_union_skip_count(n, M).source
+            }),
+            // empty text for a tree without a material, so the tree carries one
+            ("WgslShader::transpile_material", |n| {
+                WgslShader::transpile_material(&n.clone().with_material(1), M)
+            }),
+            (
+                "InstancedSdf::to_instanced_wgsl",
+                InstancedSdf::to_instanced_wgsl,
+            ),
+            ("SceneShaderBuilder::build (WGSL)", |n| {
+                SceneShaderBuilder::new(n, ShaderLanguage::Wgsl).build()
+            }),
+        ];
+        out.extend(wgsl);
+    }
+    #[cfg(feature = "glsl")]
+    {
+        use alice_sdf::compiled::glsl::{GlslShader, GlslTranspileMode};
+        const M: GlslTranspileMode = GlslTranspileMode::Hardcoded;
+        let glsl: [PlainWay; 5] = [
+            ("GlslShader::transpile", |n| {
+                GlslShader::transpile(n, M).source
+            }),
+            ("GlslShader::transpile_with_version", |n| {
+                GlslShader::transpile_with_version(n, M, 330).source
+            }),
+            ("GlslShader::transpile_with_scale", |n| {
+                GlslShader::transpile_with_scale(n, M).source
+            }),
+            ("GlslShader::transpile_with_live_pull", |n| {
+                GlslShader::transpile_with_live_pull(n).source
+            }),
+            ("SceneShaderBuilder::build (GLSL)", |n| {
+                SceneShaderBuilder::new(n, ShaderLanguage::Glsl).build()
+            }),
+        ];
+        out.extend(glsl);
+    }
+    #[cfg(feature = "hlsl")]
+    {
+        use alice_sdf::compiled::hlsl::{HlslShader, HlslTranspileMode};
+        let hlsl: [PlainWay; 2] = [
+            ("HlslShader::transpile", |n| {
+                HlslShader::transpile(n, HlslTranspileMode::Hardcoded).source
+            }),
+            ("SceneShaderBuilder::build (HLSL)", |n| {
+                SceneShaderBuilder::new(n, ShaderLanguage::Hlsl).build()
+            }),
+        ];
+        out.extend(hlsl);
+    }
+    out
+}
+
+/// A public way that returns shader text directly cannot refuse, so for a tree with a node that has
+/// no shader text it panics with the node's name: none of them writes a value in the node's place.
+#[cfg(any(feature = "glsl", feature = "gpu", feature = "hlsl"))]
+#[test]
+fn every_plain_way_names_a_node_without_shader_text() {
+    let trees = trees_without_shader_text();
+    let ways = plain_ways();
+    assert!(!ways.is_empty(), "no way to shader text in this build");
+    if cfg!(all(feature = "gpu", feature = "glsl", feature = "hlsl")) {
+        assert_eq!(ways.len(), 14, "a way was added or dropped");
+    }
+    let mut wrong = Vec::new();
+    let mut calls = 0usize;
+    for (name, place, tree) in &trees {
+        for (way, call) in &ways {
+            calls += 1;
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| call(tree))) {
+                Ok(_) => wrong.push(format!("{way}: wrote a text for {name} ({place})")),
+                Err(payload) => {
+                    let text = payload
+                        .downcast_ref::<String>()
+                        .map_or("(no text)", String::as_str);
+                    if !text.contains(name.as_str()) {
+                        wrong.push(format!("{way}: {name} ({place}) not named: {text}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(calls > 0 && calls == trees.len() * ways.len());
+    assert!(
+        wrong.is_empty(),
+        "{} of {calls} calls:\n  {}",
+        wrong.len(),
+        wrong.join("\n  ")
+    );
+    println!("{} plain ways x {} trees named", ways.len(), trees.len());
+
+    // the same calls on a tree with shader text: a text, no panic
+    for (way, call) in &ways {
+        assert!(!call(&SdfNode::sphere(0.3)).is_empty(), "{way}: a sphere");
     }
 }

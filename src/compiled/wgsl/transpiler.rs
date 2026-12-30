@@ -488,6 +488,10 @@ impl WgslShader {
     /// the values it keeps, so the value is that of the plain shader. A node that is not a union
     /// chain transpiles as [`WgslShader::transpile`]. [`crate::compiled::GpuEvaluator::new`] and
     /// [`WgslShader::transpile_with_rest_point`] emit this form
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::transpile`]
     pub fn transpile_with_union_bounds(node: &SdfNode, mode: TranspileMode) -> Self {
         Self::transpile_bounded(node, mode, false, false, UnionBoundsOutput::Value)
             .unwrap_or_else(|e| panic!("{e}"))
@@ -496,7 +500,15 @@ impl WgslShader {
     /// The shader of [`WgslShader::transpile_with_union_bounds`] whose `sdf_eval` returns, in
     /// place of the value, how many union operands its bounds skipped at the point (as `f32`):
     /// the GPU-side measure that the bounds skip
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::transpile`], also for a tree that is not a union chain (its count is 0 without
+    /// its nodes being written)
     pub fn transpile_union_skip_count(node: &SdfNode, mode: TranspileMode) -> Self {
+        if let Err(e) = Self::try_transpile(node, mode) {
+            panic!("{e}");
+        }
         Self::transpile_bounded(node, mode, false, false, UnionBoundsOutput::SkipCount)
             .unwrap_or_else(|e| panic!("{e}"))
     }
@@ -588,6 +600,10 @@ impl WgslShader {
     /// `WithMaterial` サブツリーを収集し、ヒットポイントで最も近い
     /// サブツリーのマテリアル ID を返す `sdf_eval_material(p) -> f32` を生成する。
     /// マテリアルが存在しない場合は空文字列を返す。
+    ///
+    /// # Panics
+    ///
+    /// マテリアルがある木で [`Self::transpile`] と同じ
     pub fn transpile_material(node: &SdfNode, mode: TranspileMode) -> String {
         // WithMaterial サブツリーを収集
         let mut materials: Vec<(u32, &SdfNode)> = Vec::new();
