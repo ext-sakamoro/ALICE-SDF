@@ -140,9 +140,118 @@ fn far_scenes() -> Vec<(&'static str, SdfNode, Vec<Vec3>)> {
     ]
 }
 
+/// A length added to a join whose fade has ended, once for each width that takes one: the joins of the
+/// `BranchJoin`'s two sides, its cleft, and `JoinAround`. The points lie near the crease, where the two
+/// values differ by less than the length, since it shows nowhere else. The rows are those of 1/8.
+fn added_length_scenes(length: f32) -> Vec<(&'static str, SdfNode, Vec<Vec3>)> {
+    use alice_sdf::operations::{Fade, FadeOf, JoinAroundData, SmoothKernel};
+    use alice_sdf::types::{BranchCleft, BranchFade, BranchJoin, BranchSide, BranchSwell};
+    let gone = BranchFade { from: 0.1, to: 0.2 };
+    let side = |x: f32, extra: f32| BranchSide {
+        point: Vec3::new(x, 8.0, 0.0),
+        width: 0.25,
+        extra,
+        fade: gone,
+        forward: Vec3::Z,
+        front: gone,
+        cut: 0.0,
+        swell: BranchSwell {
+            amount: 0.0,
+            reach: 1.0,
+            skin: 1.0,
+            towards: Vec3::Z,
+            turned: gone,
+            fade: gone,
+        },
+    };
+    let branch = |sides: f32, cleft: f32| {
+        let join = BranchJoin {
+            sides: [side(0.5, sides), side(-0.5, sides)],
+            cleft: BranchCleft {
+                width: 0.25,
+                extra: cleft,
+                full: 0.125,
+                soften: 0.001,
+                turn: 0.25,
+                meet: 0.0,
+                fade: gone,
+            },
+        };
+        let ball = |x: f32, y: f32| SdfNode::sphere(0.75).translate(x, y, 0.0);
+        SdfNode::branch_join(ball(0.0, 0.75), ball(0.5, 0.0), ball(-0.5, 0.0), join)
+            .expect("a join in range")
+    };
+    let around = SdfNode::sphere(0.75)
+        .translate(0.5, 0.0, 0.0)
+        .join_around(
+            SdfNode::sphere(0.75).translate(-0.5, 0.0, 0.0),
+            JoinAroundData {
+                width: 0.25,
+                extra: length,
+                kernel: SmoothKernel::Cubic,
+                fade: Fade {
+                    of: FadeOf::Distance {
+                        point: Vec3::new(0.0, 8.0, 0.0),
+                    },
+                    from: 0.2,
+                    to: 0.1,
+                },
+                least: None,
+                swell: None,
+            },
+        )
+        .expect("a join in range");
+    // the plane between the two sides, and the one between the trunk and the right side
+    let steps = || (0..256u32).map(|i| ((i % 7) as f32, (i % 16) as f32, (i / 16) as f32));
+    let middle: Vec<Vec3> = steps()
+        .map(|(off, i, j)| Vec3::new((off - 3.0) / 128.0, (i - 12.0) / 16.0, (j - 7.5) / 8.0))
+        .collect();
+    let beside: Vec<Vec3> = steps()
+        .map(|(off, i, j)| {
+            // half way between (0, 3/4) and (1/2, 0), along the plane at right angles to that line
+            let t = (i - 4.0) / 16.0;
+            Vec3::new(
+                0.25 + 0.75 * t + (off - 3.0) / 256.0,
+                0.375 + 0.5 * t,
+                (j - 7.5) / 8.0,
+            )
+        })
+        .collect();
+    vec![
+        (
+            "branch_join_added_length_sides",
+            branch(length, 0.0),
+            beside,
+        ),
+        (
+            "branch_join_added_length_cleft",
+            branch(0.0, length),
+            middle.clone(),
+        ),
+        ("join_around_added_length", around, middle),
+    ]
+}
+
+/// The three rows above are about the added length: without it most of their values are others.
+#[test]
+fn the_added_length_shows_in_its_golden_rows() {
+    let mut rows = 0;
+    let bare = added_length_scenes(0.0);
+    for ((name, node, pts), (_, bare, _)) in added_length_scenes(0.125).into_iter().zip(bare) {
+        let told = pts
+            .iter()
+            .filter(|&&p| eval(&node, p).to_bits() != eval(&bare, p).to_bits())
+            .count();
+        assert!(2 * told > pts.len(), "{name}: {told} of {}", pts.len());
+        rows += 1;
+    }
+    assert_eq!(rows, 3);
+}
+
 fn far_hashes() -> Vec<(&'static str, String)> {
     far_scenes()
         .into_iter()
+        .chain(added_length_scenes(0.125))
         .map(|(name, node, pts)| (name, hash_node(&node, &pts)))
         .collect()
 }

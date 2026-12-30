@@ -106,6 +106,9 @@ const ROWS_ADDED_AFTER_443238E4: &[&str] = &[
     "smooth_blend_quadratic_soft_fifth_union",
     "smooth_blend_quadratic_soft_fifth_intersection",
     "smooth_blend_quadratic_soft_fifth_subtract",
+    "branch_join_added_length_sides",
+    "branch_join_added_length_cleft",
+    "join_around_added_length",
 ];
 
 /// The alice-det-math functions folded since `443238e4…` (and so in no earlier identifier's fold)
