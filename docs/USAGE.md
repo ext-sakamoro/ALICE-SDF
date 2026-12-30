@@ -464,7 +464,7 @@ let bounds = eval_interval(&shape, region);
 let lip = eval_lipschitz(&shape); // 1.0 for distance-preserving shapes
 ```
 
-Supports all 74 primitives, 25 operations, transforms, and modifiers. Used internally by relaxed sphere tracing and SDF-to-SDF collision for spatial pruning.
+Supports all 80 primitives, 28 operations, transforms, and modifiers. Used internally by relaxed sphere tracing and SDF-to-SDF collision for spatial pruning.
 
 ## Neural SDF
 
