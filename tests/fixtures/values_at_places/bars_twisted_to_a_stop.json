@@ -1,0 +1,185 @@
+{
+ "version": "fixture",
+ "root": {
+  "Union": {
+   "a": {
+    "Union": {
+     "a": {
+      "Translate": {
+       "child": {
+        "Rotate": {
+         "child": {
+          "TwistStop": {
+           "child": {
+            "Round": {
+             "child": {
+              "ProfiledBar": {
+               "a": [
+                0,
+                0,
+                0
+               ],
+               "b": [
+                0.1,
+                1.4,
+                0.2
+               ],
+               "radii": {
+                "Through": [
+                 0.3,
+                 0.4,
+                 0.36,
+                 0.2
+                ]
+               },
+               "bow": 0.0,
+               "across": [
+                1.0,
+                0.0,
+                0.2
+               ],
+               "flatten": 0.7,
+               "ease": 0.0,
+               "shortest": 0.001,
+               "divisor": "Flattening"
+              }
+             },
+             "radius": 0.05
+            }
+           },
+           "stop": {
+            "angle": 0.6,
+            "start": 0.0,
+            "length": 1.2,
+            "ease": 0.3
+           }
+          }
+         },
+         "rotation": [
+          0.0,
+          0.0,
+          0.6,
+          0.8
+         ]
+        }
+       },
+       "offset": [
+        0.4,
+        -0.3,
+        0.1
+       ]
+      }
+     },
+     "b": {
+      "Translate": {
+       "child": {
+        "TwistStop": {
+         "child": {
+          "Round": {
+           "child": {
+            "ProfiledBar": {
+             "a": [
+              0,
+              0,
+              0
+             ],
+             "b": [
+              0.0,
+              1.1,
+              0.3
+             ],
+             "radii": {
+              "Through": [
+               0.25,
+               0.3,
+               0.28,
+               0.22
+              ]
+             },
+             "bow": 0.0,
+             "across": [
+              1.0,
+              0.0,
+              0.0
+             ],
+             "flatten": 1.0,
+             "ease": 0.0,
+             "shortest": 0.001,
+             "divisor": "Profile"
+            }
+           },
+           "radius": 0.0
+          }
+         },
+         "stop": {
+          "angle": 0.0,
+          "start": 0.2,
+          "length": 0.9,
+          "ease": 0.0
+         }
+        }
+       },
+       "offset": [
+        1.1,
+        -0.2,
+        0.0
+       ]
+      }
+     }
+    }
+   },
+   "b": {
+    "Translate": {
+     "child": {
+      "TwistStop": {
+       "child": {
+        "ProfiledBar": {
+         "a": [
+          0,
+          0,
+          0
+         ],
+         "b": [
+          0.0,
+          -1.0,
+          0.2
+         ],
+         "radii": {
+          "Through": [
+           0.22,
+           0.3,
+           0.26,
+           0.2
+          ]
+         },
+         "bow": 0.0,
+         "across": [
+          1.0,
+          0.0,
+          0.0
+         ],
+         "flatten": 0.6,
+         "ease": 0.0,
+         "shortest": 0.001,
+         "divisor": "Profile"
+        }
+       },
+       "stop": {
+        "angle": 0.5,
+        "start": -0.9,
+        "length": 0.8,
+        "ease": 0.0
+       }
+      }
+     },
+     "offset": [
+      1.5,
+      0.3,
+      0.4
+     ]
+    }
+   }
+  }
+ },
+ "metadata": null
+}
