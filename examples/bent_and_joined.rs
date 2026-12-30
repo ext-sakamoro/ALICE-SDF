@@ -23,7 +23,7 @@ use alice_sdf::operations::{
 };
 use alice_sdf::prelude::*;
 use alice_sdf::primitives::{
-    BarDivisor, BarRadii, BentLine, BentSectionStack, BentSectionStackData, ProfiledBar, SectionRow,
+    BarDivisor, BarRadii, BentLine, BentSectionStackData, ProfiledBar, SectionRow,
 };
 
 fn check(name: &str, got: f32, want: f32) {
@@ -87,12 +87,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         reach: 0.2,
         inward: 0.0,
         rest: [0.0; 2],
-        soft: None,
     };
-    let radius = BentSectionStack::from_data(tube.clone())?.tightest_radius();
-    // an ellipse curves most at the ends of its long axis: b² / a
-    println!("  tightest radius of the tube {radius:.4} (b² / a = 0.225)");
-    assert!((radius - 0.225).abs() < 0.01, "tightest radius {radius}");
     let bent = SdfNode::bent_section_stack(tube)?;
     inside("bent_section_stack on its line", eval(&bent, Vec3::ZERO));
 

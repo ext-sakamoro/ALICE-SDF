@@ -69,7 +69,7 @@ pub(super) struct Nearest {
 }
 
 /// The tree of patches of one skin
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(super) struct Tree {
     nodes: Vec<Node>,
     root: u32,

@@ -490,7 +490,6 @@ fn without_bytecode() -> Vec<(&'static str, SdfNode)> {
                 reach: 0.2,
                 inward: 0.0,
                 rest: [0.0; 2],
-                soft: None,
             })
             .expect("a valid stack"),
         ),
