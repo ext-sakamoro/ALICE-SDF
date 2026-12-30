@@ -13,12 +13,17 @@ and examples), `pub use` re-exports to the defining file, and `include_str!` / `
 literals are not uses. The crate root (src/lib.rs) is never a reached file: it declares every module, so its
 re-exports are followed instead. A path that names no file of the crate (std, another crate) is not followed.
 
+Which files the crate has is git's list (tracked, and new ones git does not ignore), not a question to the disk: a disk
+that ignores case answers yes to `src/a/Fade.rs` when the file is `src/a/fade.rs`, so a type named like its module
+would be listed as a file of its own there and nowhere else. No file listed is a problem.
+
 run: python3 scripts/gpu_receipt_reach.py [--root .] [--write-reach]
 """
 from __future__ import annotations
 
 import argparse
 import re
+import subprocess
 import sys
 import tomllib
 from pathlib import Path
@@ -28,6 +33,18 @@ GPU_RECEIPT_RULE = 'scripts/gpu-receipt-suites.txt'
 
 class RuleError(ValueError):
     """the rule's reach block cannot be read"""
+
+
+def git_files(root: Path) -> frozenset[str]:
+    """the paths under root (posix, relative to it, the case git has) of the files git tracks or would add"""
+    def ls(*args: str) -> set[str]:
+        r = subprocess.run(['git', 'ls-files', '-z', *args], cwd=root, capture_output=True)
+        if r.returncode != 0:
+            raise SystemExit(f'gpu_receipt_reach: git ls-files in {root}: '
+                             f'{r.stderr.decode("utf-8", "replace").strip()}')
+        return {p for p in r.stdout.decode('utf-8').split('\0') if p}
+
+    return frozenset(ls('--cached', '--others', '--exclude-standard') - ls('--deleted'))
 
 
 def rule_glob_match(pattern: str, path: str) -> bool:
@@ -84,8 +101,8 @@ class _Reach:
     module, so its re-exports are followed instead. A path that names no file of the crate (std, another crate) is
     not followed."""
 
-    def __init__(self, root: Path, crate: str):
-        self.root, self.src, self.crate = root, root / 'src', crate
+    def __init__(self, root: Path, crate: str, files: frozenset[str]):
+        self.root, self.src, self.crate, self.files = root, root / 'src', crate, files
         self.lib = self.src / 'lib.rs'
         self._code: dict[Path, str] = {}
 
@@ -94,6 +111,9 @@ class _Reach:
             self._code[f] = _rust_code(f.read_text(encoding='utf-8'))
         return self._code[f]
 
+    def is_file(self, p: Path) -> bool:
+        return p.is_relative_to(self.root) and p.relative_to(self.root).as_posix() in self.files
+
     def mod_dir(self, f: Path) -> Path:
         return f.parent if f.name in ('mod.rs', 'lib.rs') else f.parent / f.stem
 
@@ -101,7 +121,7 @@ class _Reach:
         if d == self.src:
             return self.lib
         for c in (d.parent / f'{d.name}.rs', d / 'mod.rs'):
-            if c.is_file():
+            if self.is_file(c):
                 return c
         return None
 
@@ -129,7 +149,8 @@ class _Reach:
         out: set[Path] = set()
         cur, i = d, 0
         while i < len(segs):
-            nxt = next((c for c in (cur / f'{segs[i]}.rs', cur / segs[i] / 'mod.rs') if c.is_file()), None)
+            nxt = next((c for c in (cur / f'{segs[i]}.rs', cur / segs[i] / 'mod.rs')
+                        if self.is_file(c)), None)
             if nxt is None:
                 break
             out.add(nxt)
@@ -172,8 +193,10 @@ class _Reach:
         raw = f.read_text(encoding='utf-8')
         for m in re.finditer(r'include_(?:str|bytes)!\s*\(\s*"([^"]+)"\s*\)', raw):
             inc = (f.parent / m.group(1)).resolve()
-            if inc.is_file() and inc.is_relative_to(self.root.resolve()):
-                out.add(self.root / inc.relative_to(self.root.resolve()))
+            if inc.is_relative_to(self.root.resolve()):
+                p = self.root / inc.relative_to(self.root.resolve())
+                if self.is_file(p):
+                    out.add(p)
         return out
 
 
@@ -219,9 +242,10 @@ def reach_closure(root: Path, crate: str, seeds: list[str]) -> tuple[list[str], 
     def under(rel: str) -> bool:
         return any(rule_glob_match(g, rel) for g in seeds)
 
-    start = sorted(p for d in ('src', 'tests', 'examples') for p in (root / d).rglob('*.rs')
-                   if under(p.relative_to(root).as_posix()))
-    reach = _Reach(root, crate)
+    files = git_files(root)
+    start = sorted(root / rel for rel in files
+                   if rel.startswith(('src/', 'tests/', 'examples/')) and rel.endswith('.rs') and under(rel))
+    reach = _Reach(root, crate, files)
     seen, todo, extra = set(start), list(start), set()
     while todo:
         cur = todo.pop()

@@ -60,7 +60,6 @@ path src/modifiers/surface_roughness.rs
 path src/modifiers/sweep.rs
 path src/modifiers/twist.rs
 path src/modifiers/twist_stop.rs
-path src/operations/Fade.rs
 path src/operations/add_by_place.rs
 path src/operations/branch_join.rs
 path src/operations/fade.rs

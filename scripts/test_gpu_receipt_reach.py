@@ -8,6 +8,7 @@ run: python3 scripts/test_gpu_receipt_reach.py
 from __future__ import annotations
 
 import importlib.util
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -40,10 +41,14 @@ class ReachTest(unittest.TestCase):
     FULL = ('path src/field/**\npath tests/test_field_*\npath src/law.rs\npath src/types/mod.rs\n'
             'path src/types/containers.rs\npath src/io/mod.rs\n')
 
-    def reach(self, rule, files=None):
+    def tree(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        root = Path(tmp.name)
+        subprocess.run(['git', 'init', '-q', tmp.name], check=True, capture_output=True)
+        return Path(tmp.name)
+
+    def reach(self, rule, files=None):
+        root = self.tree()
         for rel, body in (files or self.BASE).items():
             (root / rel).parent.mkdir(parents=True, exist_ok=True)
             (root / rel).write_text(body, encoding='utf-8')
@@ -128,9 +133,7 @@ class ReachTest(unittest.TestCase):
                 self.assertIn('reach', problems[0])
 
     def test_write_reach_produces_the_block_the_check_accepts(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        root = Path(tmp.name)
+        root = self.tree()
         for rel, body in self.BASE.items():
             (root / rel).parent.mkdir(parents=True, exist_ok=True)
             (root / rel).write_text(body, encoding='utf-8')
@@ -145,13 +148,56 @@ class ReachTest(unittest.TestCase):
         self.assertEqual(gr.write_reach(root, 'demo'), 4)                      # idempotent
         self.assertEqual((root / gr.GPU_RECEIPT_RULE).read_text(encoding='utf-8'), text)
 
+    # a type named like the module that defines it: `ops::Fade` in src/ops/fade.rs
+    CASE = {
+        'src/lib.rs': 'pub mod field;\npub mod ops;\n',
+        'src/field/mod.rs': 'use crate::ops::Fade;\n',
+        'src/ops/mod.rs': 'mod fade;\npub use fade::Fade;\n',
+        'src/ops/fade.rs': 'pub struct Fade;\n',
+    }
+
+    def test_a_type_named_like_its_module_is_no_file_of_its_own(self):
+        # on a disk that ignores case, src/ops/Fade.rs "exists": the walk must name the file git lists, once
+        root = self.tree()
+        for rel, body in self.CASE.items():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text(body, encoding='utf-8')
+        extra, walked, problems = gr.reach_closure(root, 'demo', ['src/field/**'])
+        self.assertEqual((extra, walked, problems), (['src/ops/fade.rs', 'src/ops/mod.rs'], 1, []))
+
+    def test_the_walk_asks_the_list_and_not_the_disk(self):
+        # red on every disk when a lookup goes to the disk: the file is there, and git's list has another case of it
+        root = self.tree()
+        for rel, body in self.CASE.items():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text(body, encoding='utf-8')
+        listed = frozenset(self.CASE) - {'src/ops/fade.rs'} | {'src/ops/Fade.rs'}
+        reach = gr._Reach(root, 'demo', listed)
+        self.assertFalse(reach.is_file(root / 'src/ops/fade.rs'))
+        self.assertIsNone(reach.module_file(root / 'src/ops/fade'))
+        self.assertEqual(reach.resolve(root / 'src', ['ops', 'fade'], set()), {root / 'src/ops/mod.rs'})
+
+    def test_a_deleted_or_ignored_file_is_not_listed(self):
+        root = self.tree()
+        for rel in ('src/a.rs', 'src/b.rs', 'src/c.rs'):
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text('', encoding='utf-8')
+        subprocess.run(['git', 'add', 'src/b.rs'], cwd=root, check=True, capture_output=True)
+        (root / 'src/b.rs').unlink()
+        (root / '.gitignore').write_text('src/c.rs\n', encoding='utf-8')
+        self.assertEqual(gr.git_files(root), {'.gitignore', 'src/a.rs'})
+
+    def test_a_tree_git_cannot_list_stops(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        with self.assertRaises(SystemExit):
+            gr.reach_closure(Path(tmp.name), 'demo', ['src/**'])
+
     def test_nothing_compared_fails_and_no_rule_is_no_finding(self):
         problems, walked = self.reach('path docs/**\n')
         self.assertEqual(walked, 0)
         self.assertTrue(any('the walk read nothing' in p for p in problems))
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.assertEqual(gr.gpu_receipt_reach(Path(tmp.name), 'demo'), ([], 0))
+        self.assertEqual(gr.gpu_receipt_reach(self.tree(), 'demo'), ([], 0))
 
 
 class RealRepo(unittest.TestCase):
