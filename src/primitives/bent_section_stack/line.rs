@@ -67,7 +67,7 @@ pub(super) struct Bend {
 
 /// What a place reads of the line
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Foot {
+pub struct Foot {
     /// Signed distance from the line within its plane, above 0 on the side it bends to
     pub(crate) off: f64,
     /// Height at which the nearest place of the line stood before the bend
@@ -98,7 +98,7 @@ enum Ease {
 
 /// The line of checked numbers
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Line {
+pub struct Line {
     pub(super) depth: f64,
     pub(super) start: f64,
     pub(super) length: f64,
@@ -322,7 +322,7 @@ impl Line {
         };
         // Newton's step, halving wherever it would leave the stretch that holds the change of sign
         let near = NEAR * self.length;
-        let mut way = 0.5 * (lo + hi);
+        let mut way = f64::midpoint(lo, hi);
         let mut at = look(way);
         for _ in 0..STEPS {
             let step = at.0.along / at.1;
@@ -338,7 +338,7 @@ impl Line {
             way = if newton > lo && newton < hi {
                 newton
             } else {
-                0.5 * (lo + hi)
+                f64::midpoint(lo, hi)
             };
             at = look(way);
         }

@@ -70,7 +70,7 @@ fn thin(amount: f32) -> AddByPlaceData {
     }
 }
 
-fn ball() -> SdfNode {
+const fn ball() -> SdfNode {
     SdfNode::sphere(RADIUS as f32)
 }
 

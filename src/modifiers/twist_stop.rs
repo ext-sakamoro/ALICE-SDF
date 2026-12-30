@@ -77,9 +77,7 @@ pub struct TwistStopLaw {
     reason = "stored form other-type: read as a field of an SdfNode, whose stored tree goes through the tree loader's identifier check; this reads TwistStop and checks it again"
 )]
 // ALLOW-UNWIRED: called by the derived Deserialize of SdfNode through #[serde(deserialize_with)] on the TwistStop variant's stop field (src/types/mod.rs), a string the guard does not read
-pub(crate) fn deserialize_stop<'de, D: serde::Deserializer<'de>>(
-    de: D,
-) -> Result<TwistStopLaw, D::Error> {
+pub fn deserialize_stop<'de, D: serde::Deserializer<'de>>(de: D) -> Result<TwistStopLaw, D::Error> {
     TwistStopLaw::new(TwistStop::deserialize(de)?).map_err(serde::de::Error::custom)
 }
 
@@ -94,7 +92,7 @@ impl From<TwistStopLaw> for TwistStop {
 ///
 /// Its rate runs from 0 to 1 as `S(u)`, so past the easing it is `t` itself and beyond the ends 0 and 1
 #[inline(always)]
-pub(crate) fn settle(t: f32, share: f32) -> f32 {
+pub fn settle(t: f32, share: f32) -> f32 {
     if share <= 0.0 {
         return t.law_max(0.0).law_min(1.0);
     }

@@ -36,11 +36,11 @@ fn inside(name: &str, got: f32) {
     assert!(got < 0.0, "{name}: {got}");
 }
 
-fn span(from: f32, to: f32) -> BranchFade {
+const fn span(from: f32, to: f32) -> BranchFade {
     BranchFade { from, to }
 }
 
-fn side(x: f32) -> BranchSide {
+const fn side(x: f32) -> BranchSide {
     BranchSide {
         point: Vec3::new(x, 0.0, 0.0),
         width: 0.1,

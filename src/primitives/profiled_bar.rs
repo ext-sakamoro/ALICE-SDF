@@ -169,7 +169,7 @@ pub struct ProfiledBarLaw {
     reason = "stored form other-type: read as a field of an SdfNode, whose stored tree goes through the tree loader's identifier check; this reads ProfiledBar and checks it again (the divisor is computed again, none is read)"
 )]
 // ALLOW-UNWIRED: called by the derived Deserialize of SdfNode through #[serde(deserialize_with)] on the ProfiledBar variant (src/types/mod.rs), a string the guard does not read
-pub(crate) fn deserialize_bar<'de, D: serde::Deserializer<'de>>(
+pub fn deserialize_bar<'de, D: serde::Deserializer<'de>>(
     de: D,
 ) -> Result<ProfiledBarLaw, D::Error> {
     ProfiledBarLaw::new(ProfiledBar::deserialize(de)?).map_err(serde::de::Error::custom)
@@ -218,7 +218,7 @@ fn halves(k: [f64; 6]) -> ([f64; 6], [f64; 6]) {
         left[i] = row[0];
         right[5 - i] = row[5 - i];
         for j in 0..5 - i {
-            row[j] = 0.5 * (row[j] + row[j + 1]);
+            row[j] = f64::midpoint(row[j], row[j + 1]);
         }
     }
     (left, right)

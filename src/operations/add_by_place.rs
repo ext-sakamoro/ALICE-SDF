@@ -64,9 +64,7 @@ pub struct AddByPlace {
     reason = "stored form other-type: read as a field of an SdfNode, whose stored tree goes through the tree loader's identifier check; this reads AddByPlaceData and checks it again"
 )]
 // ALLOW-UNWIRED: called by the derived Deserialize of SdfNode through #[serde(deserialize_with)] on the AddByPlace variant's add field (src/types/mod.rs), a string the guard does not read
-pub(crate) fn deserialize_add<'de, D: serde::Deserializer<'de>>(
-    de: D,
-) -> Result<AddByPlace, D::Error> {
+pub fn deserialize_add<'de, D: serde::Deserializer<'de>>(de: D) -> Result<AddByPlace, D::Error> {
     AddByPlace::new(AddByPlaceData::deserialize(de)?).map_err(serde::de::Error::custom)
 }
 
@@ -87,15 +85,16 @@ impl AddByPlace {
             return Err(FadeError::NotFinite);
         }
         let mut fades = FadeLaw::list(&data.fades)?;
-        let mut other = None;
-        if let Some(o) = &data.other {
+        let other = if let Some(o) = &data.other {
             let more = o.amount - data.amount;
             if !more.is_finite() {
                 return Err(FadeError::NotFinite);
             }
             let fade = FadeLaw::choosing(o.fade, &fades)?;
-            other = (more != 0.0).then_some((more, fade));
-        }
+            (more != 0.0).then_some((more, fade))
+        } else {
+            None
+        };
         if data.amount == 0.0 && other.is_none() {
             fades.clear();
         }

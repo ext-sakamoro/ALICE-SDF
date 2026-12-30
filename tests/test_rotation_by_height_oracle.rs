@@ -11,6 +11,14 @@
 //!
 //! Author: Moroya Sakamoto
 #![allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "test code: the platform libm serves as the independent reference"
+)]
+#![allow(
+    clippy::approx_constant,
+    reason = "the angles are rounded numbers of the scenes, not constants"
+)]
 
 use alice_sdf::eval::eval;
 use alice_sdf::interval::{eval_interval, eval_lipschitz, Vec3Interval};
@@ -80,14 +88,14 @@ fn sources(q: DVec3, angle: f64, to: f64) -> Vec<DVec3> {
             continue;
         }
         for _ in 0..50 {
-            let m = 0.5 * (a + b);
+            let m = f64::midpoint(a, b);
             if (at(m).y - m) * fa > 0.0 {
                 a = m;
             } else {
                 b = m;
             }
         }
-        out.push(at(0.5 * (a + b)));
+        out.push(at(f64::midpoint(a, b)));
     }
     out
 }
@@ -117,7 +125,7 @@ fn reaches(angle: f64, to: f64) -> (f64, f64) {
 fn stretch(p: f64, q: f64) -> f64 {
     let d = 1.0 + p;
     let t = d * d + q * q + 1.0;
-    ((t + (t * t - 4.0 * d * d).max(0.0).sqrt()) / 2.0).sqrt()
+    f64::midpoint(t, (t * t - 4.0 * d * d).max(0.0).sqrt()).sqrt()
 }
 
 fn rate(angle: f64, to: f64) -> f64 {

@@ -63,6 +63,8 @@ pub(super) fn unit(exponent: f64, g: f64) -> Unit {
     let r = powf64(q, -1.0 / p);
     let share = -q1 / (p * q);
     let r1 = r * share;
+    // the quotient rule on q1 / q: q1 stands twice
+    #[allow(clippy::suspicious_operation_groupings)]
     let r2 = r * (share * share - (q2 * q - q1 * q1) / (p * q * q));
     Unit {
         x: s * r,
@@ -236,7 +238,7 @@ impl Skin {
             [
                 (a + 6.0 * b + c) / 8.0,
                 0.5 * (c - a) / step,
-                0.5 * (a - 2.0 * b + c) / (step * step),
+                f64::midpoint(a - 2.0 * b, c) / (step * step),
             ]
         });
         (first + i as f64 * step, values, near)
@@ -274,7 +276,7 @@ impl Skin {
         let (first_rate, second_rate) = unit_bounds(self.exponent);
         for pair in cuts.windows(2) {
             let (from, to) = (pair[0], pair[1]);
-            let middle = 0.5 * (from + to);
+            let middle = f64::midpoint(from, to);
             let pace = if middle < ends[0] - 0.5 * rest[0] || middle > ends[1] + 0.5 * rest[1] {
                 None
             } else if middle < ends[0] + 0.5 * rest[0] {

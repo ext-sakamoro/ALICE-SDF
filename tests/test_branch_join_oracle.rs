@@ -48,7 +48,7 @@ fn capsule_law((a, b, r): (Vec3, Vec3, f32), p: DVec3) -> f64 {
     (p - a - axis * t).length() - f64::from(r)
 }
 
-fn capsule((a, b, r): (Vec3, Vec3, f32)) -> SdfNode {
+const fn capsule((a, b, r): (Vec3, Vec3, f32)) -> SdfNode {
     SdfNode::capsule(a, b, r)
 }
 
@@ -180,7 +180,7 @@ fn node(j: &BranchJoin) -> SdfNode {
 
 /// Half of the places round the two joints, half between the branches.
 fn somewhere(g: &mut Lcg, i: usize) -> Vec3 {
-    if i % 2 == 0 {
+    if i.is_multiple_of(2) {
         g.place(1.7)
     } else {
         let p = g.place(0.8);
@@ -352,7 +352,7 @@ fn the_share_becomes_full_without_a_corner() {
         }
         let (mut lo, mut hi) = (0.0, 1.0);
         for _ in 0..60 {
-            let mid = (lo + hi) / 2.0;
+            let mid = f64::midpoint(lo, hi);
             if over(mid) * over(lo) > 0.0 {
                 lo = mid;
             } else {
@@ -552,7 +552,7 @@ fn a_width_of_zero_is_the_plain_smaller_value() {
             let met = apart(lo) > 0.0 && apart(hi) < 0.0;
             if met {
                 for _ in 0..40 {
-                    let mid = (lo + hi) / 2.0;
+                    let mid = f64::midpoint(lo, hi);
                     if apart(mid) > 0.0 {
                         lo = mid;
                     } else {

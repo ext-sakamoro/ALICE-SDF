@@ -6,6 +6,10 @@
 //!
 //! Author: Moroya Sakamoto
 #![allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "test code: the platform libm serves as the independent reference"
+)]
 
 use alice_sdf::eval::eval;
 use alice_sdf::operations::{
@@ -25,7 +29,7 @@ fn ball(x: f32, r: f32) -> SdfNode {
     SdfNode::sphere(r).translate(x, 0.2, 0.0)
 }
 
-fn everywhere() -> Fade {
+const fn everywhere() -> Fade {
     Fade {
         of: FadeOf::Distance { point: Vec3::ZERO },
         from: 90.0,
@@ -337,7 +341,7 @@ fn far(node: &SdfNode, bar: &ProfiledBar, turn: Quat, u: Vec3) -> f32 {
         }
         let (mut inside, mut outside) = (0.0, 2.0);
         for _ in 0..25 {
-            let k = 0.5 * (inside + outside);
+            let k = f32::midpoint(inside, outside);
             if eval(node, on + step * k) <= 0.0 {
                 inside = k;
             } else {

@@ -14,6 +14,10 @@
 //!
 //! Author: Moroya Sakamoto
 #![allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "test code: the platform libm serves as the independent reference"
+)]
 
 use alice_sdf::eval::eval;
 use alice_sdf::interval::{eval_interval, eval_lipschitz, Vec3Interval};
@@ -344,10 +348,7 @@ fn skin_passes_through_the_four_radii() {
             "radius at {x}"
         );
     }
-    let bowed = node(&ProfiledBar {
-        bow: 0.1,
-        ..bar.clone()
-    });
+    let bowed = node(&ProfiledBar { bow: 0.1, ..bar });
     let middle = radius(profile(radii), 0.5) as f32;
     assert!(eval(&bowed, Vec3::new(1.5, 0.1 + middle, 0.0)).abs() < 1e-6);
     let flat = node(&ProfiledBar {
@@ -431,10 +432,7 @@ fn turned(ease: f32) -> f64 {
 fn a_straight_radius_that_would_stop_dead_is_refused() {
     let fine = straight(&mut Lcg(7), 0.1);
     assert!(SdfNode::profiled_bar(fine.clone()).is_ok());
-    let dead = ProfiledBar {
-        ease: 0.0,
-        ..fine.clone()
-    };
+    let dead = ProfiledBar { ease: 0.0, ..fine };
     assert_eq!(
         SdfNode::profiled_bar(dead.clone()).expect_err("refused"),
         ProfiledBarError::DeadStraight
@@ -472,7 +470,7 @@ fn a_straight_radius_that_would_stop_dead_is_refused() {
         bow: 0.0,
         flatten: 1.0,
         radii: BarRadii::Linear([0.2, 0.4]),
-        ..fine.clone()
+        ..fine
     });
     assert!((eval(&ball, fine.a + Vec3::new(0.0, 2.0, 0.0)) - 1.8).abs() < 1e-6);
 }
@@ -519,7 +517,7 @@ fn easing_leaves_the_tip_and_the_middle_alone() {
         }),
         node(&ProfiledBar {
             ease: half,
-            ..short.clone()
+            ..short
         }),
     );
     for _ in 0..500 {
@@ -581,7 +579,7 @@ fn degenerate_bars_have_a_value_or_a_name() {
         b: fine.a,
         bow: 0.0,
         flatten: 1.0,
-        ..fine.clone()
+        ..fine
     });
     let p = fine.a + Vec3::new(0.0, 2.0, 0.0);
     assert!((eval(&ball, p) - (2.0 - fine.radii.given()[0])).abs() < 1e-6);

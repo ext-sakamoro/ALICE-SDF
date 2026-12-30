@@ -131,7 +131,7 @@ impl std::error::Error for FadeError {}
 
 /// A checked [`Fade`] with what its value needs computed once
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct FadeLaw {
+pub struct FadeLaw {
     pub(crate) data: Fade,
     unit: Vec3,
     inv: f32,
@@ -149,7 +149,7 @@ struct OnLine {
 }
 
 /// A place and where it was last seen from a line, so that several fades of one line look once
-pub(crate) struct Feet<'a> {
+pub struct Feet<'a> {
     p: Vec3,
     last: Option<(&'a Arc<Line>, Foot)>,
 }
@@ -173,7 +173,7 @@ impl<'a> Feet<'a> {
 }
 
 /// `direction` made a unit vector in f64 and rounded once
-pub(crate) fn unit(direction: Vec3) -> Option<Vec3> {
+pub fn unit(direction: Vec3) -> Option<Vec3> {
     let d = direction.as_dvec3();
     let size = sqrt64(d.dot(d));
     (size.is_finite() && size > 0.0).then(|| (d / size).as_vec3())
@@ -220,8 +220,10 @@ impl FadeLaw {
                 (Vec3::new(line.start, line.length, line.depth), Vec3::X)
             }
         };
-        if !(point.is_finite() && direction.is_finite())
-            || !(data.from.is_finite() && data.to.is_finite())
+        if !(point.is_finite()
+            && direction.is_finite()
+            && data.from.is_finite()
+            && data.to.is_finite())
             || bent.is_some_and(|l| !(l.angle.is_finite() && l.ease.is_finite()))
         {
             return Err(FadeError::NotFinite);
@@ -338,7 +340,7 @@ impl FadeLaw {
         let OnLine { line, rate, closed } = &**self.on.as_ref()?;
         let middle = |i: Interval| {
             let (lo, hi) = (f64::from(i.lo), f64::from(i.hi));
-            (0.5 * (lo + hi), 0.5 * (hi - lo))
+            (f64::midpoint(lo, hi), 0.5 * (hi - lo))
         };
         let ((y, half_y), (z, half_z)) = (middle(bounds.y), middle(bounds.z));
         let foot = line.foot(y, z);
@@ -398,13 +400,13 @@ impl FadeLaw {
 
 /// The product of `fades` at `p`
 #[inline(always)]
-pub(crate) fn product(fades: &[FadeLaw], p: Vec3, value: f32) -> f32 {
+pub fn product(fades: &[FadeLaw], p: Vec3, value: f32) -> f32 {
     product_seen(fades, &mut Feet::new(p), value)
 }
 
 /// [`product`] at a place that later fades look from too
 #[inline(always)]
-pub(crate) fn product_seen<'a>(fades: &'a [FadeLaw], feet: &mut Feet<'a>, value: f32) -> f32 {
+pub fn product_seen<'a>(fades: &'a [FadeLaw], feet: &mut Feet<'a>, value: f32) -> f32 {
     fades.iter().fold(1.0, |all, f| {
         // closed already: near the centre the height would mean nothing
         if all == 0.0 && f.reads_height() {
@@ -416,14 +418,14 @@ pub(crate) fn product_seen<'a>(fades: &'a [FadeLaw], feet: &mut Feet<'a>, value:
 }
 
 /// The range of [`product`] over a box
-pub(crate) fn product_over(fades: &[FadeLaw], bounds: Vec3Interval, value: Interval) -> Interval {
+pub fn product_over(fades: &[FadeLaw], bounds: Vec3Interval, value: Interval) -> Interval {
     fades
         .iter()
         .fold(Interval::point(1.0), |all, f| all * f.over(bounds, value))
 }
 
 /// The largest change per length of [`product`]: `(from the place, per slope of the value)`
-pub(crate) fn product_slope(fades: &[FadeLaw]) -> (f64, f64) {
+pub fn product_slope(fades: &[FadeLaw]) -> (f64, f64) {
     fades.iter().fold((0.0, 0.0), |(place, value), f| {
         if f.reads_value() {
             (place, value + f.slope())

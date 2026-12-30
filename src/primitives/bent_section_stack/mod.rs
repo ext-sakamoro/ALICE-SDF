@@ -48,7 +48,7 @@
     clippy::cast_sign_loss
 )]
 
-pub(crate) mod line;
+pub mod line;
 mod search;
 mod skin;
 
@@ -308,7 +308,7 @@ impl From<BentSectionStack> for BentSectionStackData {
     reason = "stored form other-type: read as a field of an SdfNode, whose stored tree goes through the tree loader's identifier check; this reads BentSectionStackData and checks it again (nothing worked out is stored)"
 )]
 // ALLOW-UNWIRED: called by the derived Deserialize of SdfNode through #[serde(deserialize_with)] on the BentSectionStack variant (src/types/mod.rs), a string the guard does not read
-pub(crate) fn deserialize_stack<'de, D: serde::Deserializer<'de>>(
+pub fn deserialize_stack<'de, D: serde::Deserializer<'de>>(
     de: D,
 ) -> Result<Box<BentSectionStack>, D::Error> {
     BentSectionStack::from_data(BentSectionStackData::deserialize(de)?)

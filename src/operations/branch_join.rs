@@ -209,7 +209,7 @@ pub struct BranchJoinLaw {
     reason = "stored form other-type: the join is read as a field of an SdfNode, whose stored tree goes through the tree loader's identifier check; this reads BranchJoin and checks it again"
 )]
 // ALLOW-UNWIRED: called by the derived Deserialize of SdfNode through #[serde(deserialize_with)] on the BranchJoin variant's join field (src/types/mod.rs), a string the guard does not read
-pub(crate) fn deserialize_join<'de, D: serde::Deserializer<'de>>(
+pub fn deserialize_join<'de, D: serde::Deserializer<'de>>(
     de: D,
 ) -> Result<Box<BranchJoinLaw>, D::Error> {
     BranchJoinLaw::new(BranchJoin::deserialize(de)?)

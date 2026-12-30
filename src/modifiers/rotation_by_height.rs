@@ -139,7 +139,7 @@ impl From<RotationByHeightLaw> for RotationByHeight {
     reason = "stored form other-type: read as a variant of an SdfNode, whose stored tree goes through the tree loader's identifier check; this reads the child and RotationByHeight and checks them again"
 )]
 // ALLOW-UNWIRED: called by the derived Deserialize of SdfNode through #[serde(deserialize_with)] on the RotationByHeight variant (src/types/mod.rs), a string the guard does not read
-pub(crate) fn deserialize_node<'de, D: serde::Deserializer<'de>>(
+pub fn deserialize_node<'de, D: serde::Deserializer<'de>>(
     de: D,
 ) -> Result<(Arc<SdfNode>, RotationByHeightLaw), D::Error> {
     #[derive(Deserialize)]
@@ -154,7 +154,7 @@ pub(crate) fn deserialize_node<'de, D: serde::Deserializer<'de>>(
 
 /// What the places of a turned child fill
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Places {
+pub struct Places {
     /// A box that holds them all
     pub(crate) lo: Vec3,
     pub(crate) hi: Vec3,
@@ -324,7 +324,7 @@ impl RotationByHeightLaw {
             let ((y0, a0, r0), (y1, a1, r1)) = (ends(i), ends(i + 1));
             // the rate is monotone in a piece: its turning point, the middle of the stretch, is an end
             let rates = Some([r0, r1]);
-            pieces.push((y0, y1, 0.5 * (a0 + a1), 0.5 * (a1 - a0).abs(), rates));
+            pieces.push((y0, y1, f64::midpoint(a0, a1), 0.5 * (a1 - a0).abs(), rates));
         }
         pieces.push((to, f64::INFINITY, angle, 0.0, None));
 
@@ -408,7 +408,7 @@ impl RotationByHeightLaw {
         let q = self.rate() * places.across;
         let t = d * d + q * q + 1.0;
         let root = sqrt64((t * t - 4.0 * d * d).law_max(0.0));
-        Some(next_up(sqrt64(0.5 * (t + root)) as f32))
+        Some(next_up(sqrt64(f64::midpoint(t, root)) as f32))
     }
 
     /// A box that holds [`Self::back`] of every place of `bounds`

@@ -151,7 +151,7 @@ impl Tree {
                         Patch {
                             piece: piece as usize,
                             half: half as usize,
-                            h: 0.5 * (from.from + from.to),
+                            h: f64::midpoint(from.from, from.to),
                             u: 0.5 * (from.to - from.from),
                             j: (f64::from(fan) + 0.5) * width,
                             v: 0.5 * width,
@@ -286,7 +286,7 @@ impl Tree {
 /// The box of a patch: its middle, the reach of the two first rates and the bound on what is left
 fn patch_box(skin: &Skin, i: usize, half: usize, fan: u32, from: f64, to: f64) -> (V3, V3) {
     let piece = &skin.pieces[i];
-    let (h, u) = (0.5 * (from + to), 0.5 * (to - from));
+    let (h, u) = (f64::midpoint(from, to), 0.5 * (to - from));
     let cells = f64::from(CELLS / FAN);
     let v = 0.5 * cells * CELL;
     let level = skin.level(piece, h);
@@ -441,6 +441,8 @@ fn settle_in(skin: &Skin, p: V3, start: Foot) -> (Foot, Push) {
                 0.0
             }
         };
+        // the determinant of a symmetric matrix: hg stands twice
+        #[allow(clippy::suspicious_operation_groupings)]
         let det = hh * gg - hg * hg;
         let (mut sh, mut sg) = match (stop_h, stop_g) {
             (true, true) => (0.0, 0.0),

@@ -162,9 +162,7 @@ pub struct JoinAround {
     reason = "stored form other-type: the join is read as a field of an SdfNode, whose stored tree goes through the tree loader's identifier check; this reads JoinAroundData and checks it again"
 )]
 // ALLOW-UNWIRED: called by the derived Deserialize of SdfNode through #[serde(deserialize_with)] on the JoinAround variant's join field (src/types/mod.rs), a string the guard does not read
-pub(crate) fn deserialize_join<'de, D: serde::Deserializer<'de>>(
-    de: D,
-) -> Result<JoinAround, D::Error> {
+pub fn deserialize_join<'de, D: serde::Deserializer<'de>>(de: D) -> Result<JoinAround, D::Error> {
     JoinAround::new(JoinAroundData::deserialize(de)?).map_err(serde::de::Error::custom)
 }
 

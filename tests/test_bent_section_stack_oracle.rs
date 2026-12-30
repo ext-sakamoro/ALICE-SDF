@@ -280,7 +280,7 @@ fn weights(t: f64) -> [f64; 3] {
     [
         0.5 * (0.5 - t) * (0.5 - t),
         0.75 - t * t,
-        0.5 * (0.5 + t) * (0.5 + t),
+        (0.5 + t) * (0.5 + t) / 2.0,
     ]
 }
 
@@ -301,7 +301,7 @@ fn row_at(b: &Body, y: f64) -> [f64; 4] {
     let (first, step) = (f64::from(b.first), f64::from(b.spacing));
     let (lo, hi) = (first + 0.5 * step, first + (n as f64 - 1.5) * step);
     let rest = b.rest.map(f64::from);
-    let y = if y < (lo + hi) / 2.0 {
+    let y = if y < f64::midpoint(lo, hi) {
         lo + eased(y - lo, rest[0])
     } else {
         hi - eased(hi - y, rest[1])
@@ -681,14 +681,14 @@ fn jump_at_the_last_row(rest: f32) -> f64 {
         let (mut lo, mut hi) = (0.2f32, 2.0f32);
         let z = row_at(&b, f64::from(y))[3] as f32;
         for _ in 0..40 {
-            let m = 0.5 * (lo + hi);
+            let m = f32::midpoint(lo, hi);
             if eval(&node, Vec3::new(m, y, z)) < 0.0 {
-                lo = m
+                lo = m;
             } else {
-                hi = m
+                hi = m;
             }
         }
-        f64::from(0.5 * (lo + hi))
+        f64::from(f32::midpoint(lo, hi))
     };
     let slope = |a: f32, c: f32| (width(c) - width(a)) / f64::from(c - a);
     (slope(end, end + 0.01) - slope(end - 0.01, end)).abs()
@@ -1306,7 +1306,10 @@ fn the_box_of_a_thickened_stack_holds_what_it_adds() {
 fn places_that_are_no_places_end() {
     let node = waisted(0.9).node();
     assert!(eval(&node, Vec3::new(f32::NAN, 0.0, 0.0)).is_nan());
-    assert!(eval(&node, Vec3::new(f32::INFINITY, 0.0, 0.0)) == f32::INFINITY);
+    assert_eq!(
+        eval(&node, Vec3::new(f32::INFINITY, 0.0, 0.0)),
+        f32::INFINITY
+    );
     let far = eval(&node, Vec3::new(1.0e30, 0.0, 0.0));
     assert!((far / 1.0e30 - 1.0).abs() < 1e-6, "{far}");
 }

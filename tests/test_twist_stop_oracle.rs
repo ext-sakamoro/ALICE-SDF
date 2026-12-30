@@ -10,6 +10,10 @@
 //!
 //! Author: Moroya Sakamoto
 #![allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "test code: the platform libm serves as the independent reference"
+)]
 
 use alice_sdf::eval::eval;
 use alice_sdf::interval::{eval_interval, eval_lipschitz, Vec3Interval};

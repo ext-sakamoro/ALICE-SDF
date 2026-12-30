@@ -8,6 +8,10 @@
 //!
 //! Author: Moroya Sakamoto
 #![allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "test code: the platform libm serves as the independent reference"
+)]
 
 use alice_sdf::eval::eval;
 use alice_sdf::interval::{eval_interval, eval_lipschitz, Vec3Interval};
@@ -43,7 +47,7 @@ fn ball(at: DVec3) -> SdfNode {
     SdfNode::sphere(RADIUS as f32).translate(at.x, at.y, at.z)
 }
 
-fn plain(kernel: SmoothKernel) -> JoinAroundData {
+const fn plain(kernel: SmoothKernel) -> JoinAroundData {
     JoinAroundData {
         width: 0.5,
         kernel,
