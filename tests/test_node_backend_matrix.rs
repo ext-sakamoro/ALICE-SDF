@@ -240,7 +240,7 @@ fn transpile_cell(node: &SdfNode, emit: impl Fn(&SdfNode) -> Option<String>) -> 
         return "err";
     };
     match common::corpus::single_child(node) {
-        Some(child) if changes_distance(node, &child) && emit(&child) == Some(text.clone()) => {
+        Some(child) if changes_distance(node, &child) && emit(&child).as_ref() == Some(&text) => {
             "pass-through"
         }
         _ => "ok",
@@ -1269,7 +1269,7 @@ fn hlsl_ways(out: &mut Vec<Way>) {
         scene(n, ShaderLanguage::Hlsl)
     }));
     out.push(("export_nanite_hlsl_material", true, |n| {
-        nanite_way(|n, p| export_nanite_hlsl_material(n, p.to_path_buf()), n)
+        nanite_way(|n, p| export_nanite_hlsl_material(n, p), n)
     }));
     out.push(("export_nanite_hlsl_material_with_provenance", true, |n| {
         let id = alice_sdf::provenance::Provenance::sdf();

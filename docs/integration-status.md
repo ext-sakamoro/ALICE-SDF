@@ -8,9 +8,9 @@ References are resolved to one definition each, so items that share a name are t
 | Level | Meaning | Count |
 |-------|---------|------:|
 | L0 | not reached by any non-test code, examples included | 13 |
-| L1 | reached only from `examples/` / `benches/` / `fuzz/` (or another crate's examples) | 1636 |
-| live | reached without examples (crate-internal roots, a binding, the CLI, or a crate of this repository) | 1300 |
-| | **total** | **2949** |
+| L1 | reached only from `examples/` / `benches/` / `fuzz/` (or another crate's examples) | 1651 |
+| live | reached without examples (crate-internal roots, a binding, the CLI, or a crate of this repository) | 1439 |
+| | **total** | **3103** |
 
 L1 is a label, not a defect: a module users call directly is example-only inside this crate.
 It does mean the item is not reached from another module or a binding.
@@ -77,7 +77,7 @@ The guard lists these as unwired; a resolved reference reaches them (level in br
 - Items in the bindings (`src/ffi/`, `src/python/`, `src/godot/`, `src/wasm.rs`) and the CLI (`src/bin/`) are roots and are not listed.
 - The crates of this repository that depend on this one are indexed on their own: `fuzz/` (example-level), `server/` (root), `mobile/uniffi-wrapper/` (root), `bindings/openxr/` (root). A `src/` file of a binding crate is a root; its tests are not.
 
-## L1 — example-only (1636)
+## L1 — example-only (1651)
 
 - `src/animation.rs`: `AnimatedSdf`, `AnimatedSdf::evaluate_at`, `AnimatedSdf::evaluate_params`, `AnimatedSdf::new`, `Interpolation`, `Keyframe`, `Keyframe::cubic`, `Keyframe::new`, `Keyframe::step`, `LoopMode`, `Timeline`, `Timeline::add_track`, `Timeline::duration`, `Timeline::evaluate`, `Timeline::get_value`, `Timeline::new`, `Track`, `Track::add_keyframe`, `Track::duration`, `Track::evaluate`, `Track::new`, `Track::with_loop`, `morph`
 - `src/asp_bridge.rs`: `create_sdf_d_packet`, `create_sdf_i_packet`, `create_sdf_i_packet_with_provenance`, `decode_sdf_i_packet`, `decode_sdf_i_packet_unverified`, `estimate_packet_size`
@@ -96,7 +96,7 @@ The guard lists these as unwired; a resolved reference reaches them (level in br
 - `src/compiled/eval_simd.rs`: `eval_gradient_simd`
 - `src/compiled/eval_soa.rs`: `eval_compiled_batch_soa_into`
 - `src/compiled/glsl/render_pipeline.rs`: `BIOME_SYSTEM`, `DESTRUCTION_SYSTEM`, `DESTRUCTION_UNIFORMS`, `INTERIOR_MAPPING_LIB`, `MAT_STRUCT`, `MICRO_NORMAL_LIB`, `NOISE_LIB`, `NORMAL_AO_SHADOW`, `PBR_BRDF`, `POST_PROCESS`, `RenderConfig`, `SKY_ATMOSPHERE`, `SPECTRAL_LIB`, `UNIFORMS`, `VFX_LIB`, `VOLUMETRIC_LIGHT`, `build_full_shader`, `build_main_function`
-- `src/compiled/glsl/transpiler.rs`: `GlslShader::extract_params`, `GlslShader::get_eval_function`, `GlslShader::to_compute_shader`, `GlslShader::to_fragment_shader`, `GlslShader::to_fragment_shader_full`, `GlslShader::to_vulkan_compute_shader`, `GlslShader::transpile_with_live_pull`, `GlslShader::transpile_with_scale`, `GlslShader::try_transpile`
+- `src/compiled/glsl/transpiler.rs`: `GlslShader::extract_params`, `GlslShader::get_eval_function`, `GlslShader::to_compute_shader`, `GlslShader::to_fragment_shader`, `GlslShader::to_fragment_shader_full`, `GlslShader::to_vulkan_compute_shader`, `GlslShader::transpile_with_live_pull`, `GlslShader::transpile_with_scale`, `GlslShader::try_transpile_with_live_pull`, `GlslShader::try_transpile_with_scale`
 - `src/compiled/hlsl/transpiler.rs`: `HlslShader::export_ue5_material_function`, `HlslShader::export_unity_shader_graph`, `HlslShader::extract_params`, `HlslShader::get_eval_function`, `HlslShader::to_compute_shader`, `HlslShader::to_ue5_custom_node`, `HlslShader::to_unity_custom_function`, `HlslShader::try_transpile_checked`
 - `src/compiled/instanced.rs`: `InstancedGpuRefusal`, `InstancedSdf`, `InstancedSdf::eval_min`, `InstancedSdf::eval_min_batch`, `InstancedSdf::eval_min_batch_simd`, `InstancedSdf::eval_min_simd`, `InstancedSdf::eval_per_instance`, `InstancedSdf::gpu_instance_limit`, `InstancedSdf::instance_count`, `InstancedSdf::instance_upload_for`, `InstancedSdf::new`, `InstancedSdf::to_instanced_wgsl`, `InstancedSdf::try_add_at`, `InstancedSdf::try_add_instance`, `InstancedSdf::try_to_instanced_wgsl`, `InstancedSdf::with_capacity`, `MAX_INSTANCES`, `TooManyInstances`
 - `src/compiled/instruction.rs`: `Instruction::animated`, `Instruction::is_leaf`, `Instruction::next_instruction_index`
@@ -113,7 +113,7 @@ The guard lists these as unwired; a resolved reference reaches them (level in br
 - `src/compiled/wgsl/gpu_eval.rs`: `GpuEvalFuture`, `GpuEvalFuture::resolve`, `GpuEvalFuture::wait`, `GpuEvaluator::eval_batch`, `GpuEvaluator::eval_batch_async`, `GpuEvaluator::eval_batch_full`, `GpuEvaluator::eval_batch_submit`, `GpuEvaluator::from_glsl_compute`, `GpuEvaluator::from_glsl_compute_pinned`, `GpuEvaluator::from_shader_async`, `GpuEvaluator::from_wgsl`, `GpuEvaluator::from_wgsl_async`, `GpuEvaluator::from_wgsl_async_pinned`, `GpuEvaluator::new_async`, `GpuEvaluator::new_checked`, `GpuEvaluator::new_dynamic`, `GpuEvaluator::read_hits`, `GpuEvaluator::set_wait_limit`, `GpuEvaluator::update_params`
 - `src/compiled/wgsl/gpu_metal.rs`: `MetalEngine::eval_batch`, `MetalEngine::eval_batch_full`, `MetalEngine::new_dynamic`, `MetalEngine::read_hits`, `MetalEngine::update_params`
 - `src/compiled/wgsl/sdf2d.rs`: `WgslShader::transpile_2d`
-- `src/compiled/wgsl/transpiler.rs`: `WgslShader::dynamic_shape`, `WgslShader::extract_params`, `WgslShader::get_eval_function`, `WgslShader::to_compute_shader_with_normals`, `WgslShader::transpile_dynamic`, `WgslShader::transpile_material`, `WgslShader::transpile_union_skip_count`, `WgslShader::transpile_with_node_data`, `WgslShader::transpile_with_rest_point`, `WgslShader::transpile_with_union_bounds`, `WgslShader::try_transpile_with_node_data_checked`, `WgslShader::with_workgroup_size`
+- `src/compiled/wgsl/transpiler.rs`: `WgslShader::dynamic_shape`, `WgslShader::extract_params`, `WgslShader::get_eval_function`, `WgslShader::to_compute_shader_with_normals`, `WgslShader::transpile_material`, `WgslShader::transpile_union_skip_count`, `WgslShader::transpile_with_node_data`, `WgslShader::transpile_with_rest_point`, `WgslShader::transpile_with_union_bounds`, `WgslShader::try_transpile_dynamic`, `WgslShader::try_transpile_with_node_data_checked`, `WgslShader::with_workgroup_size`
 - `src/constraint.rs`: `Constraint`, `ConstraintKind`, `ConstraintSolver`, `ConstraintSolver::add_constraint`, `ConstraintSolver::constraint_count`, `ConstraintSolver::distance`, `ConstraintSolver::fix`, `ConstraintSolver::get`, `ConstraintSolver::new`, `ConstraintSolver::param_count`, `ConstraintSolver::product`, `ConstraintSolver::range`, `ConstraintSolver::ratio`, `ConstraintSolver::set`, `ConstraintSolver::solve`, `ConstraintSolver::sum`, `ParamId`, `ParamId::as_index`, `ParamId::as_u32`, `ParamId::from_raw`, `SolveResult`
 - `src/coplanar.rs`: `COPLANAR_REL_TOL`, `CoplanarKind`, `CoplanarPair`, `CoplanarReport`, `CoplanarReport::is_fully_analysed`, `PLANE_HALF_EXTENT`, `SHEET_DELTA_FLOOR_ULPS`, `SHEET_DELTA_REL`, `SHEET_MAX_SAMPLES`, `SMOOTH_OPENS_K`, `SheetRegion`, `SheetSide`, `coplanar_faces`
 - `src/crispy.rs`: `fnv1a_hash`
@@ -190,8 +190,10 @@ The guard lists these as unwired; a resolved reference reaches them (level in br
 - `src/modifiers/mirror.rs`: `modifier_mirror_x`, `modifier_mirror_y`, `modifier_mirror_z`
 - `src/modifiers/noise.rs`: `fbm_noise_3d`, `modifier_noise_simplex`
 - `src/modifiers/repeat.rs`: `modifier_repeat_polar`, `modifier_repeat_x`, `modifier_repeat_y`, `modifier_repeat_z`
+- `src/modifiers/rotation_by_height.rs`: `RotationByHeightLaw::data`
 - `src/modifiers/sweep.rs`: `sweep_bezier_dist_y`
 - `src/modifiers/twist.rs`: `modifier_twist_x`, `modifier_twist_z`
+- `src/modifiers/twist_stop.rs`: `TwistStopLaw::data`
 - `src/morphology.rs`: `eval_offset`, `eval_offset_batch`, `eval_offset_batch_parallel`, `tolerance_fits`, `tolerance_max_violation`
 - `src/neural.rs`: `NSDF_MAGIC`, `NSDF_VERSION`, `NeuralSdf`, `NeuralSdf::eval`, `NeuralSdf::eval_batch`, `NeuralSdf::eval_with_gradient`, `NeuralSdf::hidden_layer_count`, `NeuralSdf::input_dimension`, `NeuralSdf::load`, `NeuralSdf::load_unverified`, `NeuralSdf::new`, `NeuralSdf::param_count`, `NeuralSdf::save`, `NeuralSdf::save_with_provenance`, `NeuralSdf::train`, `NeuralSdfConfig`
 - `src/npr/compiled_color.rs`: `ADD`, `BLOOM`, `ColorOp`, `ColorOp::stack_effect`, `CompiledColorPipeline`, `CompiledColorPipeline::compile`, `CompiledColorPipeline::eval`, `CompiledColorPipeline::eval_batch8`, `CompiledColorPipeline::native_op_count`, `CompiledColorPipeline::serialize`, `CompiledColorPipeline::validate`, `DeserializeError`, `FRESNEL`, `GpuColorProgram`, `GpuColorProgram::as_words`, `GpuColorProgram::byte_len`, `GpuColorProgram::checked_len`, `GpuColorProgram::deserialize`, `HATCH`, `MAX_NPR_PROGRAM_WORDS`, `MULTIPLY`, `N_DOT_L`, `N_DOT_V`, `NprBatchContext8`, `NprBatchContext8::from_contexts`, `NprColorBatch8`, `NprColorBatch8::add_vec3x8`, `NprColorBatch8::dot_scalar`, `NprColorBatch8::from_vec3s`, `NprColorBatch8::lerp`, `NprColorBatch8::max_channel`, `NprColorBatch8::mul_componentwise`, `NprColorBatch8::scale`, `NprColorBatch8::scale_scalar`, `NprColorBatch8::splat`, `NprColorBatch8::to_vec3s`, `NprColorNode::compile`, `OUTLINE_OVER`, `PALETTE3`, `PALETTE5`, `POSTERIZE_COLOR`, `PUSH_CONSTANT`, `ProgramTooLong`, `SATURATE`, `SCALE`, `SDF`, `SOFT_TOON`, `SPEED_LINE`, `SerializeError`, `StackError`, `TIME_CYCLE`, `TONEMAP`, `TOON`, `TWO_TONE`, `UV_Y`, `VIGNETTE`, `emit_wgsl_bytecode_evaluator`, `opcode_word_count`
@@ -211,14 +213,19 @@ The guard lists these as unwired; a resolved reference reaches them (level in br
 - `src/npr/shader_glue.rs`: `NPR_GLSL_HELPERS`, `NPR_GLSL_PALETTE_HELPERS`, `NPR_HLSL_HELPERS`, `NPR_HLSL_PALETTE_HELPERS`, `NPR_WGSL_HELPERS`, `NPR_WGSL_PALETTE_HELPERS`, `ShaderLanguage`, `full_helpers_for`, `helpers_for`, `palette_helpers_for`
 - `src/npr/sky.rs`: `distance_color_quantize`, `light_shaft_beam`, `puffy_cloud_layer`, `sky_gradient_bands`, `sun_disc`
 - `src/npr/toon.rs`: `posterize_color`, `soft_toon_ramp`, `toon_ramp`, `two_tone`
+- `src/operations/add_by_place.rs`: `AddByPlace::data`
+- `src/operations/branch_join.rs`: `BranchJoinLaw::data`
 - `src/operations/intersection.rs`: `sdf_intersection_multi`
+- `src/operations/join_around.rs`: `JoinAround::data`
 - `src/operations/smooth.rs`: `SMOOTH_UNION_BLEND_GLSL`, `sdf_smooth_intersection_rk`, `sdf_smooth_subtraction_rk`, `sdf_smooth_union_rk`, `smooth_min_cubic`, `smooth_min_exp`, `smooth_min_root`, `smooth_min_weight`
 - `src/operations/union.rs`: `sdf_union_multi`
 - `src/optimize.rs`: `OptimizationStats`, `optimization_stats`
 - `src/physics_bridge.rs`: `CompiledSdfField`, `CompiledSdfField::arc`, `CompiledSdfField::compiled`, `CompiledSdfField::from_arc`, `CompiledSdfField::new`, `CompiledSdfField::with_epsilon`, `sdf_to_physics_field`
+- `src/primitives/bent_section_stack/mod.rs`: `BentSectionStack::data`
 - `src/primitives/capsule.rs`: `sdf_capsule_horizontal`, `sdf_capsule_vertical`
 - `src/primitives/cylinder.rs`: `sdf_cylinder_capped`
 - `src/primitives/plane.rs`: `sdf_plane_from_points`, `sdf_plane_xy`, `sdf_plane_xz`, `sdf_plane_yz`
+- `src/primitives/profiled_bar.rs`: `ProfiledBarLaw::data`
 - `src/primitives/section_stack.rs`: `SectionStack::lipschitz`
 - `src/primitives/smooth_section_stack.rs`: `SmoothSectionStack::lipschitz`
 - `src/primitives/torus.rs`: `sdf_torus_capped`
@@ -255,12 +262,12 @@ The guard lists these as unwired; a resolved reference reaches them (level in br
 - `src/transforms/rotate.rs`: `transform_rotate_euler`
 - `src/transforms/scale.rs`: `transform_scale_inverse`
 - `src/transforms/translate.rs`: `transform_translate_inverse`
-- `src/types/constructors.rs`: `SdfNode::box3d_half_extents`, `SdfNode::loft`, `SdfNode::loft_capped`, `SdfNode::loft_curves`, `SdfNode::loft_curves_capped`, `SdfNode::loft_curves_knots`, `SdfNode::loft_curves_knots_capped`, `SdfNode::metric_ball`, `SdfNode::metric_blend`, `SdfNode::polygon_2d_closed_spline`, `SdfNode::section_stack`, `SdfNode::smooth_section_stack`
+- `src/types/constructors.rs`: `SdfNode::bent_section_stack`, `SdfNode::box3d_half_extents`, `SdfNode::loft`, `SdfNode::loft_capped`, `SdfNode::loft_curves`, `SdfNode::loft_curves_capped`, `SdfNode::loft_curves_knots`, `SdfNode::loft_curves_knots_capped`, `SdfNode::metric_ball`, `SdfNode::metric_blend`, `SdfNode::polygon_2d_closed_spline`, `SdfNode::profiled_bar`, `SdfNode::section_stack`, `SdfNode::smooth_section_stack`
 - `src/types/containers.rs`: `Aabb::center`, `Aabb::contains`, `Aabb::empty`, `Aabb::expand_aabb`, `Aabb::expand_point`, `Aabb::from_center_extents`, `Aabb::half_extents`, `Aabb::longest_axis`, `Aabb::signed_distance`, `Aabb::size`, `Aabb::surface_area`, `Aabb::union`, `Hit`, `Ray`, `Ray::at`, `Ray::new`, `SdfTree::with_metadata`
 - `src/types/drop.rs`: `SdfNode::children`, `SdfNode::nesting_depth`
 - `src/types/mod.rs`: `SdfNode::category`
-- `src/types/modifiers.rs`: `SdfNode::repeat_cells`, `SdfNode::sine_displacement`, `SdfNode::sine_displacement_aniso`
-- `src/types/operations.rs`: `SdfNode::smooth_blend`
+- `src/types/modifiers.rs`: `SdfNode::repeat_cells`, `SdfNode::rotation_by_height`, `SdfNode::sine_displacement`, `SdfNode::sine_displacement_aniso`, `SdfNode::twist_stop`
+- `src/types/operations.rs`: `SdfNode::add_by_place`, `SdfNode::branch_join`, `SdfNode::join_around`, `SdfNode::smooth_blend`
 - `src/types/transforms.rs`: `SdfNode::bell_pull`, `SdfNode::grid_warp`, `SdfNode::pose`, `SdfNode::rigid_pose`, `SdfNode::translate_vec`
 - `src/unordered.rs`: `UnorderedMap::count_values_where`, `UnorderedMap::get_mut`, `UnorderedMap::is_empty`, `UnorderedMap::max_value`, `UnorderedMap::min_key_by`, `UnorderedMap::sorted_entries_mut`, `UnorderedMap::sorted_keys`, `UnorderedMap::update_each_value`, `UnorderedSet::clear`, `UnorderedSet::extend`, `UnorderedSet::is_empty`, `UnorderedSet::len`, `UnorderedSet::with_capacity`
 - `src/validity.rs`: `CREVICE_ANGLE_MATCH_DEG`, `Crevice`, `ErosionVerdict`, `ErosionVerdict::has_thick_region`, `FACING_DOT`, `GAP_PROOF_WORK`, `GAP_TOLERANCE`, `GapCertificate`, `GapError`, `GapFailure`, `GapProof`, `GapRegion`, `GapReport`, `GapReport::verdict`, `GapReport::verdict_in_layers`, `GapUndetermined`, `GapVerdict`, `MAX_CREVICES`, `MAX_GAP_GRID_POINTS`, `MAX_GAP_WITNESSES`, `PrintRequirements`, `PrintRequirements::fdm_0_4_nozzle`, `ValidatedExportError`, `ValidityReport`, `ValidityReport::is_printable`, `export_step_validated`, `export_step_validated_with_provenance`, `local_gap`, `local_thickness`, `measure_gaps`, `overhang_stats`, `prove_erosion`, `prove_gaps`, `prove_gaps_in_layers`, `validate_for_printing`

@@ -1726,9 +1726,8 @@ pub fn eval_lipschitz(node: &SdfNode) -> f32 {
     lipschitz_rec(node, 0, LIPSCHITZ_NATIVE_LEVELS)
 }
 
-/// Levels `lipschitz_rec` recurses natively before it hands a subtree to `lipschitz_iter` (largest
-/// frame 384 B, arm64 debug; 152 keeps one walk within 64 KiB with a tenth to spare; deeper trees go
-/// to the heap)
+/// Levels `lipschitz_rec` recurses natively before it hands a subtree to `lipschitz_iter` (152
+/// frames of the 431 B that the frame gate allows are one walk of 64 KiB; deeper trees go to the heap)
 pub(crate) const LIPSCHITZ_NATIVE_LEVELS: u32 = 152;
 
 /// The bound of `node` at `depth` levels below the root: native recursion for the first
@@ -2217,7 +2216,9 @@ enum BinLaw {
     },
 }
 
-#[inline(always)]
+// in a debug build a call, not a copy: copied into `lipschitz_rec`, every intermediate value of every
+// law takes a place in the frame of each level
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn un_law(law: UnLaw, l: f32) -> f32 {
     match law {
         UnLaw::Same => l,
@@ -2235,7 +2236,7 @@ fn un_law(law: UnLaw, l: f32) -> f32 {
     }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn bin_law(law: BinLaw, la: f32, lb: f32) -> f32 {
     match law {
         BinLaw::Max => la.law_max(lb),
