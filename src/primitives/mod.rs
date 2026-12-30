@@ -104,7 +104,7 @@ mod vesica;
 pub use arc_shape::sdf_arc_shape;
 pub use barrel::sdf_barrel;
 pub use bent_section_stack::{
-    BentLine, BentSectionStack, BentSectionStackData, BentSectionStackError, SectionRow, SoftFar,
+    BentLine, BentSectionStack, BentSectionStackData, BentSectionStackError, SectionRow,
 };
 pub use bezier::sdf_bezier;
 pub use blobby_cross::sdf_blobby_cross;

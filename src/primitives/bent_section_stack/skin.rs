@@ -129,8 +129,6 @@ pub(super) struct Rates {
     pub(super) hh: f64,
     pub(super) hg: f64,
     pub(super) gg: f64,
-    /// Upper bound on `|S_h|`
-    pub(super) h: f64,
 }
 
 /// A piece of height in which every rate is continuous
@@ -179,15 +177,13 @@ pub(super) struct Second {
 }
 
 /// The skin of a checked stack
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(super) struct Skin {
     pub(super) exponent: f64,
     pub(super) line: Line,
     pub(super) pieces: Vec<Piece>,
     /// the unit section over a quarter turn, one more place than cells
     table: Vec<[f64; 4]>,
-    /// upper bound on `|S_g|` over the whole skin
-    pub(super) round: f64,
 }
 
 impl Skin {
@@ -204,7 +200,6 @@ impl Skin {
                     [u.x, u.z, u.x1, u.z1]
                 })
                 .collect(),
-            round: 0.0,
         };
         skin.cut(data);
         skin
@@ -308,17 +303,13 @@ impl Skin {
                     hh: 0.0,
                     hg: 0.0,
                     gg: 0.0,
-                    h: 0.0,
                 }; 2],
             };
             for half in 0..2 {
-                let (rates, round) = self.bounds(&piece, half, &near, first_rate, second_rate);
-                piece.rates[half] = rates;
-                self.round = self.round.law_max(round);
+                piece.rates[half] = self.bounds(&piece, half, &near, first_rate, second_rate);
             }
             self.pieces.push(piece);
         }
-        self.round = self.fastest(data, second_rate).law_min(self.round);
     }
 
     fn part(&self, h: f64) -> Part {
@@ -339,7 +330,7 @@ impl Skin {
         }
     }
 
-    /// Bounds on the second rates over one half of a piece, and on `|S_g|`
+    /// Bounds on the second rates over one half of a piece
     ///
     /// In the frame of the line (`E` along it, `N` towards the front), `n` the depth from the line and `κ` its
     /// curving: `S_h = (w' X, 1 − nκ, n_h)`, `S_hh = (w'' X, −2 n_h κ − n κ', n_hh + κ(1 − nκ))`,
@@ -351,7 +342,7 @@ impl Skin {
         near: &[[f64; 3]; 4],
         first_rate: f64,
         second_rate: f64,
-    ) -> (Rates, f64) {
+    ) -> Rates {
         let edge = 1 + half;
         // a value of the spline is a mean of its three rows
         let most = |f: &dyn Fn(usize) -> f64| (0..3).fold(0.0_f64, |m, i| m.law_max(f(i).abs()));
@@ -386,38 +377,11 @@ impl Skin {
             ),
         };
         let stretch = 1.0 + reach * bend;
-        let rates = Rates {
+        Rates {
             hh: length([w2, 2.0 * n1 * bend + reach * bend1, n2 + bend * stretch]),
             hg: first_rate * length([w1.law_max(e1 + m1), deep * bend, 0.0]),
             gg: second_rate * wide.law_max(deep),
-            h: length([w1, stretch, n1]),
-        };
-        (rates, first_rate * wide.law_max(deep))
-    }
-
-    /// Upper bound on `|S_g|`: a norm of `(w, H)` at each angle, so no height passes the largest of the rows.
-    /// Between two places of the table it grows by at most half a cell of the second rate
-    fn fastest(&self, data: &BentSectionStackData, second_rate: f64) -> f64 {
-        let mut most = 0.0_f64;
-        let mut size = 0.0_f64;
-        for r in &data.rows {
-            let w = f64::from(r.half_width);
-            for edge in [r.front, r.back] {
-                let deep = f64::from(edge) - f64::from(r.middle);
-                size = size.law_max(w).law_max(deep.abs());
-                for u in &self.table {
-                    most = most.law_max(length([w * u[2], deep * u[3], 0.0]));
-                }
-            }
         }
-        most + 0.5 * CELL * second_rate * size
-    }
-
-    /// The piece that holds a height
-    pub(super) fn piece_at(&self, h: f64) -> usize {
-        self.pieces
-            .partition_point(|p| p.to < h)
-            .min(self.pieces.len() - 1)
     }
 
     /// The section and the line at the height `h` of a piece
@@ -472,11 +436,6 @@ impl Skin {
         }
         let u = unit(self.exponent, j * CELL);
         [u.x, u.z, u.x1, u.z1]
-    }
-
-    /// How far a place lies along the line from the plane of the section
-    pub(super) fn off_plane(&self, l: &Level, p: V3) -> f64 {
-        (p[1] - l.y) * l.cos - (p[2] - l.z) * l.sin
     }
 
     /// The place and its first rates, `half` 0 the front and 1 the back

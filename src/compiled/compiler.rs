@@ -2495,7 +2495,6 @@ mod tests {
                     reach: 0.2,
                     inward: 0.0,
                     rest: [0.0; 2],
-                    soft: None,
                 })
                 .expect("a valid stack"),
             ),

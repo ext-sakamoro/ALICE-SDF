@@ -23,7 +23,7 @@ pub use crate::operations::{
 };
 pub use crate::primitives::{
     BarDivisor, BarRadii, BentLine, BentSectionStack, BentSectionStackData, BentSectionStackError,
-    ProfiledBar, ProfiledBarError, SectionRow, SoftFar,
+    ProfiledBar, ProfiledBarError, SectionRow,
 };
 pub use containers::{Aabb, Hit, Ray, SdfMetadata, SdfTree};
 

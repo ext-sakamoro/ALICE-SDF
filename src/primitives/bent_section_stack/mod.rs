@@ -17,8 +17,7 @@
 //! # Slope
 //!
 //! A distance to a set has slope 1 whatever the set is, `p` is the larger of two slopes of 1, and the weights of
-//! `C` are not negative and add to 1: the slope is 1, and nothing is divided. With [`SoftFar`] it is reported as
-//! 1.002, derived for balls, hollows of the same curving, flat walls and two nearest places.
+//! `C` are not negative and add to 1: the slope is 1, and nothing is divided.
 //!
 //! # How far operations after the node may go
 //!
@@ -40,10 +39,9 @@
 pub(crate) mod line;
 mod search;
 mod skin;
-mod soft;
 
 use alice_det_math::sin_cos64;
-use glam::{DVec3, Vec3};
+use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -51,12 +49,6 @@ use crate::compiled::real::LawMinMax;
 use crate::interval::{next_down, next_up};
 use search::Tree;
 use skin::{Skin, V3};
-use soft::Soft;
-
-/// The slope reported with the soft form
-const SOFT_SLOPE: f32 = 1.002;
-/// Widths of the soft form the skin has to run on past the end join
-const SOFT_REACH: f64 = 18.0;
 
 /// One section: half width, and the depths of its front, its back and its middle
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -86,21 +78,11 @@ pub struct BentLine {
     pub depth: f32,
 }
 
-/// The soft form far from the skin (see [`BentSectionStack::soften_far`])
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct SoftFar {
-    /// Width of the soft change-over between places equally near
-    pub width: f32,
-    /// Distance at which it starts to come in
-    pub from: f32,
-    /// Distance at which it counts alone
-    pub full: f32,
-    /// The longest step of the sum's net along the skin, at most four widths
-    pub spacing: f32,
-}
-
 /// The parameters of a [`BentSectionStack`], and its stored form: checked again on load
+///
+/// A stored form with a name this one doesn't know is refused: left out in silence, the shape would be another.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BentSectionStackData {
     /// At least four, from the lowest up
     pub rows: Vec<SectionRow>,
@@ -124,8 +106,6 @@ pub struct BentSectionStackData {
     pub inward: f32,
     /// Lengths over which the rows stop changing, at the lower and the upper end; 0 for a dead stop
     pub rest: [f32; 2],
-    /// The soft form far from the skin, if any
-    pub soft: Option<SoftFar>,
 }
 
 /// Why the numbers of a [`BentSectionStack`] are refused
@@ -165,7 +145,7 @@ pub enum BentSectionStackError {
         /// The upper end
         highest: f32,
     },
-    /// The sections end within the end join, or within what the soft form adds up
+    /// The sections end within the end join
     Reach {
         /// The least reach these numbers need
         least: f32,
@@ -175,7 +155,7 @@ pub enum BentSectionStackError {
         /// The length
         value: f32,
     },
-    /// The rest is below 0 or reaches the next knot, or the soft form meets rows that stop dead
+    /// The rest is below 0 or reaches the next knot
     Rest {
         /// 0 the lower end, 1 the upper one
         end: usize,
@@ -215,25 +195,6 @@ pub enum BentSectionStackError {
         /// The height the join and `inward` need
         need: f32,
     },
-    /// The soft form's lengths aren't above 0 and in order, its net is too coarse, or its width isn't under the
-    /// skin's tightest radius
-    SoftFar {
-        /// The first number that fails
-        value: f32,
-    },
-    /// The soft form starts too near for its width: the distance can't be shown to stand in for the value even
-    /// two widths from the skin, with the skin's own tightest radius
-    SoftStart {
-        /// The distance at which it starts
-        from: f32,
-    },
-    /// The soft form isn't full yet at a place with two parts of the skin equally near. Such places are
-    /// searched from a net of a quarter of a piece by 3.75° of angle, so an accepted stack isn't proven free
-    /// of them
-    Sheet {
-        /// The distance from the skin to the nearest such place
-        distance: f32,
-    },
 }
 
 impl std::fmt::Display for BentSectionStackError {
@@ -257,8 +218,7 @@ impl std::fmt::Display for BentSectionStackError {
             Self::Inward { value } => write!(f, "the length inward {value} must not be below 0"),
             Self::Rest { end } => write!(
                 f,
-                "end {end}: the rest must not be below 0 nor reach the next knot, and the soft form needs one \
-                 where the rows still change"
+                "end {end}: the rest must not be below 0 nor reach the next knot"
             ),
             Self::Rim { end } => write!(
                 f,
@@ -277,15 +237,6 @@ impl std::fmt::Display for BentSectionStackError {
                 f,
                 "the bent body leaves {height} under an end plane, {need} is needed"
             ),
-            Self::SoftFar { value } => write!(f, "the soft form refuses the length {value}"),
-            Self::SoftStart { from } => write!(
-                f,
-                "the soft form starts at {from}, too near for its width and the skin's tightest radius"
-            ),
-            Self::Sheet { distance } => write!(
-                f,
-                "two parts of the skin are equally near at {distance}, before the soft form is full"
-            ),
         }
     }
 }
@@ -297,7 +248,6 @@ impl std::error::Error for BentSectionStackError {}
 struct Built {
     skin: Skin,
     tree: Tree,
-    soft: Option<Soft>,
 }
 
 /// A checked bent stack of sections: the law of `SdfNode::BentSectionStack`
@@ -378,17 +328,15 @@ impl BentSectionStack {
             reach,
             inward,
             rest,
-            soft: None,
         })
     }
 
-    /// The same from the stored form, with its soft form if it names one
+    /// The same from the stored form
     ///
     /// # Errors
     ///
     /// [`BentSectionStackError`] names the first condition that fails
-    pub fn from_data(mut data: BentSectionStackData) -> Result<Self, BentSectionStackError> {
-        let soft = data.soft.take();
+    pub fn from_data(data: BentSectionStackData) -> Result<Self, BentSectionStackError> {
         check(&data)?;
         let skin = Skin::new(&data);
         if let Some(end) = skin.leaning_rim() {
@@ -397,84 +345,9 @@ impl BentSectionStack {
         room(&data, &skin)?;
         let height = f64::from(data.highest) - f64::from(data.lowest);
         let tree = Tree::new(&skin, height);
-        let stack = Self {
-            data,
-            built: Arc::new(Built {
-                skin,
-                tree,
-                soft: None,
-            }),
-        };
-        match soft {
-            Some(soft) => stack.soften_far(soft),
-            None => Ok(stack),
-        }
-    }
-
-    /// Replace the hard change-over between two nearest places by a sum over all places, away from the skin
-    ///
-    /// Near the skin every value stays the same bit for bit, so the skin doesn't move: the law leaves the distance
-    /// alone while its own value isn't over `from`. The sum is left out up to a distance a little under `from`,
-    /// worked out from the width and the skin's tightest radius. From `full` on only the soft value counts.
-    ///
-    /// # Errors
-    ///
-    /// [`BentSectionStackError::SoftFar`] for lengths out of order or a net too coarse,
-    /// [`BentSectionStackError::Rest`] where the rows stop dead while they still change,
-    /// [`BentSectionStackError::Reach`] where the sections end within the sum,
-    /// [`BentSectionStackError::SoftStart`] where it starts too near for its width, and
-    /// [`BentSectionStackError::Sheet`] where the soft form comes in too late
-    pub fn soften_far(self, soft: SoftFar) -> Result<Self, BentSectionStackError> {
-        use BentSectionStackError as E;
-        let SoftFar {
-            width,
-            from,
-            full,
-            spacing,
-        } = soft;
-        if ![width, from, full, spacing].iter().all(|v| v.is_finite()) {
-            return Err(E::NotFinite);
-        }
-        for value in [width, from, spacing] {
-            if value <= 0.0 {
-                return Err(E::SoftFar { value });
-            }
-        }
-        if full <= from {
-            return Err(E::SoftFar { value: full });
-        }
-        if f64::from(spacing) > 4.0 * f64::from(width) {
-            return Err(E::SoftFar { value: spacing });
-        }
-        let Self { mut data, built } = self;
-        let n = data.rows.len();
-        for (end, pair) in [(0, [0, 1]), (1, [n - 1, n - 2])] {
-            if data.rest[end] == 0.0 && data.rows[pair[0]] != data.rows[pair[1]] {
-                return Err(E::Rest { end });
-            }
-        }
-        let join = f64::from(data.end_join);
-        let least = join + SOFT_REACH * f64::from(width);
-        if f64::from(data.reach) < least {
-            return Err(E::Reach {
-                least: least as f32,
-            });
-        }
-        let made = Soft::new(
-            soft,
-            &built.skin,
-            &built.tree,
-            &|p| planes(&data, &built.skin, p),
-            join,
-        )?;
-        data.soft = Some(soft);
         Ok(Self {
             data,
-            built: Arc::new(Built {
-                skin: built.skin.clone(),
-                tree: built.tree.clone(),
-                soft: Some(made),
-            }),
+            built: Arc::new(Built { skin, tree }),
         })
     }
 
@@ -497,14 +370,13 @@ impl BentSectionStack {
             f64::from(point.y),
             f64::from(point.z),
         ];
-        let Built { skin, tree, soft } = &*self.built;
+        let Built { skin, tree } = &*self.built;
         let near = tree.nearest(skin, p);
         let d = if near.outside {
             near.distance
         } else {
             -near.distance
         };
-        let d = soft.as_ref().map_or(d, |s| s.value(skin, p, d));
         let e = planes(&self.data, skin, p);
         let k = f64::from(self.data.end_join);
         let h = (1.0 - (d - e).abs() / k).law_max(0.0);
@@ -513,30 +385,8 @@ impl BentSectionStack {
 
     /// The bound on the value's slope
     #[must_use]
-    pub fn slope(&self) -> f32 {
-        if self.built.soft.is_some() {
-            SOFT_SLOPE
-        } else {
-            1.0
-        }
-    }
-
-    /// The tightest radius of the skin's curving on either side, found by a search on the whole skin
-    #[must_use]
-    pub fn tightest_radius(&self) -> f32 {
-        self.built
-            .soft
-            .as_ref()
-            .map_or_else(|| soft::tightest(&self.built.skin), |s| s.radius) as f32
-    }
-
-    /// The net the soft form adds up over, one row of places for each height; empty without a soft form
-    #[must_use]
-    pub fn places(&self) -> Vec<Vec<DVec3>> {
-        self.built
-            .soft
-            .as_ref()
-            .map_or_else(Vec::new, |s| s.places(&self.built.skin))
+    pub const fn slope(&self) -> f32 {
+        1.0
     }
 
     /// Lower and upper corner of a box that holds every place with a value up to `delta`
@@ -545,17 +395,9 @@ impl BentSectionStack {
         // The join only adds to the larger of its two values, so a place with a value up to `delta` lies at most
         // `delta` past an end plane and has skin within `held`. That skin lies at most `delta + held` past the
         // plane, and the rows may still change there: the box is that of the skin up to those heights, grown by
-        // `held`. The soft value stands under the distance by at most `width ln(skin/(2π width²))`, under
-        // 36 widths for any skin smaller than `2π e^36` squared widths
-        let held = if delta > 0.0 {
-            let soft = data.soft.map_or(0.0, |s| {
-                f64::from(s.width) * 2.0 * SOFT_REACH + f64::from(s.full)
-            });
-            f64::from(delta) + soft
-        } else {
-            0.0
-        };
-        let past = held + f64::from(delta).law_max(0.0);
+        // `held`
+        let held = if delta > 0.0 { f64::from(delta) } else { 0.0 };
+        let past = 2.0 * held;
         let (low, high) = Tree::around(
             &self.built.skin,
             f64::from(data.lowest) - past,

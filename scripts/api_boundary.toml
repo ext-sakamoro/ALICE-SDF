@@ -25,7 +25,7 @@ parsers = [
 parser_crates = ["naga", "wgpu", "image", "alice-codec", "libasp", "vdb-rs"]
 
 # [boundary] is grouped by decision reason; each group starts with a comment "<count> <decision>".
-# 893 items (0 Linux-only): 99 handshake, 794 local, 0 pending. Groups (count, decision):
+# 891 items (0 Linux-only): 99 handshake, 792 local, 0 pending. Groups (count, decision):
 #      3  local: creates a device on this machine; takes a label and reads no stored form
 #      3  local: the GPU work guard; decides adapters or walks a parsed module, and parses no text
 #      1  handshake: shader_text_over_the_size_maximum_is_refused_before_parsing
@@ -80,8 +80,8 @@ parser_crates = ["naga", "wgpu", "image", "alice-codec", "libasp", "vdb-rs"]
 #      4  local: the type's field layout, not a stored-form reader; mesh files are read by the importers, which check the identifier, and the library clippy configuration forbids a bare serde read in this crate (scripts/bare_serde_reads.py)
 #      1  local: the type's field layout, not a stored-form reader; it is read only inside the SdfTree loaders, which check the identifier, and no reader in this crate reads it by bare serde (scripts/bare_serde_reads.py)
 #     12  local: authored settings (names, flags, colours, key values, poses) the reader uses as given; none is a value this crate computed under its arithmetic
-#     61  local: writes this crate's own value; stamping the stored file is G8's
-#     22  local: the plain authored numbers, validated when the node is worked out from them; no stored value is one this crate computed under its arithmetic
+#     60  local: writes this crate's own value; stamping the stored file is G8's
+#     21  local: the plain authored numbers, validated when the node is worked out from them; no stored value is one this crate computed under its arithmetic
 #      2  local: parses a shader language name
 #     11  local: writes this build's tree or mesh out; stamping the file is G8's
 #      1  local: delegates to io::vdb::bake_to_vdb, which stamps the grid it writes
@@ -412,7 +412,6 @@ parser_crates = ["naga", "wgpu", "image", "alice-codec", "libasp", "vdb-rs"]
 "impl::Serialize for ProfiledBar" = "local: writes this crate's own value; stamping the stored file is G8's"
 "impl::Serialize for SectionRow" = "local: writes this crate's own value; stamping the stored file is G8's"
 "impl::Serialize for BentLine" = "local: writes this crate's own value; stamping the stored file is G8's"
-"impl::Serialize for SoftFar" = "local: writes this crate's own value; stamping the stored file is G8's"
 "impl::Serialize for BentSectionStackData" = "local: writes this crate's own value; stamping the stored file is G8's"
 "impl::Serialize for TwistStopLaw" = "local: writes this crate's own value; stamping the stored file is G8's"
 "impl::Serialize for RotationByHeightLaw" = "local: writes this crate's own value; stamping the stored file is G8's"
@@ -1184,7 +1183,7 @@ parser_crates = ["naga", "wgpu", "image", "alice-codec", "libasp", "vdb-rs"]
 "impl::Deserialize for GridWarpData" = "local: authored grid maps the reader validates and recomputes the Lipschitz bound from; no stored value is one this crate computed under its arithmetic"
 "impl::Deserialize for BellPullData" = "local: the plain authored pulls and width, validated when converted into BellPull; no stored value is one this crate computed under its arithmetic"
 
-# 22 local
+# 21 local
 "impl::Deserialize for TwistStop" = "local: the plain authored numbers, validated when the node is worked out from them; no stored value is one this crate computed under its arithmetic"
 "impl::Deserialize for HeightAxis" = "local: the plain authored numbers, validated when the node is worked out from them; no stored value is one this crate computed under its arithmetic"
 "impl::Deserialize for RotationByHeight" = "local: the plain authored numbers, validated when the node is worked out from them; no stored value is one this crate computed under its arithmetic"
@@ -1205,7 +1204,6 @@ parser_crates = ["naga", "wgpu", "image", "alice-codec", "libasp", "vdb-rs"]
 "impl::Deserialize for ProfiledBar" = "local: the plain authored numbers, validated when the node is worked out from them; no stored value is one this crate computed under its arithmetic"
 "impl::Deserialize for SectionRow" = "local: the plain authored numbers, validated when the node is worked out from them; no stored value is one this crate computed under its arithmetic"
 "impl::Deserialize for BentLine" = "local: the plain authored numbers, validated when the node is worked out from them; no stored value is one this crate computed under its arithmetic"
-"impl::Deserialize for SoftFar" = "local: the plain authored numbers, validated when the node is worked out from them; no stored value is one this crate computed under its arithmetic"
 "impl::Deserialize for BentSectionStackData" = "local: the plain authored numbers, validated when the node is worked out from them; no stored value is one this crate computed under its arithmetic"
 
 # 3 local: this crate's own device speed table; no Law value crosses it
