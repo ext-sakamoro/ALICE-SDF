@@ -299,6 +299,48 @@ fn polyhedra_and_columns_gpu_match_cpu() {
     );
 }
 
+/// On and beside the middle planes of an ellipsoid the shader's root search keeps its digits as the
+/// CPU's does (`tests/test_ellipsoid_middle_plane_oracle.rs` compares the CPU with known distances):
+/// the grid of [`points`] has no place that close to a plane without lying on it.
+#[test]
+fn ellipsoid_beside_its_middle_planes_gpu_matches_cpu() {
+    for radii in [
+        [1.3_f32, 1.1, 1.0],
+        [1.0, 2.0, 2.0],
+        [3.0, 0.5, 1.0],
+        [1.0, 1.0, 1.0],
+    ] {
+        let node = SdfNode::ellipsoid(radii[0], radii[1], radii[2]);
+        let Some(gpu) = gpu_or_skip(&node) else {
+            return;
+        };
+        let mut pts = Vec::new();
+        for axis in 0..3 {
+            for off in [
+                0.0, 1e-14, 1e-12, 1e-10, 1e-8, 1e-7, 1e-6, 1e-5, 1e-4, 1e-3, 1e-2,
+            ] {
+                for k in 0..25 {
+                    let mut p = [0.0_f32; 3];
+                    p[axis] = if k % 2 == 0 { off } else { -off };
+                    p[(axis + 1) % 3] = 0.06 * (k % 5) as f32;
+                    p[(axis + 2) % 3] = -0.06 * (k / 5) as f32;
+                    pts.push(Vec3::from_array(p));
+                }
+            }
+        }
+        let got = gpu_batches::eval_in_batches(&gpu, &pts).expect("gpu eval");
+        assert_eq!(got.len(), 825);
+        for (p, g) in pts.iter().zip(&got) {
+            let c = eval(&node, *p);
+            assert!(
+                (g - c).abs() <= 1e-5 * c.abs().max(1.0),
+                "ellipsoid {radii:?} at {p:?}: gpu {g}, cpu {c}"
+            );
+        }
+        eprintln!("ellipsoid {radii:?}: {} places by its planes", pts.len());
+    }
+}
+
 /// Laws replaced with exact forms in 1.11.0 (methods also known from Inigo
 /// Quilez's articles; the previous
 /// versions jumped or were not distance fields; found by the Lipschitz
