@@ -17,7 +17,7 @@
 //! # Hex form (earlier `alice-det-math` generations in [`SDF_SEMANTICS_BY_DET_MATH`])
 //!
 //! ```text
-//! 21a604a00787f3f0ffcab9a82a0bf4576bde0a5c4738a301484a804c9b8938cb
+//! 48709ba0b0c8124daf3d5c9030ee05f157a0f4ccf2b315237eb78d02f17dc09b
 //! ```
 //!
 //! # Fold
@@ -81,9 +81,11 @@ pub const SDF_SEMANTICS_PINS: &[(&str, [u8; 32])] = &[
 
 /// The `alice-det-math` functions this crate calls
 ///
-/// `ALICE-Law`'s `scripts/fold_set_check.py` compares the list with the calls in `src/`.
+/// `tests/det_math_calls.rs` compares the list with the calls in `src/`, both ways, in every
+/// `cargo test`; `ALICE-Law`'s `scripts/fold_set_check.py` compares them from outside.
 pub const DET_MATH_FUNCTIONS: &[&str] = &[
     "acos",
+    "acos64",
     "asin",
     "atan2",
     "atan2_64",
@@ -92,6 +94,7 @@ pub const DET_MATH_FUNCTIONS: &[&str] = &[
     "cos64",
     "exp",
     "hypot",
+    "hypot64",
     "lerp",
     "ln",
     "log10_64",
@@ -112,11 +115,13 @@ pub const DET_MATH_FUNCTIONS: &[&str] = &[
     "norm_l2",
     "norm_linf",
     "powf",
+    "powf64",
     "powi",
     "round",
     "sin",
     "sin64",
     "sin_cos",
+    "sin_cos64",
     "smoothstep",
     "sqrt64",
     "tan",
@@ -124,13 +129,19 @@ pub const DET_MATH_FUNCTIONS: &[&str] = &[
 
 /// The identifier of each function of [`DET_MATH_FUNCTIONS`], in that order
 ///
-/// As recorded when [`SDF_SEMANTICS_ID`] was folded. The `const _` below compares each with
-/// `alice_det_math::function_pin` at compile time, so a resolved `alice-det-math` whose
-/// function computes other bits stops the compile instead of reporting this identifier.
+/// Each is the row of `FUNCTION_PINS` (`src/semantics.rs` of `alice-det-math`) at the revision
+/// `Cargo.lock` names, as recorded when [`SDF_SEMANTICS_ID`] was folded. The `const _` below
+/// compares each with `alice_det_math::function_pin` at compile time, so a resolved
+/// `alice-det-math` whose function computes other bits stops the compile instead of reporting
+/// this identifier.
 pub const DET_MATH_PINS: &[(&str, [u8; 32])] = &[
     (
         "acos",
         hex32("98f2aab18db196ed4a9de02005318ccf98f929c52895ada6218e99219114ccbf"),
+    ),
+    (
+        "acos64",
+        hex32("e5cb87d86fd810b6e92b6898e7a70ae9c76e53273ff042ea4e4ca039306d8d60"),
     ),
     (
         "asin",
@@ -163,6 +174,10 @@ pub const DET_MATH_PINS: &[(&str, [u8; 32])] = &[
     (
         "hypot",
         hex32("c97aba4deb475308ea0c63c46ad778172c0cbd8fe0844fb23546d5df854f99b6"),
+    ),
+    (
+        "hypot64",
+        hex32("503b008a23d5e51076099d929b6983f98ddde3a7dff82812b220df24f22d3815"),
     ),
     (
         "lerp",
@@ -245,6 +260,10 @@ pub const DET_MATH_PINS: &[(&str, [u8; 32])] = &[
         hex32("0f1f85adcfa801b4afbbf858cf4c30f4ed0abdd3b7163d71aa9aa2b6031d9117"),
     ),
     (
+        "powf64",
+        hex32("b3b442523e6ddfcc344c5923864caa7d342d0fe0757f0ab1371149cd41a6ad2e"),
+    ),
+    (
         "powi",
         hex32("d3d76ba59208f7b0151ccde9b63043f538bc6b7737d1f16ff02d918f5806be45"),
     ),
@@ -263,6 +282,10 @@ pub const DET_MATH_PINS: &[(&str, [u8; 32])] = &[
     (
         "sin_cos",
         hex32("025acd2cdc900eff683e39ef1e71de115dafe8da8a1a4b02847b41d75cbd130f"),
+    ),
+    (
+        "sin_cos64",
+        hex32("8563bcc81daec5dd7cbcdde5049385b79bc1a497ea6d9ad0ecd5cbd820457fc5"),
     ),
     (
         "smoothstep",
@@ -335,21 +358,22 @@ pub const SDF_SEMANTICS_BY_DET_MATH: &[([u8; 32], [u8; 32])] = &[
 
 /// The identifier of what alice-sdf computes, in this build
 ///
-/// Hex: `21a604a00787f3f0ffcab9a82a0bf4576bde0a5c4738a301484a804c9b8938cb`, the fold of
+/// Hex: `48709ba0b0c8124daf3d5c9030ee05f157a0f4ccf2b315237eb78d02f17dc09b`, the fold of
 /// [`SDF_SEMANTICS_PINS`] and [`DET_MATH_PINS`]. The same value in every build, whatever cargo
 /// features are enabled.
 pub const SDF_SEMANTICS_ID: [u8; 32] =
-    hex32("21a604a00787f3f0ffcab9a82a0bf4576bde0a5c4738a301484a804c9b8938cb");
+    hex32("48709ba0b0c8124daf3d5c9030ee05f157a0f4ccf2b315237eb78d02f17dc09b");
 
 /// Earlier identifiers whose distances this build still computes to the same bits, newest first
 ///
-/// `21a604a0…` (after the cubic kernel, before the quadratic one with a soft end) and `443238e4…`
-/// (after the repeat_finite fix, before the cubic kernel): each of the two kernels only added three
-/// golden rows, every row of those builds has the same bits here (`tests/sdf_semantics_id.rs`
-/// `the_21a604a0_rows_are_unchanged`, `the_443238e4_rows_are_unchanged`). None before it: the repeat_finite fix (a finite repetition
-/// clamps its cell index to ±floor(count/2), so an odd count draws whole copies only) moved the three repeat_finite golden rows, which every
-/// earlier build holds. `d7389231…` (after the cell repetition), `db7ff4a4…` (after the bell
-/// pull) and `dca9b092…` (after the heightmap face blend) read as a mismatch;
+/// `443238e4…` (after the repeat_finite fix, before the cubic kernel and the quadratic one with a
+/// soft end): the two kernels only added six golden rows, and four functions of `alice-det-math`
+/// the crate calls (`acos64`, `hypot64`, `powf64`, `sin_cos64`) joined the fold; every row of that
+/// build has the same bits here (`tests/sdf_semantics_id.rs` `the_443238e4_rows_are_unchanged`).
+/// None before it: the repeat_finite fix (a finite repetition clamps its cell index to
+/// ±floor(count/2), so an odd count draws whole copies only) moved the three repeat_finite golden
+/// rows, which every earlier build holds. `d7389231…` (after the cell repetition), `db7ff4a4…`
+/// (after the bell pull) and `dca9b092…` (after the heightmap face blend) read as a mismatch;
 /// `tests/sdf_semantics_id.rs` folds each from this build's table with the added rows removed and
 /// the moved rows back at their old hashes, so those rows are the only ones that moved. Older ones
 /// were already refused: the heightmap displacement blends the faces within 1/16 of the dominant
@@ -362,10 +386,9 @@ pub const SDF_SEMANTICS_ID: [u8; 32] =
 /// 39507d1b), `151079595…` (0.5.1, 7.0.0) and the det-math identifiers 6.0 / 6.1 exposed
 /// (`85e08846…`, `135c407d…`) read as a mismatch; `tests/sdf_semantics_id.rs` shows which golden
 /// windows moved.
-pub const PREVIOUS_SDF_SEMANTICS_IDS: &[[u8; 32]] = &[
-    hex32("21a604a00787f3f0ffcab9a82a0bf4576bde0a5c4738a301484a804c9b8938cb"),
-    hex32("443238e4a561285522719dad6a7cec11e988f39406108593c375cd5762cb133d"),
-];
+pub const PREVIOUS_SDF_SEMANTICS_IDS: &[[u8; 32]] = &[hex32(
+    "443238e4a561285522719dad6a7cec11e988f39406108593c375cd5762cb133d",
+)];
 
 /// Whether a stored identifier names what this build computes
 ///
