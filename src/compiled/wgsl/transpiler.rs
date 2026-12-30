@@ -506,11 +506,20 @@ impl WgslShader {
     /// As [`Self::transpile`], also for a tree that is not a union chain (its count is 0 without
     /// its nodes being written)
     pub fn transpile_union_skip_count(node: &SdfNode, mode: TranspileMode) -> Self {
-        Self::try_transpile(node, mode)
-            .and_then(|_| {
-                Self::transpile_bounded(node, mode, false, false, UnionBoundsOutput::SkipCount)
-            })
-            .unwrap_or_else(|e| panic!("{e}"))
+        Self::try_transpile_union_skip_count(node, mode).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// [`Self::transpile_union_skip_count`] that returns the refusal
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::try_transpile`], also for a tree that is not a union chain
+    pub fn try_transpile_union_skip_count(
+        node: &SdfNode,
+        mode: TranspileMode,
+    ) -> Result<Self, TranspileError> {
+        Self::try_transpile(node, mode)?;
+        Self::transpile_bounded(node, mode, false, false, UnionBoundsOutput::SkipCount)
     }
 
     fn transpile_bounded(

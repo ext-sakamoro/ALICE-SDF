@@ -1180,6 +1180,9 @@ fn gpu_ways(out: &mut Vec<Way>) {
         true,
         |n| text(WgslShader::try_transpile_with_node_data_checked(n, M)),
     ));
+    out.push(("WgslShader::try_transpile_union_skip_count", true, |n| {
+        text(WgslShader::try_transpile_union_skip_count(n, M))
+    }));
     out.push(("WgslShader::transpile_with_rest_point", true, |n| {
         text(WgslShader::transpile_with_rest_point(n, M))
     }));

@@ -9,6 +9,7 @@ For releases prior to v1.5.0 (v0.1.0 – v1.3.0), see [CHANGELOG-history.md](CHA
 ## [Unreleased]
 
 ### Added
+- `WgslShader::try_transpile_union_skip_count`: `transpile_union_skip_count` の拒否を返す形 shader の文が無い node を持つ木で panic しない 試験 `tests/test_node_backend_matrix.rs`
 - `SdfNode::ProfiledBar` (`SdfNode::profiled_bar`、`primitives::ProfiledBarLaw`): 半径が 4 つの値を通るか 2 つの値の間をまっすぐ変わる棒 反り (bow) と平たさ (flattening)、両端の緩め (ease) を持つ 値は傾きの上界で割ってあり、残る傾きは `eval_lipschitz` が返す 半径が 0 を下回る棒と、急に止まる端にまっすぐな半径を置く組は名前つきで拒否 試験 `tests/test_profiled_bar_oracle.rs`
 - `SdfNode::BentSectionStack` (`SdfNode::bent_section_stack`、`primitives::BentSectionStackData`): 直線 → 1 つの曲がり → 直線と進む中心線に沿った平らな断面 `|x/w|^P + |(z − c)/H|^P = 1` の積み重ね 両端は平面で閉じ、角は 3 次の核で丸める 断面が平面を越えて続く長さ `reach` は下端と上端で別々に持つ (`[下, 上]`) 丸めの幅より短い長さは、縁の先に残る値の段が最後の 1 桁以内に収まる時 (幅の約 0.99292 倍から) だけ受け取り、箱の見積もりはその段を両側に足す 値は表面までの距離で傾きは 1 作れない形は理由の名前つきで拒否し、保存した木も読み込み時に同じ検査をかける (JSON では知らない項目名も拒否) 試験 `tests/test_bent_section_stack_oracle.rs`
 - `SdfNode::JoinAround` (`SdfNode::join_around`、`operations::JoinAround`): 幅が場所のフェードで細くなる滑らかな和 (4 次か 3 次の核) 継ぎ目の脇の膨らみと、幅の下限 (`LeastWidth`) と、フェードの後に幅へ足す長さ (`JoinAroundData::extra`、0 で足さない、下限はその和に掛かる) を選べる 試験 `tests/test_join_around_oracle.rs`
