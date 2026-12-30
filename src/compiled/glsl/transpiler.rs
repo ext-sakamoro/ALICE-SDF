@@ -290,7 +290,12 @@ impl GlslShader {
     ///
     /// As [`Self::transpile`]
     pub fn transpile_with_version(node: &SdfNode, mode: GlslTranspileMode, version: u32) -> Self {
-        Self::try_transpile_with_version(node, mode, version).unwrap_or_else(|e| panic!("{e}"))
+        Self::or_panic(Self::try_transpile_with_version(node, mode, version))
+    }
+
+    /// The one place where the forms without a `Result` stop: with the text of the refusal
+    fn or_panic(shader: Result<Self, TranspileError>) -> Self {
+        shader.unwrap_or_else(|e| panic!("{e}"))
     }
 
     /// [`Self::transpile`], refusing a tree with a node that has no shader text or with data reads the
@@ -340,7 +345,7 @@ impl GlslShader {
     ///
     /// As [`Self::transpile`]: a node without shader text is named
     pub fn transpile_with_scale(node: &SdfNode, mode: GlslTranspileMode) -> Self {
-        Self::try_transpile_with_scale(node, mode).unwrap_or_else(|e| panic!("{e}"))
+        Self::or_panic(Self::try_transpile_with_scale(node, mode))
     }
 
     /// [`Self::transpile_with_scale`], refusing the trees [`Self::try_transpile`] refuses
@@ -387,7 +392,7 @@ impl GlslShader {
     /// As [`Self::transpile`]: a node without shader text is named
     #[must_use]
     pub fn transpile_with_live_pull(node: &SdfNode) -> Self {
-        Self::try_transpile_with_live_pull(node).unwrap_or_else(|e| panic!("{e}"))
+        Self::or_panic(Self::try_transpile_with_live_pull(node))
     }
 
     /// [`Self::transpile_with_live_pull`], refusing the trees [`Self::try_transpile`] refuses
