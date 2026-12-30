@@ -234,8 +234,9 @@ impl MetalEngine {
     }
 
     pub(super) fn new_dynamic(node: &SdfNode) -> Result<Self, GpuError> {
-        // the data arrays in the node data buffer (see `WgslShader::transpile_dynamic`)
-        let shader = WgslShader::transpile_dynamic(node);
+        // the data arrays in the node data buffer (see `WgslShader::try_transpile_dynamic`)
+        let shader = WgslShader::try_transpile_dynamic(node)
+            .map_err(|e| GpuError::InvalidFormat(e.to_string()))?;
         // the loop check before the device (Kernel::compile checks again)
         for text in [
             shader.to_compute_shader(),

@@ -186,7 +186,13 @@ fn limit_for_base_worst(base_worst: u64) -> Result<usize, InstancedGpuRefusal> {
 /// The instanced WGSL for a base tree, refused for GPU evaluation (typed; nothing is emitted or uploaded)
 #[cfg(feature = "gpu")]
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum InstancedGpuRefusal {
+    /// The base tree has no shader ([`crate::compiled::WgslShader::try_transpile`] refused it)
+    NoShader {
+        /// The transpiler's reason, with the node's name for a node without shader text
+        reason: String,
+    },
     /// The base's own loops leave no instance under the per-invocation ceiling: one instance would already cost
     /// more than [`crate::gpu_loop_bound::MAX_TRIP_PRODUCT`] loop iterations with the instance loop around it
     BaseOverCeiling {
@@ -212,6 +218,7 @@ impl std::fmt::Display for InstancedGpuRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         use crate::gpu_loop_bound::MAX_TRIP_PRODUCT;
         match self {
+            Self::NoShader { reason } => write!(f, "instanced: the base has no shader: {reason}"),
             Self::BaseOverCeiling { base_worst } => write!(
                 f,
                 "instanced: the base alone may run {base_worst} loop iterations per evaluation, so no instance fits \
@@ -413,13 +420,23 @@ impl InstancedSdf {
     ///
     /// # Errors
     ///
+    /// [`InstancedGpuRefusal::NoShader`] for a tree the WGSL transpiler refuses;
     /// [`InstancedGpuRefusal::BaseOverCeiling`] when the limit would be 0 (the base alone is over half the
     /// ceiling), with the base's product; [`InstancedGpuRefusal::BaseUnbounded`] for a base with an unbounded loop.
     #[cfg(feature = "gpu")]
     pub fn gpu_instance_limit(node: &crate::types::SdfNode) -> Result<usize, InstancedGpuRefusal> {
-        let base =
-            crate::compiled::WgslShader::transpile(node, crate::compiled::TranspileMode::Hardcoded);
-        Self::limit_of_base(&base)
+        Self::limit_of_base(&Self::base_shader(node)?)
+    }
+
+    /// The base tree's WGSL, refused (typed) when the transpiler refuses the tree
+    #[cfg(feature = "gpu")]
+    fn base_shader(
+        node: &crate::types::SdfNode,
+    ) -> Result<crate::compiled::WgslShader, InstancedGpuRefusal> {
+        crate::compiled::WgslShader::try_transpile(node, crate::compiled::TranspileMode::Hardcoded)
+            .map_err(|e| InstancedGpuRefusal::NoShader {
+                reason: e.to_string(),
+            })
     }
 
     /// The limit for an already transpiled base (see [`Self::gpu_instance_limit`])
@@ -584,6 +601,10 @@ impl InstancedSdf {
     /// The instance loop's literal bound is [`Self::gpu_instance_limit`] of `node`. For a base that limit refuses,
     /// the loop bound is 1 so the module is over the per-invocation ceiling and is refused where it is created;
     /// [`Self::try_to_instanced_wgsl`] refuses it here, typed.
+    ///
+    /// # Panics
+    ///
+    /// For a tree the WGSL transpiler refuses ([`InstancedGpuRefusal::NoShader`] from the `try_` form)
     #[cfg(feature = "gpu")]
     pub fn to_instanced_wgsl(node: &crate::types::SdfNode) -> String {
         let base_wgsl =
@@ -601,8 +622,7 @@ impl InstancedSdf {
     pub fn try_to_instanced_wgsl(
         node: &crate::types::SdfNode,
     ) -> Result<String, InstancedGpuRefusal> {
-        let base_wgsl =
-            crate::compiled::WgslShader::transpile(node, crate::compiled::TranspileMode::Hardcoded);
+        let base_wgsl = Self::base_shader(node)?;
         let limit = Self::limit_of_base(&base_wgsl)?;
         Ok(Self::instanced_text(&base_wgsl, limit))
     }

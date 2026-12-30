@@ -724,18 +724,21 @@ BatchResult alice_sdf_eval_animated_batch_soa(CompiledHandle compiled,
 /**
  * @brief Generate WGSL shader code
  * @note Requires 'gpu' feature
+ * @return SdfResult_CompileError for a tree with a node that has no shader text; alice_sdf_last_error() names the node
  */
 StringResult alice_sdf_to_wgsl(SdfHandle node);
 
 /**
  * @brief Generate HLSL shader code (for UE5/DirectX)
  * @note Requires 'hlsl' feature
+ * @return SdfResult_CompileError for a tree with a node that has no shader text; alice_sdf_last_error() names the node
  */
 StringResult alice_sdf_to_hlsl(SdfHandle node);
 
 /**
  * @brief Generate GLSL shader code (for Unity/OpenGL)
  * @note Requires 'glsl' feature
+ * @return SdfResult_CompileError for a tree with a node that has no shader text; alice_sdf_last_error() names the node
  */
 StringResult alice_sdf_to_glsl(SdfHandle node);
 

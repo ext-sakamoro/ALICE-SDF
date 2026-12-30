@@ -19,7 +19,7 @@
 //! | `jit`      | `JitCompiledSdf::compile` returns `Ok` (`jit`) | `err`                  |
 //! | `jit_simd` | `JitSimdSdf::compile` of the compiled tree     | `err`, `-` (no bytecode) |
 //! | `msl`      | `MslShader::transpile` returns `Ok` (`msl`)    | `err`                  |
-//! | `glsl` / `wgsl` / `hlsl` | the emit is not the child's emit forwarded unchanged (`glsl` / `gpu` / `hlsl`) | `pass-through` |
+//! | `glsl` / `wgsl` / `hlsl` | the emit is not the child's emit forwarded unchanged (`glsl` / `gpu` / `hlsl`) | `pass-through`, `err` (refused) |
 //! | `rust`     | `RustSource::transpile` returns `Ok` (`rust`)  | `err`                  |
 //! | `ffi`      | a constructor `alice_sdf_<name>` in `src/ffi/` | `missing`              |
 //! | `python`   | a constructor `fn <name>(` in `src/python/`    | `missing`              |
@@ -44,10 +44,14 @@
 //!   other than the distance-transparent ones has an entry that changes the
 //!   distance (an identity instance cannot tell a transform from a
 //!   pass-through)
+//! - every public way from a tree to shader text or a GPU that returns a `Result`
+//!   or an `Option` refuses a tree with a node that has no shader text, as the
+//!   root and as a child, without a panic
 //!
 //! Columns of a feature that is off in this build are not compared. CI runs the
 //! test with `jit,msl,rust,glsl,hlsl` so every column is compared there
-//! (`msl` turns on `gpu`, which carries the WGSL transpiler).
+//! (`msl` turns on `gpu`, which carries the WGSL transpiler), and with `ffi` and
+//! `volume` for the ways to shader text those features add.
 //!
 //! Regenerate the ledger after an intended change (every feature on):
 //! `ALICE_SDF_WRITE_NODE_SUPPORT=1 cargo test --features jit,msl,rust,glsl,hlsl --test test_node_backend_matrix`
@@ -55,6 +59,13 @@
 //! Author: Moroya Sakamoto
 
 mod common;
+
+#[cfg(any(
+    feature = "hlsl",
+    all(feature = "ffi", any(feature = "glsl", feature = "gpu"))
+))]
+#[path = "common/temp.rs"]
+mod temp;
 
 use alice_sdf::interval::{eval_interval, Vec3Interval};
 use alice_sdf::prelude::*;
@@ -220,11 +231,14 @@ fn changes_distance(node: &SdfNode, child: &SdfNode) -> bool {
 
 /// `pass-through` when `node` has exactly one child, changes the distance on
 /// the CPU, and `emit` returns byte-for-byte the child's own source; `ok`
-/// otherwise.
+/// otherwise; `err` when `emit` refuses the tree.
 #[cfg(any(feature = "glsl", feature = "gpu", feature = "hlsl"))]
-fn transpile_cell(node: &SdfNode, emit: impl Fn(&SdfNode) -> String) -> &'static str {
+fn transpile_cell(node: &SdfNode, emit: impl Fn(&SdfNode) -> Option<String>) -> &'static str {
+    let Some(text) = emit(node) else {
+        return "err";
+    };
     match common::corpus::single_child(node) {
-        Some(child) if changes_distance(node, &child) && emit(node) == emit(&child) => {
+        Some(child) if changes_distance(node, &child) && emit(&child) == Some(text.clone()) => {
             "pass-through"
         }
         _ => "ok",
@@ -232,9 +246,11 @@ fn transpile_cell(node: &SdfNode, emit: impl Fn(&SdfNode) -> String) -> &'static
 }
 
 #[cfg(feature = "glsl")]
-fn glsl_emit(node: &SdfNode) -> String {
+fn glsl_emit(node: &SdfNode) -> Option<String> {
     use alice_sdf::compiled::glsl::{GlslShader, GlslTranspileMode};
-    GlslShader::transpile(node, GlslTranspileMode::Hardcoded).source
+    GlslShader::try_transpile(node, GlslTranspileMode::Hardcoded)
+        .ok()
+        .map(|s| s.source)
 }
 #[cfg(feature = "glsl")]
 fn glsl_cell(node: &SdfNode) -> Option<&'static str> {
@@ -246,9 +262,11 @@ const fn glsl_cell(_: &SdfNode) -> Option<&'static str> {
 }
 
 #[cfg(feature = "gpu")]
-fn wgsl_emit(node: &SdfNode) -> String {
+fn wgsl_emit(node: &SdfNode) -> Option<String> {
     use alice_sdf::compiled::{TranspileMode, WgslShader};
-    WgslShader::transpile(node, TranspileMode::Hardcoded).source
+    WgslShader::try_transpile(node, TranspileMode::Hardcoded)
+        .ok()
+        .map(|s| s.source)
 }
 #[cfg(feature = "gpu")]
 fn wgsl_cell(node: &SdfNode) -> Option<&'static str> {
@@ -260,9 +278,11 @@ const fn wgsl_cell(_: &SdfNode) -> Option<&'static str> {
 }
 
 #[cfg(feature = "hlsl")]
-fn hlsl_emit(node: &SdfNode) -> String {
+fn hlsl_emit(node: &SdfNode) -> Option<String> {
     use alice_sdf::compiled::hlsl::{HlslShader, HlslTranspileMode};
-    HlslShader::transpile(node, HlslTranspileMode::Hardcoded).source
+    HlslShader::try_transpile(node, HlslTranspileMode::Hardcoded)
+        .ok()
+        .map(|s| s.source)
 }
 #[cfg(feature = "hlsl")]
 fn hlsl_cell(node: &SdfNode) -> Option<&'static str> {
@@ -608,7 +628,7 @@ using the shared test corpus (`tests/common/corpus.rs`). CI fails when a cell ch
 | `jit` | `JitCompiledSdf::compile` (scalar tree JIT) succeeds (`jit` feature) | `err` |\n\
 | `jit_simd` | `JitSimdSdf::compile` of the compiled tree succeeds (`jit` feature) | `err`; `-` when the tree does not compile |\n\
 | `msl` | `MslShader::transpile` succeeds (`msl` feature) | `err` |\n\
-| `glsl` / `wgsl` / `hlsl` | the emitted source is not the child's source forwarded unchanged, for a node whose tree evaluator changes the child's distance (`glsl` / `gpu` / `hlsl` features; `msl` turns on `gpu`) | `pass-through` |\n\
+| `glsl` / `wgsl` / `hlsl` | the emitted source is not the child's source forwarded unchanged, for a node whose tree evaluator changes the child's distance (`glsl` / `gpu` / `hlsl` features; `msl` turns on `gpu`) | `pass-through`; `err` when the tree is refused |\n\
 | `rust` | `RustSource::transpile` succeeds (`rust` feature) | `err` |\n\
 | `ffi` | a constructor `alice_sdf_<name>` exists in `src/ffi/` (matched by name) | `missing` |\n\
 | `python` | a constructor `fn <name>(` exists in `src/python/` (matched by name) | `missing` |\n\n\
@@ -1008,7 +1028,7 @@ fn every_one_child_variant_has_an_entry_that_changes_the_distance() {
 #[test]
 fn no_transpiler_silently_forwards_a_child() {
     use alice_sdf::compiled::shader_unsupported_nodes;
-    type Emit = fn(&SdfNode) -> String;
+    type Emit = fn(&SdfNode) -> Option<String>;
     let langs: [(&str, Emit); 3] = [
         ("glsl", glsl_emit),
         ("wgsl", wgsl_emit),
@@ -1025,7 +1045,13 @@ fn no_transpiler_silently_forwards_a_child() {
         }
         checked += 1;
         for (lang, emit) in langs {
-            if emit(&node) == emit(&child) && shader_unsupported_nodes(&node).is_empty() {
+            let text = emit(&node);
+            assert_eq!(
+                text.is_none(),
+                !shader_unsupported_nodes(&node).is_empty(),
+                "{name}: {lang} refuses exactly the nodes reported as without shader text"
+            );
+            if text.is_some() && text == emit(&child) {
                 lies.push(format!("{name}: {lang} forwards the child unchanged"));
             }
         }
@@ -1039,4 +1065,338 @@ fn no_transpiler_silently_forwards_a_child() {
         "transpilers forward the child of a node they report as supported:\n  {}",
         lies.join("\n  ")
     );
+}
+
+/// One public way from a tree to shader text or a GPU: its name, whether its
+/// refusal can carry the node's name, and the call (`Err` with the refusal's text)
+#[cfg(any(feature = "glsl", feature = "gpu", feature = "hlsl", feature = "rust"))]
+type Way = (&'static str, bool, fn(&SdfNode) -> Result<(), String>);
+
+/// The Nanite material export through `export`: a refusal that touched a file is reported as such
+#[cfg(feature = "hlsl")]
+fn nanite_way(
+    export: impl Fn(&SdfNode, &std::path::Path) -> Result<(), alice_sdf::io::IoError>,
+    node: &SdfNode,
+) -> Result<(), String> {
+    let dir = temp::TempDir::new("alice_sdf_refused_material");
+    let (new, old) = (dir.join("new.usf"), dir.join("old.usf"));
+    std::fs::write(&old, "kept").expect("write the older file");
+    let text = match (export(node, &new), export(node, &old)) {
+        (Err(e), Err(_)) => e.to_string(),
+        _ => return Ok(()),
+    };
+    if new.exists() {
+        return Err("left a file behind".to_owned());
+    }
+    if std::fs::read(&old).expect("read the older file") != b"kept" {
+        return Err("changed the older file".to_owned());
+    }
+    Err(text)
+}
+
+#[cfg(all(
+    feature = "ffi",
+    any(feature = "glsl", feature = "gpu", feature = "hlsl")
+))]
+mod c_abi {
+    use alice_sdf::ffi::{SdfHandle, SdfResult, StringResult};
+    use alice_sdf::prelude::*;
+    use std::os::raw::c_char;
+
+    extern "C" {
+        fn alice_sdf_load(path: *const c_char) -> SdfHandle;
+        fn alice_sdf_free(node: SdfHandle);
+        fn alice_sdf_free_string(s: *mut c_char);
+        #[cfg(feature = "gpu")]
+        pub fn alice_sdf_to_wgsl(node: SdfHandle) -> StringResult;
+        #[cfg(feature = "hlsl")]
+        pub fn alice_sdf_to_hlsl(node: SdfHandle) -> StringResult;
+        #[cfg(feature = "glsl")]
+        pub fn alice_sdf_to_glsl(node: SdfHandle) -> StringResult;
+    }
+
+    /// `emit` on `node`, which reaches the C ABI through a saved file (the ABI has no
+    /// constructor for every node)
+    pub fn way(
+        emit: unsafe extern "C" fn(SdfHandle) -> StringResult,
+        node: &SdfNode,
+    ) -> Result<(), String> {
+        let dir = super::temp::TempDir::new("alice_sdf_refused_c_abi");
+        let path = dir.join("tree.asdf.json");
+        alice_sdf::save(&SdfTree::new(node.clone()), &path).expect("save the tree");
+        let c_path = std::ffi::CString::new(path.to_str().expect("a UTF-8 path")).expect("no NUL");
+        alice_sdf::ffi::clear_last_error();
+        // SAFETY: `c_path` is a NUL-terminated string that outlives the call; the handle is used
+        // while it is registered and freed once; the string is the callee's own or null
+        let result = unsafe {
+            let handle = alice_sdf_load(c_path.as_ptr());
+            assert!(!handle.is_null(), "the saved tree loads");
+            let r = emit(handle);
+            alice_sdf_free(handle);
+            alice_sdf_free_string(r.data);
+            r.result
+        };
+        match result {
+            SdfResult::Ok => Ok(()),
+            SdfResult::CompileError => Err(alice_sdf::ffi::take_last_error().unwrap_or_default()),
+            other => Err(format!("{other:?} instead of CompileError")),
+        }
+    }
+}
+
+/// The result of a way: `Err` with the refusal's text
+#[cfg(any(feature = "glsl", feature = "gpu", feature = "hlsl", feature = "rust"))]
+fn text<T, E: std::fmt::Display>(r: Result<T, E>) -> Result<(), String> {
+    r.map(drop).map_err(|e| e.to_string())
+}
+
+/// `SceneShaderBuilder::try_build` in one language (an `Option`, so its refusal has no text)
+#[cfg(any(feature = "glsl", feature = "gpu", feature = "hlsl"))]
+fn scene(node: &SdfNode, language: ShaderLanguage) -> Result<(), String> {
+    SceneShaderBuilder::new(node, language)
+        .try_build()
+        .map(drop)
+        .ok_or_else(|| "none".to_owned())
+}
+
+#[cfg(feature = "gpu")]
+fn gpu_ways(out: &mut Vec<Way>) {
+    use alice_sdf::compiled::{CompiledSdf, GpuEvaluator, InstancedSdf, TranspileMode, WgslShader};
+    use alice_sdf::mesh::gpu_marching_cubes::{gpu_marching_cubes, GpuMarchingCubesConfig};
+    const M: TranspileMode = TranspileMode::Hardcoded;
+    out.push(("WgslShader::try_transpile", true, |n| {
+        text(WgslShader::try_transpile(n, M))
+    }));
+    out.push(("WgslShader::try_transpile_with_node_data", true, |n| {
+        text(WgslShader::try_transpile_with_node_data(n, M))
+    }));
+    out.push((
+        "WgslShader::try_transpile_with_node_data_checked",
+        true,
+        |n| text(WgslShader::try_transpile_with_node_data_checked(n, M)),
+    ));
+    out.push(("WgslShader::transpile_with_rest_point", true, |n| {
+        text(WgslShader::transpile_with_rest_point(n, M))
+    }));
+    // the evaluators refuse before they request a device, so no GPU is needed
+    out.push(("GpuEvaluator::new", true, |n| text(GpuEvaluator::new(n))));
+    out.push(("GpuEvaluator::new_checked", true, |n| {
+        text(GpuEvaluator::new_checked(n))
+    }));
+    out.push(("GpuEvaluator::new_async", true, |n| {
+        text(pollster::block_on(GpuEvaluator::new_async(n)))
+    }));
+    out.push(("GpuEvaluator::new_dynamic", true, |n| {
+        text(GpuEvaluator::new_dynamic(n))
+    }));
+    out.push(("gpu_marching_cubes", true, |n| {
+        let config = GpuMarchingCubesConfig::default();
+        text(gpu_marching_cubes(
+            n,
+            Vec3::splat(-1.0),
+            Vec3::splat(1.0),
+            &config,
+        ))
+    }));
+    out.push(("InstancedSdf::gpu_instance_limit", true, |n| {
+        text(InstancedSdf::gpu_instance_limit(n))
+    }));
+    out.push(("InstancedSdf::try_to_instanced_wgsl", true, |n| {
+        text(InstancedSdf::try_to_instanced_wgsl(n))
+    }));
+    out.push(("InstancedSdf::instance_upload_for", true, |n| {
+        let held = InstancedSdf::new(CompiledSdf::compile(&SdfNode::sphere(0.3)));
+        text(held.instance_upload_for(n))
+    }));
+    out.push(("SceneShaderBuilder::try_build (WGSL)", false, |n| {
+        scene(n, ShaderLanguage::Wgsl)
+    }));
+}
+
+#[cfg(feature = "volume")]
+fn volume_ways(out: &mut Vec<Way>) {
+    use alice_sdf::volume::gpu_bake::{gpu_bake_volume, gpu_bake_volume_with_normals};
+    use alice_sdf::volume::BakeConfig;
+    out.push(("gpu_bake_volume", true, |n| {
+        text(gpu_bake_volume(n, &BakeConfig::default()))
+    }));
+    out.push(("gpu_bake_volume_with_normals", true, |n| {
+        text(gpu_bake_volume_with_normals(
+            n,
+            &BakeConfig::default(),
+            1e-3,
+        ))
+    }));
+}
+
+#[cfg(feature = "glsl")]
+fn glsl_ways(out: &mut Vec<Way>) {
+    use alice_sdf::compiled::glsl::{GlslShader, GlslTranspileMode};
+    const M: GlslTranspileMode = GlslTranspileMode::Hardcoded;
+    out.push(("GlslShader::try_transpile", true, |n| {
+        text(GlslShader::try_transpile(n, M))
+    }));
+    out.push(("GlslShader::try_transpile_with_version", true, |n| {
+        text(GlslShader::try_transpile_with_version(n, M, 330))
+    }));
+    out.push(("SceneShaderBuilder::try_build (GLSL)", false, |n| {
+        scene(n, ShaderLanguage::Glsl)
+    }));
+}
+
+#[cfg(feature = "hlsl")]
+fn hlsl_ways(out: &mut Vec<Way>) {
+    use alice_sdf::compiled::hlsl::{HlslShader, HlslTranspileMode};
+    use alice_sdf::io::nanite::{
+        export_nanite_hlsl_material, export_nanite_hlsl_material_with_provenance,
+    };
+    const M: HlslTranspileMode = HlslTranspileMode::Hardcoded;
+    out.push(("HlslShader::try_transpile", true, |n| {
+        text(HlslShader::try_transpile(n, M))
+    }));
+    out.push(("HlslShader::try_transpile_checked", true, |n| {
+        text(HlslShader::try_transpile_checked(n, M))
+    }));
+    out.push(("SceneShaderBuilder::try_build (HLSL)", false, |n| {
+        scene(n, ShaderLanguage::Hlsl)
+    }));
+    out.push(("export_nanite_hlsl_material", true, |n| {
+        nanite_way(|n, p| export_nanite_hlsl_material(n, p.to_path_buf()), n)
+    }));
+    out.push(("export_nanite_hlsl_material_with_provenance", true, |n| {
+        let id = alice_sdf::provenance::Provenance::sdf();
+        nanite_way(
+            |n, p| export_nanite_hlsl_material_with_provenance(n, p, &id),
+            n,
+        )
+    }));
+}
+
+#[cfg(feature = "rust")]
+fn rust_ways(out: &mut Vec<Way>) {
+    use alice_sdf::compiled::{RustSource, RustTranspileOptions};
+    out.push(("RustSource::transpile", true, |n| {
+        text(RustSource::transpile(n))
+    }));
+    out.push(("RustSource::transpile_with", true, |n| {
+        text(RustSource::transpile_with(
+            n,
+            &RustTranspileOptions::default(),
+        ))
+    }));
+}
+
+/// Every [`Way`] of this build
+#[cfg(any(feature = "glsl", feature = "gpu", feature = "hlsl", feature = "rust"))]
+fn ways() -> Vec<Way> {
+    let mut out: Vec<Way> = Vec::new();
+    #[cfg(feature = "gpu")]
+    gpu_ways(&mut out);
+    #[cfg(feature = "volume")]
+    volume_ways(&mut out);
+    #[cfg(feature = "glsl")]
+    glsl_ways(&mut out);
+    #[cfg(feature = "hlsl")]
+    hlsl_ways(&mut out);
+    #[cfg(feature = "rust")]
+    rust_ways(&mut out);
+    #[cfg(feature = "msl")]
+    out.push(("MslShader::transpile", true, |n| {
+        use alice_sdf::compiled::{msl::MslShader, TranspileMode};
+        text(MslShader::transpile(n, TranspileMode::Hardcoded))
+    }));
+    #[cfg(all(feature = "ffi", feature = "gpu"))]
+    out.push(("alice_sdf_to_wgsl", true, |n| {
+        c_abi::way(c_abi::alice_sdf_to_wgsl, n)
+    }));
+    #[cfg(all(feature = "ffi", feature = "hlsl"))]
+    out.push(("alice_sdf_to_hlsl", true, |n| {
+        c_abi::way(c_abi::alice_sdf_to_hlsl, n)
+    }));
+    #[cfg(all(feature = "ffi", feature = "glsl"))]
+    out.push(("alice_sdf_to_glsl", true, |n| {
+        c_abi::way(c_abi::alice_sdf_to_glsl, n)
+    }));
+    out
+}
+
+/// A tree with a node that has no shader text is refused by every public way that returns a
+/// `Result` or an `Option`, as the root and as a child of a union: no panic, and the node's name in
+/// the refusal wherever its type carries text. The nodes are the ones whose shader cells are `err` in
+/// the committed ledger, each built here; none of the names comes from the transpilers' own list.
+#[cfg(any(feature = "glsl", feature = "gpu", feature = "hlsl", feature = "rust"))]
+#[test]
+fn every_way_that_can_refuse_refuses_a_tree_without_shader_text() {
+    use std::collections::BTreeSet;
+    let nodes: Vec<(String, SdfNode)> = without_bytecode()
+        .into_iter()
+        .map(|(_, n)| (variant_of(&n), n))
+        .collect();
+    let built: BTreeSet<&str> = nodes.iter().map(|(n, _)| n.as_str()).collect();
+    let shader_cells: Vec<usize> = (0..NCOL)
+        .filter(|&i| matches!(COLUMNS[i], "msl" | "glsl" | "wgsl" | "hlsl"))
+        .collect();
+    assert_eq!(shader_cells.len(), 4, "the ledger's shader columns");
+    let ledger = parse_ledger(include_str!("../docs/node-support.md"));
+    let refused: BTreeSet<&str> = ledger
+        .iter()
+        .filter(|(_, cells)| shader_cells.iter().any(|&i| cells[i] == "err"))
+        .map(|(name, _)| name.as_str())
+        .collect();
+    assert!(!refused.is_empty(), "no node is refused in the ledger");
+    assert_eq!(
+        built, refused,
+        "one tree here per node the ledger records as refused"
+    );
+
+    let ways = ways();
+    assert!(!ways.is_empty(), "no way to shader text in this build");
+    if cfg!(all(
+        feature = "msl",
+        feature = "glsl",
+        feature = "hlsl",
+        feature = "rust",
+        feature = "ffi",
+        feature = "volume"
+    )) {
+        assert_eq!(ways.len(), 29, "a way was added or dropped");
+    }
+    let mut wrong = Vec::new();
+    let mut calls = 0usize;
+    for (name, node) in &nodes {
+        let trees = [
+            ("root", node.clone()),
+            ("child", SdfNode::sphere(0.3).union(node.clone())),
+        ];
+        for (place, tree) in &trees {
+            for (way, carries_name, call) in &ways {
+                calls += 1;
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| call(tree))) {
+                    Err(_) => wrong.push(format!("{way}: panicked for {name} ({place})")),
+                    Ok(Ok(())) => wrong.push(format!("{way}: took {name} ({place})")),
+                    Ok(Err(text)) if *carries_name && !text.contains(name.as_str()) => {
+                        wrong.push(format!("{way}: {name} ({place}) not named: {text}"));
+                    }
+                    Ok(Err(_)) => {}
+                }
+            }
+        }
+    }
+    assert_eq!(calls, nodes.len() * 2 * ways.len());
+    assert!(
+        wrong.is_empty(),
+        "{} of {calls} calls:\n  {}",
+        wrong.len(),
+        wrong.join("\n  ")
+    );
+    println!(
+        "{} ways x {} nodes x 2 places refused",
+        ways.len(),
+        nodes.len()
+    );
+
+    // the ways whose refusal says nothing do build a tree with shader text
+    for (way, _, call) in ways.iter().filter(|w| !w.1) {
+        assert_eq!(call(&SdfNode::sphere(0.3)), Ok(()), "{way}: a sphere");
+    }
 }

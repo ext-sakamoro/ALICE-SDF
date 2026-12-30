@@ -12,7 +12,7 @@ Every `SdfNode` variant, run through the backends whose outcome can be observed 
 | `jit` | `JitCompiledSdf::compile` (scalar tree JIT) succeeds (`jit` feature) | `err` |
 | `jit_simd` | `JitSimdSdf::compile` of the compiled tree succeeds (`jit` feature) | `err`; `-` when the tree does not compile |
 | `msl` | `MslShader::transpile` succeeds (`msl` feature) | `err` |
-| `glsl` / `wgsl` / `hlsl` | the emitted source is not the child's source forwarded unchanged, for a node whose tree evaluator changes the child's distance (`glsl` / `gpu` / `hlsl` features; `msl` turns on `gpu`) | `pass-through` |
+| `glsl` / `wgsl` / `hlsl` | the emitted source is not the child's source forwarded unchanged, for a node whose tree evaluator changes the child's distance (`glsl` / `gpu` / `hlsl` features; `msl` turns on `gpu`) | `pass-through`; `err` when the tree is refused |
 | `rust` | `RustSource::transpile` succeeds (`rust` feature) | `err` |
 | `ffi` | a constructor `alice_sdf_<name>` exists in `src/ffi/` (matched by name) | `missing` |
 | `python` | a constructor `fn <name>(` exists in `src/python/` (matched by name) | `missing` |
@@ -160,3 +160,10 @@ GLSL, WGSL, HLSL and BlinkScript share one dispatch (`transpile_node_inner` in `
 | `SmoothBlend` | ok | ok | ok | err | err | ok | ok | ok | ok | err | missing | missing |
 | `BellPull` | ok | ok | err | err | - | ok | ok | ok | ok | err | missing | missing |
 | `RepeatCells` | ok | ok | ok | err | err | ok | ok | ok | ok | err | missing | missing |
+| `ProfiledBar` | ok | ok | err | err | - | err | err | err | err | err | missing | missing |
+| `JoinAround` | ok | ok | err | err | - | err | err | err | err | err | missing | missing |
+| `TwistStop` | ok | ok | err | err | - | err | err | err | err | err | missing | missing |
+| `AddByPlace` | ok | ok | err | err | - | err | err | err | err | err | missing | missing |
+| `RotationByHeight` | ok | ok | err | err | - | err | err | err | err | err | missing | missing |
+| `BranchJoin` | ok | ok | err | err | - | err | err | err | err | err | missing | missing |
+| `BentSectionStack` | ok | ok | err | err | - | err | err | err | err | err | missing | missing |

@@ -331,18 +331,22 @@ impl WgslShader {
     ///
     /// # Panics
     ///
-    /// When [`Self::try_transpile`] refuses the tree: a loft or stack whose data reads the emit
+    /// When [`Self::try_transpile`] refuses the tree: a node without shader text
+    /// ([`crate::compiled::shader_unsupported_nodes`]), or a loft or stack whose data reads the emit
     /// cannot prove inside their arrays (not reachable for trees built through the constructors,
     /// whose ranges derive from validated data)
     pub fn transpile(node: &SdfNode, mode: TranspileMode) -> Self {
         Self::try_transpile(node, mode).unwrap_or_else(|e| panic!("{e}"))
     }
 
-    /// [`Self::transpile`], refusing a tree whose data reads the emit cannot prove in range
+    /// [`Self::transpile`], refusing a tree with a node that has no shader text or with data reads the
+    /// emit cannot prove in range
     ///
     /// # Errors
     ///
-    /// [`TranspileError`] naming each read whose proven index range leaves its array
+    /// [`TranspileError`] naming each node without shader text
+    /// ([`crate::compiled::shader_unsupported_nodes`]) and each read whose proven index range leaves its
+    /// array
     pub fn try_transpile(node: &SdfNode, mode: TranspileMode) -> Result<Self, TranspileError> {
         Self::transpile_inner(node, mode)
     }
@@ -367,8 +371,7 @@ impl WgslShader {
         Self::try_transpile_with_node_data(node, mode).unwrap_or_else(|e| panic!("{e}"))
     }
 
-    /// [`Self::transpile_with_node_data`], refusing a tree whose data reads the emit cannot prove in
-    /// range
+    /// [`Self::transpile_with_node_data`], refusing the trees [`Self::try_transpile`] refuses
     ///
     /// # Errors
     ///
@@ -404,10 +407,11 @@ impl WgslShader {
     /// instead of a module-scope constant. A driver that indexes a module-scope constant at run time
     /// may copy the whole array at each read (llvmpipe held more than 12 GB for one curve loft); a
     /// storage read copies nothing. The body is the plain tree (no union bounds: those are computed
-    /// from the parameter values, and `update_params` moves the operands)
+    /// from the parameter values, and `update_params` moves the operands). Refuses as
+    /// [`Self::try_transpile`]
     #[cfg(feature = "gpu")]
-    pub(crate) fn transpile_dynamic(node: &SdfNode) -> Self {
-        Self::transpile_plain(node, TranspileMode::Dynamic, true).unwrap_or_else(|e| panic!("{e}"))
+    pub(crate) fn try_transpile_dynamic(node: &SdfNode) -> Result<Self, TranspileError> {
+        Self::transpile_plain(node, TranspileMode::Dynamic, true)
     }
 
     fn transpile_plain(
@@ -441,8 +445,8 @@ impl WgslShader {
     ///
     /// # Errors
     ///
-    /// The tree has a node that moves points in a way the rest point does not follow (twist, bend,
-    /// repetition, mirror, ...)
+    /// The tree is one [`Self::try_transpile`] refuses (the text names the node), or has a node that
+    /// moves points in a way the rest point does not follow (twist, bend, repetition, mirror, ...)
     pub fn transpile_with_rest_point(node: &SdfNode, mode: TranspileMode) -> Result<Self, String> {
         use super::super::transpiler_common::{GenericTranspiler, TranspileModeLang};
         let m = match mode {
@@ -453,6 +457,10 @@ impl WgslShader {
         g.node_data = Some(Vec::new());
         // the bounded union body (R0): the viewer path skips far operands
         let body = union_bounded_body(&mut g, node, UnionBoundsOutput::Value);
+        // the body holds every node of the tree, so a refusal is found here, before the rest walk
+        // gives its own reason for the same node
+        TranspileError::from_reads(std::mem::take(&mut g.read_errors))
+            .map_err(|e| e.to_string())?;
         let mut code = String::new();
         let r = g.transpile_rest_inner(node, "p", &mut code)?;
         TranspileError::from_reads(std::mem::take(&mut g.read_errors))
@@ -550,11 +558,12 @@ impl WgslShader {
     /// The Dynamic-mode shape of `node`: a digest of its emitted source and node data, which hold
     /// everything that is not a parameter (the tree's form and its non-parameter data), and the
     /// parameter values. Two
-    /// trees with one shape differ only in values that `update_params` can write
+    /// trees with one shape differ only in values that `update_params` can write. Panics for a tree
+    /// [`Self::try_transpile_dynamic`] refuses
     #[cfg(feature = "gpu")]
     pub(crate) fn dynamic_shape(node: &SdfNode) -> ([u8; 32], Vec<f32>) {
         use sha2::{Digest, Sha256};
-        let shader = Self::transpile_dynamic(node);
+        let shader = Self::try_transpile_dynamic(node).unwrap_or_else(|e| panic!("{e}"));
         // the data arrays are in the node data buffer, not the source: they are part of the shape
         let mut h = Sha256::new();
         h.update(shader.source.as_bytes());
@@ -2359,7 +2368,7 @@ mod tests {
                 !const_arrays(&before.to_compute_shader()).is_empty(),
                 "{name}: the plain Dynamic form declares no constant array, the check has no teeth"
             );
-            let s = WgslShader::transpile_dynamic(&t);
+            let s = WgslShader::try_transpile_dynamic(&t).expect("a tree with shader text");
             for text in [s.to_compute_shader(), s.to_compute_shader_with_normals()] {
                 let arrays = const_arrays(&text);
                 assert!(arrays.is_empty(), "{name}: constant data arrays {arrays:?}");

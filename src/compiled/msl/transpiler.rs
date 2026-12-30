@@ -31,7 +31,11 @@ const MSL_FP_CONTRACT_OFF: &str = "#pragma METAL fp contract(off)\n";
 /// invalid MSL, and `naga`'s default `fake_missing_bindings: true` does exactly
 /// that, so this module turns it off.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum MslError {
+    /// [`WgslShader::try_transpile`] refused the tree (a node without shader text, or a data read
+    /// it cannot prove in range).
+    Refused(String),
     /// The WGSL produced by [`WgslShader`] did not parse (a transpiler bug).
     WgslParse(String),
     /// The WGSL parsed but failed naga validation (a transpiler bug).
@@ -58,6 +62,7 @@ pub enum MslError {
 impl core::fmt::Display for MslError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
+            Self::Refused(e) => write!(f, "no WGSL to translate: {e}"),
             Self::WgslParse(e) => write!(f, "WGSL parse failed before MSL emit: {e}"),
             Self::Validation(e) => write!(f, "WGSL validation failed before MSL emit: {e}"),
             Self::MslWrite(e) => write!(f, "naga could not write MSL: {e}"),
@@ -153,7 +158,8 @@ impl MslShader {
     ///
     /// # Errors
     ///
-    /// Returns [`MslError`] if the WGSL emit does not parse or validate (which
+    /// [`MslError::Refused`] for a tree [`WgslShader::try_transpile`] refuses; otherwise
+    /// returns [`MslError`] if the WGSL emit does not parse or validate (which
     /// is a bug in the WGSL transpiler, not in the caller's input), or if naga
     /// cannot write MSL for it.
     ///
@@ -163,7 +169,8 @@ impl MslShader {
     /// this crate use [`crate::compiled::GpuEvaluator::new`], which on Metal reads the data from a
     /// buffer.
     pub fn transpile(node: &SdfNode, mode: TranspileMode) -> Result<Self, MslError> {
-        let wgsl = WgslShader::transpile(node, mode);
+        let wgsl =
+            WgslShader::try_transpile(node, mode).map_err(|e| MslError::Refused(e.to_string()))?;
         Self::from_wgsl_pinned(&wgsl.to_compute_shader())
     }
 

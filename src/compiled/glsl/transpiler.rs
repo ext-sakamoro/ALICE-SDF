@@ -272,9 +272,9 @@ impl GlslShader {
     ///
     /// # Panics
     ///
-    /// When [`Self::try_transpile_with_version`] refuses the tree (a loft or stack whose data reads
-    /// the emit cannot prove inside their arrays; not reachable for trees built through the
-    /// constructors)
+    /// When [`Self::try_transpile_with_version`] refuses the tree: a node without shader text
+    /// ([`crate::compiled::shader_unsupported_nodes`]), or a loft or stack whose data reads the emit
+    /// cannot prove inside their arrays (not reachable for trees built through the constructors)
     pub fn transpile(node: &SdfNode, mode: GlslTranspileMode) -> Self {
         Self::transpile_with_version(node, mode, 450)
     }
@@ -293,17 +293,19 @@ impl GlslShader {
         Self::try_transpile_with_version(node, mode, version).unwrap_or_else(|e| panic!("{e}"))
     }
 
-    /// [`Self::transpile`], refusing a tree whose data reads the emit cannot prove in range
+    /// [`Self::transpile`], refusing a tree with a node that has no shader text or with data reads the
+    /// emit cannot prove in range
     ///
     /// # Errors
     ///
-    /// [`TranspileError`] naming each read whose proven index range leaves its array
+    /// [`TranspileError`] naming each node without shader text
+    /// ([`crate::compiled::shader_unsupported_nodes`]) and each read whose proven index range leaves its
+    /// array
     pub fn try_transpile(node: &SdfNode, mode: GlslTranspileMode) -> Result<Self, TranspileError> {
         Self::try_transpile_with_version(node, mode, 450)
     }
 
-    /// [`Self::transpile_with_version`], refusing a tree whose data reads the emit cannot prove in
-    /// range
+    /// [`Self::transpile_with_version`], refusing the trees [`Self::try_transpile`] refuses
     ///
     /// # Errors
     ///

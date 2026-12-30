@@ -29,13 +29,12 @@ pub const FOLD_EPSILON: f32 = 1e-6;
 /// per-node data (control points, height field, bones, matrices) that the
 /// hardcoded shader has no binding for.
 ///
-/// **Stale since 2.2.0**: every node kind is transpiled (these four included),
-/// so [`shader_unsupported_nodes`] returns an empty list for every tree and
-/// this array no longer describes the transpilers. Deprecated since 5.0.0;
-/// call [`shader_unsupported_nodes`] on the tree instead.
+/// **Stale since 2.2.0**: these four are transpiled, and the nodes without
+/// shader text are not listed here. Deprecated since 5.0.0; call
+/// [`shader_unsupported_nodes`] on the tree instead.
 #[deprecated(
     since = "5.0.0",
-    note = "stale: every node kind is transpiled since 2.2.0; use shader_unsupported_nodes(&node)"
+    note = "stale: these four are transpiled since 2.2.0; use shader_unsupported_nodes(&node)"
 )]
 pub const SHADER_UNSUPPORTED: [&str; 4] = [
     "LatticeDeform",
@@ -47,14 +46,13 @@ pub const SHADER_UNSUPPORTED: [&str; 4] = [
 /// Polygons with more vertices than this are emitted as a vertex array and a loop function
 pub const POLYGON_2D_UNROLL_MAX: usize = 8;
 
+/// The name of a node kind without shader text, `None` for every other kind
 const fn unsupported_name(node: &SdfNode) -> Option<&'static str> {
-    // Every node kind is transpiled (IFS / SdfSkinning / ProjectiveTransform
-    // with literal matrices, LatticeDeform / HeightmapDisplacement as
-    // module-scope data); the list stays as the hook for a future node that
-    // cannot be. `ProjectiveTransform` forwarded its child unchanged until
-    // the release after 5.0.0 while this returned `None`;
-    // `tests/test_node_backend_matrix.rs` now fails when an arm forwards the
-    // child of a node that changes the distance and this list is silent.
+    // The transpilers refuse a tree with one of these by this name.
+    // `ProjectiveTransform` forwarded its child unchanged until the release
+    // after 5.0.0 while this returned `None`; `tests/test_node_backend_matrix.rs`
+    // fails when an arm forwards the child of a node that changes the distance,
+    // and when a refusal and this list disagree.
     match node {
         SdfNode::ProfiledBar(..) => Some("ProfiledBar"),
         SdfNode::BentSectionStack(..) => Some("BentSectionStack"),
@@ -67,11 +65,14 @@ const fn unsupported_name(node: &SdfNode) -> Option<&'static str> {
     }
 }
 
-/// Names of the nodes in `node`'s tree that the transpilers pass through
-/// unchanged; empty when the shader is a faithful port of the tree.
+/// Names of the nodes in `node`'s tree that have no shader text, one entry per
+/// occurrence; empty when every node of the tree has one.
 ///
-/// Since the release after 5.0.0 that is every tree (`ProjectiveTransform`
-/// was the last node passed through).
+/// A tree with such a node is refused: the `try_transpile*` functions return
+/// [`TranspileError`] with the name, and the `transpile*` functions that return
+/// a shader directly panic with the same text. `GlslShader::transpile_with_scale`
+/// and `GlslShader::transpile_with_live_pull` do neither: they write `0.0` for
+/// the node, so check the tree with this function before calling them.
 #[must_use]
 pub fn shader_unsupported_nodes(node: &SdfNode) -> Vec<&'static str> {
     let mut out = Vec::new();
@@ -752,16 +753,18 @@ impl DataArr {
     }
 }
 
-/// A tree the shader emit refuses: data reads (of a loft's or a stack's arrays) whose index range,
-/// proven from the node's validated data at emit time, would leave their array
+/// A tree the shader emit refuses: a node without shader text ([`shader_unsupported_nodes`]), or data
+/// reads (of a loft's or a stack's arrays) whose index range, proven from the node's validated data at
+/// emit time, would leave their array
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TranspileError {
-    /// One line per refused read: the array, the read and its range
+    /// One line per refusal: the node's name for a node without shader text; the array, the read and
+    /// its range for a data read
     pub reads: Vec<String>,
 }
 
 impl TranspileError {
-    /// `Ok` for no refused reads, the error otherwise
+    /// `Ok` for no refusals, the error otherwise
     pub(crate) fn from_reads(reads: Vec<String>) -> Result<(), Self> {
         if reads.is_empty() {
             Ok(())
@@ -773,12 +776,7 @@ impl TranspileError {
 
 impl std::fmt::Display for TranspileError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "shader emit refused {} data read(s) outside their arrays: {}",
-            self.reads.len(),
-            self.reads.join("; ")
-        )
+        write!(f, "shader emit refused the tree: {}", self.reads.join("; "))
     }
 }
 

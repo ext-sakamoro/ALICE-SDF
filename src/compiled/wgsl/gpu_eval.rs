@@ -1102,7 +1102,8 @@ impl WgpuEngine {
     /// In Dynamic mode, SDF parameters (radius, size, blend ratio, etc.)
     /// can be updated at 60fps without shader recompilation via `update_params()`.
     fn new_dynamic(node: &SdfNode) -> Result<Self, GpuError> {
-        let shader = WgslShader::transpile_dynamic(node);
+        let shader = WgslShader::try_transpile_dynamic(node)
+            .map_err(|e| GpuError::InvalidFormat(e.to_string()))?;
         let shape = WgslShader::dynamic_shape(node).0;
 
         // Build distance-only compute shader (4 bindings)
@@ -1167,7 +1168,7 @@ impl WgpuEngine {
                 count: None,
             },
         ];
-        // the data arrays in the node data buffer (see `WgslShader::transpile_dynamic`)
+        // the data arrays in the node data buffer (see `WgslShader::try_transpile_dynamic`)
         if !shader.node_data.is_empty() {
             dynamic_entries.push(wgpu::BindGroupLayoutEntry {
                 binding: 4,
@@ -1738,6 +1739,12 @@ impl GpuEvaluator {
     /// the necessary GPU resources. A union chain at the top skips operands by their bounding
     /// spheres ([`WgslShader::transpile_with_union_bounds`]); the values are those of the plain
     /// shader.
+    ///
+    /// # Errors
+    ///
+    /// [`GpuError::InvalidFormat`] for a tree outside the GPU contracts ([`check_gpu_tree`]) or one
+    /// [`WgslShader::try_transpile_with_node_data`] refuses (a node without shader text), before a
+    /// device is requested; otherwise the device's and the shader build's errors
     pub fn new(node: &SdfNode) -> Result<Self, GpuError> {
         refuse_out_of_contract(node)?;
         // per-node data (lattice control points, height fields, grid warp maps, lofts, stacks) goes
@@ -2204,6 +2211,10 @@ impl GpuEvaluator {
     ///
     /// In Dynamic mode, SDF parameters (radius, size, blend ratio, etc.)
     /// can be updated at 60fps without shader recompilation via `update_params()`.
+    ///
+    /// # Errors
+    ///
+    /// As [`GpuEvaluator::new`]
     pub fn new_dynamic(node: &SdfNode) -> Result<Self, GpuError> {
         refuse_out_of_contract(node)?;
         #[cfg(all(target_os = "macos", feature = "msl"))]

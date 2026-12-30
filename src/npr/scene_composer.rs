@@ -154,11 +154,17 @@ impl<'a> SceneShaderBuilder<'a> {
     }
 
     /// Compose and return the final shader source, or `None` if the target
-    /// language's transpiler feature is not enabled at compile time. The source is a whole
+    /// language's transpiler feature is not enabled at compile time, or if the transpiler refuses
+    /// the tree (a node without shader text). The source is a whole
     /// shader and carries this crate's semantics identifier (`// alice:semantics_id=<64 hex>`,
     /// on line 1, or line 2 after the GLSL `#version` line; see [`crate::provenance`])
     #[must_use]
     pub fn try_build(&self) -> Option<String> {
+        self.compose().ok()
+    }
+
+    /// The source of [`Self::try_build`], or why there is none
+    fn compose(&self) -> Result<String, String> {
         let helpers = full_helpers_for(self.language);
         let sdf_fn = self.transpile_sdf()?;
         let main_fn = self.main_source();
@@ -169,60 +175,72 @@ impl<'a> SceneShaderBuilder<'a> {
         };
         let text = format!("{header}{helpers}\n{sdf_fn}\n{main_fn}");
         // a whole shader carries this crate's semantics identifier (after `#version` in GLSL);
-        // without a transpiler feature `transpile_sdf` has returned `None` above
+        // without a transpiler feature `transpile_sdf` has returned the error above
         #[cfg(any(feature = "gpu", feature = "glsl", feature = "hlsl"))]
         let text = crate::provenance::tagged_shader(&text);
-        Some(text)
+        Ok(text)
     }
 
     /// Compose and return the final shader source
     ///
     /// # Panics
     /// Panics if the target language's transpiler feature is not enabled
-    /// at compile time. Use [`Self::try_build`] to handle this cleanly.
+    /// at compile time, or if the transpiler refuses the tree; the message says which.
+    /// Use [`Self::try_build`] to handle both cleanly.
     #[must_use]
     pub fn build(&self) -> String {
         self.try_build().unwrap_or_else(|| {
-            panic!(
-                "scene_composer: shader language {:?} transpiler feature not enabled",
-                self.language
-            )
+            // again, for the reason `None` does not carry
+            self.compose()
+                .unwrap_or_else(|e| panic!("scene_composer: {e}"))
         })
     }
 
-    fn transpile_sdf(&self) -> Option<String> {
+    /// Why a build without the target language's transpiler feature has no source
+    #[cfg(not(all(feature = "glsl", feature = "gpu", feature = "hlsl")))]
+    fn feature_off(&self) -> String {
+        format!(
+            "shader language {:?} transpiler feature not enabled",
+            self.language
+        )
+    }
+
+    fn transpile_sdf(&self) -> Result<String, String> {
         match self.language {
             ShaderLanguage::Glsl => {
                 #[cfg(feature = "glsl")]
                 {
-                    let shader = GlslShader::transpile(self.node, GlslTranspileMode::Hardcoded);
-                    Some(shader.get_eval_function().to_string())
+                    let shader = GlslShader::try_transpile(self.node, GlslTranspileMode::Hardcoded)
+                        .map_err(|e| e.to_string())?;
+                    Ok(shader.get_eval_function().to_string())
                 }
                 #[cfg(not(feature = "glsl"))]
                 {
-                    None
+                    Err(self.feature_off())
                 }
             }
             ShaderLanguage::Wgsl => {
                 #[cfg(feature = "gpu")]
                 {
-                    let shader = WgslShader::transpile(self.node, WgslTranspileMode::Hardcoded);
-                    Some(shader.get_eval_function().to_string())
+                    let shader = WgslShader::try_transpile(self.node, WgslTranspileMode::Hardcoded)
+                        .map_err(|e| e.to_string())?;
+                    Ok(shader.get_eval_function().to_string())
                 }
                 #[cfg(not(feature = "gpu"))]
                 {
-                    None
+                    Err(self.feature_off())
                 }
             }
             ShaderLanguage::Hlsl => {
                 #[cfg(feature = "hlsl")]
                 {
-                    let shader = HlslShader::transpile(self.node, HlslTranspileMode::Hardcoded);
-                    Some(shader.get_eval_function().to_string())
+                    let shader = HlslShader::try_transpile(self.node, HlslTranspileMode::Hardcoded)
+                        .map_err(|e| e.to_string())?;
+                    Ok(shader.get_eval_function().to_string())
                 }
                 #[cfg(not(feature = "hlsl"))]
                 {
-                    None
+                    Err(self.feature_off())
                 }
             }
         }

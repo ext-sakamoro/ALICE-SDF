@@ -253,17 +253,21 @@ impl HlslShader {
     ///
     /// # Panics
     ///
-    /// When [`Self::try_transpile`] refuses the tree (a loft or stack whose data reads the emit
-    /// cannot prove inside their arrays; not reachable for trees built through the constructors)
+    /// When [`Self::try_transpile`] refuses the tree: a node without shader text
+    /// ([`crate::compiled::shader_unsupported_nodes`]), or a loft or stack whose data reads the emit
+    /// cannot prove inside their arrays (not reachable for trees built through the constructors)
     pub fn transpile(node: &SdfNode, mode: HlslTranspileMode) -> Self {
         Self::try_transpile(node, mode).unwrap_or_else(|e| panic!("{e}"))
     }
 
-    /// [`Self::transpile`], refusing a tree whose data reads the emit cannot prove in range
+    /// [`Self::transpile`], refusing a tree with a node that has no shader text or with data reads the
+    /// emit cannot prove in range
     ///
     /// # Errors
     ///
-    /// [`TranspileError`] naming each read whose proven index range leaves its array
+    /// [`TranspileError`] naming each node without shader text
+    /// ([`crate::compiled::shader_unsupported_nodes`]) and each read whose proven index range leaves its
+    /// array
     pub fn try_transpile(node: &SdfNode, mode: HlslTranspileMode) -> Result<Self, TranspileError> {
         Self::transpile_reads(node, mode, false)
     }

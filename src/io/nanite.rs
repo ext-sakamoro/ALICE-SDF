@@ -346,7 +346,9 @@ pub fn export_nanite_json_with_provenance(
 ///
 /// # Errors
 ///
-/// The I/O errors.
+/// [`IoError::Serialization`] for a tree the HLSL transpiler refuses
+/// ([`crate::compiled::HlslShader::try_transpile`]); no file is created or changed then. Otherwise the
+/// I/O errors.
 #[cfg(feature = "hlsl")]
 pub fn export_nanite_hlsl_material(
     sdf: &crate::types::SdfNode,
@@ -359,7 +361,7 @@ pub fn export_nanite_hlsl_material(
 ///
 /// # Errors
 ///
-/// The I/O errors.
+/// As [`export_nanite_hlsl_material`].
 #[cfg(feature = "hlsl")]
 pub fn export_nanite_hlsl_material_with_provenance(
     sdf: &crate::types::SdfNode,
@@ -367,6 +369,10 @@ pub fn export_nanite_hlsl_material_with_provenance(
     provenance: &Provenance,
 ) -> Result<(), IoError> {
     use crate::compiled::hlsl::{HlslShader, HlslTranspileMode};
+
+    // before the file: a refused tree leaves nothing behind
+    let shader = HlslShader::try_transpile(sdf, HlslTranspileMode::Hardcoded)
+        .map_err(|e| IoError::Serialization(e.to_string()))?;
 
     let file = std::fs::File::create(path)?;
     let mut w = std::io::BufWriter::new(file);
@@ -382,8 +388,7 @@ pub fn export_nanite_hlsl_material_with_provenance(
     writeln!(w, "// Output: float4 (xyz = normal, w = signed_distance)")?;
     writeln!(w)?;
 
-    // Transpile SDF tree to HLSL function
-    let shader = HlslShader::transpile(sdf, HlslTranspileMode::Hardcoded);
+    // The SDF tree as an HLSL function
     w.write_all(shader.source.as_bytes())?;
     writeln!(w)?;
 
