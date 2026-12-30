@@ -75,6 +75,36 @@ fn joined_with_a_least_width() -> SdfNode {
         .expect("a valid join")
 }
 
+/// Two balls of radius .6 in one place, joined with a width of 0 and an added length of .6: a ball of radius .7
+fn joined_with_an_added_length() -> SdfNode {
+    let join = JoinAroundData {
+        width: 0.0,
+        extra: 0.6,
+        kernel: SmoothKernel::Cubic,
+        fade: everywhere(),
+        least: None,
+        swell: None,
+    };
+    ball(0.0, 0.6)
+        .join_around(ball(0.0, 0.6), join)
+        .expect("a valid join")
+}
+
+/// Three balls of radius .6 in one place, every width 0, the lengths `sides` and .5 (cleft) added: a ball
+fn branched_with_added_lengths(sides: [f32; 2]) -> SdfNode {
+    let node = branched(0.0);
+    let SdfNode::BranchJoin { join, .. } = &node else {
+        panic!("a branch join");
+    };
+    let mut data = join.data().clone();
+    for (side, extra) in data.sides.iter_mut().zip(sides) {
+        (side.width, side.extra) = (0.0, extra);
+    }
+    (data.cleft.width, data.cleft.extra) = (0.0, 0.5);
+    let ball = || ball(0.0, 0.6);
+    SdfNode::branch_join(ball(), ball(), ball(), data).expect("a valid join")
+}
+
 fn bar(flatten: f32, bow: f32) -> SdfNode {
     SdfNode::profiled_bar(ProfiledBar {
         a: Vec3::new(-0.6, -0.4, 0.1),
@@ -214,6 +244,25 @@ fn the_box_holds_the_inside() {
     // the box of a ball of radius .6 with .6/6 at each end is the ball's own
     let least = joined_with_a_least_width();
     check(f, "join with a least width", &least, all(missed(ROOM, 0.7)));
+    let longer = joined_with_an_added_length();
+    check(
+        f,
+        "join with an added length",
+        &longer,
+        all(missed(ROOM, 0.7)),
+    );
+    // .6 at both sides and .5 between them: .6/6 + .5/6 deeper, the ball's own box
+    let deepest = (0.6 + 0.5) / 6.0;
+    let both = branched_with_added_lengths([0.6, 0.6]);
+    let own = missed(ROOM, 0.6 + deepest);
+    check(f, "branches with added lengths", &both, all(own));
+    // at one side only: the sides differ by .1, so the cleft goes .5 (1 − .1/.5)³/6 below the deeper one
+    let radius = 0.6 + 0.1 + 0.5 * 0.8_f32.powi(3) / 6.0;
+    let spare = all(2.0 * (0.6 + deepest - radius) + missed(ROOM, radius));
+    for sides in [[0.6, 0.0], [0.0, 0.6]] {
+        let one = branched_with_added_lengths(sides);
+        check(f, "branches with a length at one side", &one, spare);
+    }
     // two joins, .6 and .5 wide
     let two = 2.0 * (0.6 + 0.5) / 6.0;
     check(f, "two branches", &branched(0.0), all(two + part));
