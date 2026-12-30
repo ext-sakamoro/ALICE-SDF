@@ -221,6 +221,12 @@ pub enum BentSectionStackError {
         /// The first number that fails
         value: f32,
     },
+    /// The soft form starts too near for its width: the distance can't be shown to stand in for the value even
+    /// two widths from the skin, with the skin's own tightest radius
+    SoftStart {
+        /// The distance at which it starts
+        from: f32,
+    },
     /// The soft form isn't full yet at a place with two parts of the skin equally near. Such places are
     /// searched from a net of a quarter of a piece by 3.75° of angle, so an accepted stack isn't proven free
     /// of them
@@ -272,6 +278,10 @@ impl std::fmt::Display for BentSectionStackError {
                 "the bent body leaves {height} under an end plane, {need} is needed"
             ),
             Self::SoftFar { value } => write!(f, "the soft form refuses the length {value}"),
+            Self::SoftStart { from } => write!(
+                f,
+                "the soft form starts at {from}, too near for its width and the skin's tightest radius"
+            ),
             Self::Sheet { distance } => write!(
                 f,
                 "two parts of the skin are equally near at {distance}, before the soft form is full"
@@ -403,14 +413,16 @@ impl BentSectionStack {
 
     /// Replace the hard change-over between two nearest places by a sum over all places, away from the skin
     ///
-    /// Up to the distance `from` every value stays the same bit for bit, so the skin doesn't move; from `full` on
-    /// only the soft value counts.
+    /// Near the skin every value stays the same bit for bit, so the skin doesn't move: the law leaves the distance
+    /// alone while its own value isn't over `from`. The sum is left out up to a distance a little under `from`,
+    /// worked out from the width and the skin's tightest radius. From `full` on only the soft value counts.
     ///
     /// # Errors
     ///
     /// [`BentSectionStackError::SoftFar`] for lengths out of order or a net too coarse,
     /// [`BentSectionStackError::Rest`] where the rows stop dead while they still change,
-    /// [`BentSectionStackError::Reach`] where the sections end within the sum, and
+    /// [`BentSectionStackError::Reach`] where the sections end within the sum,
+    /// [`BentSectionStackError::SoftStart`] where it starts too near for its width, and
     /// [`BentSectionStackError::Sheet`] where the soft form comes in too late
     pub fn soften_far(self, soft: SoftFar) -> Result<Self, BentSectionStackError> {
         use BentSectionStackError as E;
