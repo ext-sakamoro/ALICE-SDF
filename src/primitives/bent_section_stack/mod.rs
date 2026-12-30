@@ -317,43 +317,7 @@ pub fn deserialize_stack<'de, D: serde::Deserializer<'de>>(
 }
 
 impl BentSectionStack {
-    /// Check the numbers and work out what every value needs
-    ///
-    /// `ends` are the heights of the lower and the upper end plane, `reach` how far the sections run on past
-    /// each, `rest` the lengths over which the rows stop changing there.
-    ///
-    /// # Errors
-    ///
-    /// [`BentSectionStackError`] names the first condition that fails
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        rows: Vec<SectionRow>,
-        first: f32,
-        spacing: f32,
-        exponent: f32,
-        line: BentLine,
-        ends: [f32; 2],
-        end_join: f32,
-        reach: [f32; 2],
-        inward: f32,
-        rest: [f32; 2],
-    ) -> Result<Self, BentSectionStackError> {
-        Self::from_data(BentSectionStackData {
-            rows,
-            first,
-            spacing,
-            exponent,
-            line,
-            lowest: ends[0],
-            highest: ends[1],
-            end_join,
-            reach,
-            inward,
-            rest,
-        })
-    }
-
-    /// The same from the stored form
+    /// Checks the parameters and works out what the value needs
     ///
     /// # Errors
     ///

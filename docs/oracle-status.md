@@ -6,12 +6,12 @@ _Generated from `tests/*.rs` (no timestamp: the file changes only when its conte
 
 | Category | Count |
 |----------|-------|
-| 🟢 Not ignored | 1718 |
+| 🟢 Not ignored | 1719 |
 | 🔴 Red by design | 7 |
 | ⏱ Gated (runtime / diagnostic / manual) | 10 |
 | ⚪ Pending (bare `#[ignore]`) | 0 |
 | 🟠 Known defect in one arm (the test runs) | 2 |
-| **Total** | **1735** |
+| **Total** | **1736** |
 
 `Not ignored` means only that the test carries no `#[ignore]`: this report does not run it.
 CI's `cargo test` is what says whether it passes.
@@ -55,7 +55,7 @@ Run them with `python3 scripts/run_ignored.py` or `cargo test --release -- --ign
 - `this_crate_writes_what_the_alembic_library_writes_for_the_same_mesh` (test_alembic_oracle.rs) — needs the Alembic library programs of tests/oracle (the alembic-oracle CI job)
 - `write_bincode1_fixtures` (test_bincode1_fixtures.rs) — writes tests/fixtures/bincode1; run only to capture
 
-## 🟢 Not ignored (1718)
+## 🟢 Not ignored (1719)
 
 Per-file counts (the test names are in `tests/`):
 
@@ -163,6 +163,7 @@ Per-file counts (the test names are in `tests/`):
 | `test_terrain_api_oracle.rs` | 7 |
 | `test_validity_through_cut.rs` | 7 |
 | `det_math_calls.rs` | 6 |
+| `sdf_node_children.rs` | 6 |
 | `test_autodiff_oracle.rs` | 6 |
 | `test_diff_oracle.rs` | 6 |
 | `test_gpu_workgroup_size.rs` | 6 |
@@ -180,7 +181,6 @@ Per-file counts (the test names are in `tests/`):
 | `test_section_simplicity.rs` | 6 |
 | `test_stairs_contract.rs` | 6 |
 | `test_trace_hit_scale.rs` | 6 |
-| `sdf_node_children.rs` | 5 |
 | `test_asp_bridge_oracle.rs` | 5 |
 | `test_collision_oracle.rs` | 5 |
 | `test_g8_example_text.rs` | 5 |

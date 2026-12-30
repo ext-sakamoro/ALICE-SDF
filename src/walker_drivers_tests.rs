@@ -1,6 +1,7 @@
 //! Each tree walker has two drivers that apply the same per-node code: native recursion for the
 //! first levels and a work-stack loop past them. These tests run every walker with the loop alone
-//! (`native_levels = 0`), recursion alone (`u32::MAX`) and the shipped limit, over the shared
+//! (`native_levels = 0`), recursion alone (`u32::MAX`; the slope bound of a node with three children
+//! is the loop's there too, and has a test of its own) and the shipped limit, over the shared
 //! corpus, the variants it leaves out, random trees and chains deeper than the limit, and require
 //! the results to be identical (bounds and distances bitwise, bytecode field by field). Nothing
 //! compared fails.
@@ -17,6 +18,10 @@ use crate::compiled::{
 };
 use crate::eval::{eval_rec, EVAL_NATIVE_LEVELS};
 use crate::interval::{lipschitz_rec, LIPSCHITZ_NATIVE_LEVELS};
+use crate::operations::{
+    AddByPlaceData, BranchCleft, BranchFade, BranchJoin, BranchJoinLaw, BranchSide, BranchSwell,
+    Fade, FadeOf,
+};
 use crate::SdfNode;
 use glam::{Quat, Vec3};
 
@@ -316,4 +321,148 @@ fn at_the_native_levels_and_one_past_each_walker_gives_the_same_result() {
         .join()
         .expect("the thread finished");
     assert_eq!(checked, 8, "two depths for each of the four walkers");
+}
+
+/// The slope bound of a join of three, by the formula at the head of `operations/branch_join.rs`
+/// written out again from the parameters: `trunk`, `left`, `right` are the children's bounds
+fn join_bound_by_hand(data: &BranchJoin, trunk: f64, branches: [f64; 2]) -> f64 {
+    // the steepest place of `3x² − 2x³` is 3/2, over the length of the fade
+    let fade = |f: BranchFade| 1.5 / (f64::from(f.to) - f64::from(f.from)).abs();
+    let (mut joined, mut swells) = (0.0_f64, 0.0_f64);
+    for (s, branch) in data.sides.iter().zip(branches) {
+        let steeper = if trunk > branch { trunk } else { branch };
+        let width = f64::from(s.width) * (fade(s.fade) + f64::from(s.cut) * fade(s.front));
+        let one = steeper + width / 6.0;
+        joined = if one > joined { one } else { joined };
+        let w = &s.swell;
+        // 32/(6√3), the steepest place of `16 x²(1 − x)²`, rounded up
+        swells += f64::from(w.amount)
+            * (3.0793 / f64::from(w.reach) * (trunk + branch)
+                + 1.5 / f64::from(w.skin) * steeper
+                + fade(w.turned)
+                + fade(w.fade));
+    }
+    let c = &data.cleft;
+    let width = f64::from(c.width) * ((trunk + joined) / f64::from(c.full) + fade(c.fade));
+    joined + width / 6.0 + swells
+}
+
+/// The bound of a node with three children is its law on the children's own bounds, each in its
+/// place: the three differ, the sides differ, and every exchange of two gives another number. At the
+/// root, under chains on both sides of the native levels, as an operand and as the trunk of another
+/// join, by every driver.
+#[test]
+fn a_join_of_three_takes_each_childs_bound_in_its_place() {
+    let span = |from: f32, to: f32| BranchFade { from, to };
+    let side = |x: f32, width: f32, amount: f32| BranchSide {
+        point: Vec3::new(x, 0.0, 0.0),
+        width,
+        fade: span(0.5, 1.0),
+        forward: Vec3::Z,
+        front: span(0.0, 0.3),
+        cut: 0.5,
+        swell: BranchSwell {
+            amount,
+            reach: 0.2,
+            skin: 0.2,
+            towards: Vec3::Y,
+            turned: span(-0.1, 0.1),
+            fade: span(0.5, 1.0),
+        },
+    };
+    let data = BranchJoin {
+        sides: [side(0.3, 0.1, 0.01), side(-0.3, 0.2, 0.03)],
+        cleft: BranchCleft {
+            width: 0.1,
+            full: 0.05,
+            soften: 0.001,
+            turn: 0.5,
+            meet: 0.05,
+            fade: span(0.3, 0.6),
+        },
+    };
+    let law = BranchJoinLaw::new(data.clone()).expect("a join in range");
+    // 1 + amount · 1.5/0.8
+    let child = |amount: f32| {
+        SdfNode::sphere(0.4)
+            .add_by_place(AddByPlaceData {
+                amount,
+                fades: vec![Fade {
+                    of: FadeOf::Distance { point: Vec3::ZERO },
+                    from: 1.0,
+                    to: 0.2,
+                }],
+                other: None,
+            })
+            .expect("a value in range")
+    };
+    let children = [child(0.4), child(1.6), child(0.8)];
+    let drivers = [0, LIPSCHITZ_NATIVE_LEVELS, u32::MAX];
+    let [t, l, r] = [0, 1, 2].map(|i| lipschitz_rec(&children[i], 0, LIPSCHITZ_NATIVE_LEVELS));
+    for (got, want) in [(t, 1.75), (l, 4.0), (r, 2.5)] {
+        assert!((got - want).abs() < 1e-5, "a child's bound {got}, {want}");
+    }
+    let want = law.slope(t, [l, r]);
+    let hand = join_bound_by_hand(&data, t.into(), [l.into(), r.into()]);
+    // the bound is that number rounded up; 1/length and 1/reach are held in f32
+    assert!(
+        (f64::from(want) - hand).abs() <= 4.0 * f64::from(f32::EPSILON) * hand,
+        "bound {want}, by hand {hand}"
+    );
+    for (name, other) in [
+        ("trunk and left", law.slope(l, [t, r])),
+        ("trunk and right", law.slope(r, [l, t])),
+        ("left and right", law.slope(t, [r, l])),
+        ("all, one way", law.slope(l, [r, t])),
+        ("all, the other way", law.slope(r, [t, l])),
+    ] {
+        assert!(
+            (other - want).abs() > 1e-3 * want,
+            "{name} exchanged: {other}, {want}"
+        );
+    }
+
+    let [trunk, left, right] = children;
+    let join = |trunk: SdfNode| {
+        SdfNode::branch_join(trunk, left.clone(), right.clone(), data.clone()).expect("a join")
+    };
+    let under = |mut n: SdfNode, levels: u32| {
+        for _ in 0..levels {
+            n = n.translate(0.25, 0.0, 0.0);
+        }
+        n
+    };
+    let one = join(trunk);
+    let two = law.slope(want, [l, r]);
+    let mut compared = 0;
+    for (name, tree, want) in [
+        ("at the root", one.clone(), want),
+        ("under 3 shifts", under(one.clone(), 3), want),
+        (
+            "at the native limit",
+            under(one.clone(), LIPSCHITZ_NATIVE_LEVELS),
+            want,
+        ),
+        (
+            "past the native limit",
+            under(one.clone(), LIPSCHITZ_NATIVE_LEVELS + 50),
+            want,
+        ),
+        (
+            "second operand of a union",
+            SdfNode::sphere(1.0).union(one.clone()),
+            want,
+        ),
+        ("trunk of another join", join(under(one, 3)), two),
+    ] {
+        for k in drivers {
+            assert_eq!(
+                lipschitz_rec(&tree, 0, k).to_bits(),
+                want.to_bits(),
+                "{name}, native levels {k}"
+            );
+            compared += 1;
+        }
+    }
+    assert_eq!(compared, 18);
 }

@@ -31,6 +31,12 @@ fn check(name: &str, got: f32, want: f32) {
     assert!((got - want).abs() <= 1e-5, "{name}: {got} vs {want}");
 }
 
+/// A node gives back the parameters it was made from: the shape can be read, changed and made again
+fn same<T: PartialEq + std::fmt::Debug>(name: &str, got: Option<&T>, want: &T) {
+    assert_eq!(got, Some(want), "{name}");
+    println!("  {name:<44} gives its parameters back");
+}
+
 fn inside(name: &str, got: f32) {
     println!("  {name:<44} {got:>10.6}  (inside)");
     assert!(got < 0.0, "{name}: {got}");
@@ -88,10 +94,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         inward: 0.0,
         rest: [0.0; 2],
     };
-    let bent = SdfNode::bent_section_stack(tube)?;
+    let bent = SdfNode::bent_section_stack(tube.clone())?;
+    same(
+        "bent_section_stack",
+        match &bent {
+            SdfNode::BentSectionStack(stack) => Some(stack.data()),
+            _ => None,
+        },
+        &tube,
+    );
     inside("bent_section_stack on its line", eval(&bent, Vec3::ZERO));
 
-    let bar = SdfNode::profiled_bar(ProfiledBar {
+    let four = ProfiledBar {
         a: Vec3::ZERO,
         b: Vec3::X,
         radii: BarRadii::Through([0.2, 0.3, 0.25, 0.2]),
@@ -101,7 +115,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ease: 0.1,
         shortest: 1e-3,
         divisor: BarDivisor::Full,
-    })?;
+    };
+    let bar = SdfNode::profiled_bar(four.clone())?;
+    same(
+        "profiled_bar",
+        match &bar {
+            SdfNode::ProfiledBar(law) => Some(law.data()),
+            _ => None,
+        },
+        &four,
+    );
     inside("profiled_bar in its middle", eval(&bar, Vec3::X * 0.5));
 
     // the width is full within 0.2 of the origin and gone from 1.0 on
@@ -114,16 +137,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         SdfNode::sphere(0.3),
         SdfNode::sphere(0.3).translate(0.4, 0.0, 0.0),
     );
-    let joined = a.clone().join_around(
-        b.clone(),
-        JoinAroundData {
-            width: 0.1,
-            kernel: SmoothKernel::Cubic,
-            fade: near,
-            least: None,
-            swell: None,
+    let fading = JoinAroundData {
+        width: 0.1,
+        kernel: SmoothKernel::Cubic,
+        fade: near,
+        least: None,
+        swell: None,
+    };
+    let joined = a.clone().join_around(b.clone(), fading.clone())?;
+    same(
+        "join_around",
+        match &joined {
+            SdfNode::JoinAround { join, .. } => Some(join.data()),
+            _ => None,
         },
-    )?;
+        &fading,
+    );
     let far = Vec3::new(0.2, 1.5, 0.0);
     check(
         "join_around past its fade: the union",
@@ -131,31 +160,49 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         eval(&a.clone().union(b), far),
     );
 
+    let three = BranchJoin {
+        sides: [side(0.3), side(-0.3)],
+        cleft: BranchCleft {
+            width: 0.1,
+            full: 0.05,
+            soften: 0.001,
+            turn: 0.5,
+            meet: 0.05,
+            fade: span(0.3, 0.6),
+        },
+    };
     let trunk = SdfNode::branch_join(
         SdfNode::sphere(0.5),
         SdfNode::box3d(0.2, 0.9, 0.2).translate(0.3, -0.5, 0.0),
         SdfNode::box3d(0.2, 0.9, 0.2).translate(-0.3, -0.5, 0.0),
-        BranchJoin {
-            sides: [side(0.3), side(-0.3)],
-            cleft: BranchCleft {
-                width: 0.1,
-                full: 0.05,
-                soften: 0.001,
-                turn: 0.5,
-                meet: 0.05,
-                fade: span(0.3, 0.6),
-            },
-        },
+        three.clone(),
     )?;
+    same(
+        "branch_join",
+        match &trunk {
+            SdfNode::BranchJoin { join, .. } => Some(join.data()),
+            _ => None,
+        },
+        &three,
+    );
     inside("branch_join in the trunk", eval(&trunk, Vec3::ZERO));
 
     let block = SdfNode::box3d(0.5, 1.0, 0.3);
-    let stopped = block.clone().twist_stop(TwistStop {
+    let turn = TwistStop {
         angle: 0.4,
         start: -0.2,
         length: 0.5,
         ease: 0.1,
-    })?;
+    };
+    let stopped = block.clone().twist_stop(turn)?;
+    same(
+        "twist_stop",
+        match &stopped {
+            SdfNode::TwistStop { stop, .. } => Some(stop.data()),
+            _ => None,
+        },
+        &turn,
+    );
     let below = Vec3::new(0.4, -0.3, 0.1);
     check(
         "twist_stop before its start: the child",
@@ -163,24 +210,42 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         eval(&block, below),
     );
 
-    let nodded = block.clone().rotation_by_height(RotationByHeight {
+    let nod = RotationByHeight {
         axis: HeightAxis::Level,
         centre: Vec3::ZERO,
         angle: 0.3,
         from: -0.2,
         to: 0.6,
-    })?;
+    };
+    let nodded = block.clone().rotation_by_height(nod)?;
+    same(
+        "rotation_by_height",
+        match &nodded {
+            SdfNode::RotationByHeight { law, .. } => Some(law.data()),
+            _ => None,
+        },
+        &nod,
+    );
     check(
         "rotation_by_height below its span: the child",
         eval(&nodded, below),
         eval(&block, below),
     );
 
-    let raised = a.clone().add_by_place(AddByPlaceData {
+    let more = AddByPlaceData {
         amount: 0.05,
         fades: vec![near],
         other: None,
-    })?;
+    };
+    let raised = a.clone().add_by_place(more.clone())?;
+    same(
+        "add_by_place",
+        match &raised {
+            SdfNode::AddByPlace { add, .. } => Some(add.data()),
+            _ => None,
+        },
+        &more,
+    );
     check(
         "add_by_place at its point: the whole amount",
         eval(&raised, Vec3::ZERO),

@@ -490,7 +490,7 @@ fn settle_in(skin: &Skin, p: V3, start: Foot) -> (Foot, Push) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{BentLine, BentSectionStack, SectionRow};
+    use super::super::{BentLine, BentSectionStack, BentSectionStackData, SectionRow};
     use glam::Vec3;
     use std::cell::Cell;
 
@@ -535,18 +535,19 @@ mod tests {
             ease: 0.1,
             depth: 0.0,
         };
-        BentSectionStack::new(
-            (0..13).map(row).collect(),
-            -0.5,
-            0.5,
-            2.25,
+        BentSectionStack::from_data(BentSectionStackData {
+            rows: (0..13).map(row).collect(),
+            first: -0.5,
+            spacing: 0.5,
+            exponent: 2.25,
             line,
-            [0.0, 5.0],
-            0.6,
-            [reach; 2],
-            0.0,
-            [0.1, 0.1],
-        )
+            lowest: 0.0,
+            highest: 5.0,
+            end_join: 0.6,
+            reach: [reach; 2],
+            inward: 0.0,
+            rest: [0.1, 0.1],
+        })
         .expect("a stack")
     }
 

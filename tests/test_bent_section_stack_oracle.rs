@@ -18,6 +18,7 @@
 
 use alice_sdf::eval::eval;
 use alice_sdf::interval::{eval_interval, eval_lipschitz, Vec3Interval};
+use alice_sdf::primitives::BentSectionStackData;
 use alice_sdf::types::{BentLine, BentSectionStack, BentSectionStackError, SdfNode, SectionRow};
 use glam::{DVec3, Vec3};
 use std::f64::consts::PI;
@@ -62,8 +63,9 @@ struct Body {
 
 impl Body {
     fn build(&self) -> Result<BentSectionStack, BentSectionStackError> {
-        BentSectionStack::new(
-            self.rows
+        BentSectionStack::from_data(BentSectionStackData {
+            rows: self
+                .rows
                 .iter()
                 .map(|r| SectionRow {
                     half_width: r[0],
@@ -72,16 +74,17 @@ impl Body {
                     middle: r[3],
                 })
                 .collect(),
-            self.first,
-            self.spacing,
-            self.exponent,
-            self.line,
-            [self.lowest, self.highest],
-            self.end_join,
-            self.reach,
-            self.inward,
-            self.rest,
-        )
+            first: self.first,
+            spacing: self.spacing,
+            exponent: self.exponent,
+            line: self.line,
+            lowest: self.lowest,
+            highest: self.highest,
+            end_join: self.end_join,
+            reach: self.reach,
+            inward: self.inward,
+            rest: self.rest,
+        })
     }
     fn node(&self) -> SdfNode {
         SdfNode::BentSectionStack(Box::new(self.build().expect("a valid stack")))
