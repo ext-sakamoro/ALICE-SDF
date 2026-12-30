@@ -1268,6 +1268,138 @@ fn the_soft_form_keeps_its_named_slope() {
     assert!(largest > 0.95 && largest < 1.002, "largest slope {largest}");
 }
 
+/// Past an end plane the skin runs on by `reach`, and the sum needs it: a net that stopped at the planes would lack
+/// skin there, and the slope would pass its bound. Places a little past either plane, near enough for the soft
+/// value to count, are drawn from the skin itself and counted for each end
+#[test]
+fn the_named_slope_holds_past_both_ends() {
+    let mut g = Lcg(24);
+    let mut largest = 0.0f64;
+    for angle in [0.0f32, 0.9] {
+        let b = long(waisted(angle));
+        let hard = b.node();
+        let node = SdfNode::BentSectionStack(Box::new(soft_node(&b)));
+        let mut past = [0usize; 2];
+        for i in 0..8_000 {
+            let end = i % 2;
+            let y = if end == 0 {
+                b.lowest - g.range(0.0, 0.3)
+            } else {
+                b.highest + g.range(0.0, 0.3)
+            };
+            let mut s = level(&b, f64::from(y), &[PI * f64::from(g.next())])[0];
+            if g.next() < 0.5 {
+                s.x = -s.x;
+            }
+            let way = |g: &mut Lcg, r: f32| {
+                DVec3::new(
+                    f64::from(g.range(-r, r)),
+                    f64::from(g.range(-r, r)),
+                    f64::from(g.range(-r, r)),
+                )
+            };
+            let p = s + way(&mut g, 0.3);
+            let q = (p + way(&mut g, 0.05)).as_vec3();
+            let beyond = planes(&b, p);
+            let p = p.as_vec3();
+            let r = f64::from(p.distance(q));
+            // the soft value has to count at the place, or the hard slope is what is read
+            let counts = (eval(&node, p) - eval(&hard, p)).abs() > 1e-5;
+            if r < 0.02 || !(0.0..0.3).contains(&beyond) || !counts {
+                continue;
+            }
+            past[end] += 1;
+            largest = largest.max(f64::from((eval(&node, p) - eval(&node, q)).abs()) / r);
+        }
+        println!("angle {angle}: places past the lower end, past the upper one {past:?}");
+        assert!(past.iter().all(|n| *n >= 200), "angle {angle}: {past:?}");
+    }
+    assert!(largest > 0.5 && largest < 1.002, "largest slope {largest}");
+}
+
+/// An oval column of the exponent 2 with a bump, half as wide as `1 − 5/2 y²` round the height 1: at its tip the skin
+/// curves with the radius 0.2 both ways, the largest curving of the body
+fn bumped() -> Body {
+    let deep = 0.2f32.sqrt();
+    let row = |i: i32| {
+        let y = 0.1 * (i - 11).abs() as f32;
+        let w = if y <= 0.2 {
+            1.0 - 2.5 * y * y
+        } else if y <= 0.4 {
+            0.8 + 2.5 * (0.4 - y) * (0.4 - y)
+        } else {
+            0.8
+        };
+        [w, deep, -deep, 0.0]
+    };
+    Body {
+        rows: (0..23).map(row).collect(),
+        first: -0.1,
+        spacing: 0.1,
+        lowest: 0.0,
+        highest: 2.0,
+        end_join: 0.1,
+        reach: 0.5,
+        line: BentLine {
+            start: 1.5,
+            length: 0.5,
+            ..tube(0.0).line
+        },
+        ..tube(0.0)
+    }
+}
+
+/// Close to the skin the distance itself is given back, further off the law. Where the one takes over from the
+/// other the value must not step, on neither side of a sharp tip: the largest step at a stride has to fall with
+/// the stride. A radius found too large would show in the radius here, and as a step
+#[test]
+fn no_step_where_the_law_takes_over_at_a_sharp_tip() {
+    let b = bumped();
+    let law = b
+        .build()
+        .expect("a valid stack")
+        .soften_far(SoftFar {
+            width: 0.02,
+            from: 0.1,
+            full: 0.11,
+            spacing: 0.04,
+        })
+        .expect("a valid soft form");
+    let radius = law.tightest_radius();
+    assert!((radius - 0.2).abs() < 1e-3, "{radius}");
+    let node = SdfNode::BentSectionStack(Box::new(law));
+    // the tip by the test's own spline; straight off it the distance is the way itself, inside up to the radius
+    let tip = row_at(&b, 1.0)[0];
+    for side in [1.0, -1.0] {
+        let past = |d: f64| {
+            let x = (tip + side * d) as f32;
+            let d = side * (f64::from(x) - tip);
+            side * f64::from(eval(&node, Vec3::new(x, 1.0, 0.0))) - d
+        };
+        assert!(past(0.05).abs() < 1e-6, "the way isn't the distance");
+        assert!(past(0.15).abs() > 1e-4, "the law isn't seen at all");
+        // the value starts to count later inside, where the skin closes round the place
+        let (start, over) = if side > 0.0 {
+            (0.08, 0.025)
+        } else {
+            (0.11, 0.05)
+        };
+        let largest = |stride: f64| {
+            let steps = (over / stride) as u32;
+            (0..steps)
+                .map(|i| {
+                    let d = start + stride * f64::from(i);
+                    (past(d + stride) - past(d)).abs()
+                })
+                .fold(0.0, f64::max)
+        };
+        let steps = [4e-4, 1e-4, 2.5e-5].map(largest);
+        println!("side {side}: largest step at three strides {steps:?}");
+        assert!(steps[2] < 2e-4, "side {side}: a step of {}", steps[2]);
+        assert!(steps[2] < 0.4 * steps[1] + 1e-6, "side {side}: {steps:?}");
+    }
+}
+
 /// One step of the node's net goes at most `spacing` along the skin, also where a step of height
 /// alone would go further, and the tightest radius is not larger than any found on the skin
 #[test]
@@ -1338,6 +1470,31 @@ fn the_soft_form_refuses_by_name() {
         ),
         E::NotFinite
     ));
+    // up to two widths nothing shows that the distance may stand in for the value. Behind a flat skin the bound
+    // of the sum there is 2 − ln 2 = 1.31 widths, behind a round one more, while a start at 2.5 widths is worth
+    // 2.5 − ln 3.5 = 1.25 of them
+    assert!(matches!(
+        refuse(
+            &b,
+            SoftFar {
+                width: 0.032,
+                ..SOFT
+            }
+        ),
+        E::SoftStart { from } if from.to_bits() == SOFT.from.to_bits()
+    ));
+    assert!(
+        b.build()
+            .expect("a valid stack")
+            .soften_far(SoftFar {
+                width: 0.03,
+                from: 0.13,
+                full: 0.2,
+                ..SOFT
+            })
+            .is_ok(),
+        "a start at 4.3 widths is far enough"
+    );
     // the upper end has to come to rest, or two heights are equally near too close to the skin
     let dead = Body {
         rest: [0.1, 0.0],
