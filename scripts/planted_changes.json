@@ -1,0 +1,407 @@
+{
+ "src": "d2682d276d2f5738bb72b72859f61246574698f5",
+ "tests": "e3f27d3512c83facfecc9c9987506d56d4fe29d1",
+ "parts": [
+  {
+   "name": "bent sections",
+   "targets": {
+    "test_bent_section_stack_oracle": 25
+   },
+   "cases": [
+    {
+     "name": "old_box",
+     "file": "src/primitives/bent_section_stack/mod.rs",
+     "old": "let past = 2.0 * held;",
+     "new": "let past = 0.0 * held;",
+     "expect": [
+      "the_box_of_a_thickened_stack_follows_rows_that_still_change_past_the_plane"
+     ]
+    },
+    {
+     "name": "rim_unchecked",
+     "file": "src/primitives/bent_section_stack/mod.rs",
+     "old": "if let Some(end) = skin.leaning_rim() {",
+     "new": "if let Some(end) = skin.leaning_rim().filter(|_| false) {",
+     "expect": [
+      "rows_that_go_on_past_the_rim_are_refused"
+     ]
+    },
+    {
+     "name": "curved_part_dropped",
+     "file": "src/primitives/bent_section_stack/search.rs",
+     "old": "let curved = [0.5 * q.u * q.u * m.hh + turned, 0.5 * v * v * m.gg + turned];",
+     "new": "let curved = [0.0 * turned * m.hh, 0.0 * m.gg];",
+     "expect": [
+      "a_round_tube_straight_and_bent_is_the_closed_form",
+      "unlike_sections_are_the_distance_to_their_own_skin"
+     ]
+    },
+    {
+     "name": "sign_flipped",
+     "file": "src/primitives/bent_section_stack/search.rs",
+     "old": "Skin::outward(&b.spot, b.half)) >= 0.0",
+     "new": "Skin::outward(&b.spot, b.half)) < 0.0",
+     "expect": [
+      "the_sign_is_minus_inside_and_plus_outside"
+     ]
+    },
+    {
+     "name": "ease_dropped",
+     "file": "src/primitives/bent_section_stack/skin.rs",
+     "old": "let (way, e) = (self.line.start - h, 0.5 * self.line.ease);",
+     "new": "let (way, e) = (self.line.start - h, 0.0 * self.line.ease);",
+     "expect": [
+      "unlike_sections_are_the_distance_to_their_own_skin"
+     ]
+    },
+    {
+     "name": "rest_dropped",
+     "file": "src/primitives/bent_section_stack/skin.rs",
+     "old": "let rest = data.rest.map(of);",
+     "new": "let rest = data.rest.map(|_| 0.0_f64);",
+     "expect": [
+      "the_rows_come_to_rest_without_a_corner"
+     ]
+    },
+    {
+     "name": "box_no_level",
+     "file": "src/tight_aabb.rs",
+     "old": "let (low, high) = stack.around(delta);",
+     "new": "let (low, high) = stack.around(0.0 * delta);",
+     "expect": [
+      "the_box_of_a_thickened_stack_follows_rows_that_still_change_past_the_plane",
+      "the_box_of_a_thickened_stack_holds_what_it_adds"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "quadratic kernel with a soft end",
+   "targets": {
+    "test_smooth_blend_oracle": 18
+   },
+   "cases": [
+    {
+     "name": "soft_end_factor",
+     "file": "src/operations/smooth_blend.rs",
+     "old": "let soft = u * u * u * R::splat(k * (1.21 / 2.4));",
+     "new": "let soft = u * u * u * R::splat(k * 0.5);",
+     "expect": [
+      "every_kernel_and_mode_matches_its_closed_form",
+      "soft_quadratic_is_the_quadratic_less_a_constant_and_ends_at_its_width"
+     ]
+    },
+    {
+     "name": "seam_moved",
+     "file": "src/operations/smooth_blend.rs",
+     "old": "R::select(u.lt(R::splat(2.0 / 11.0)), soft, full)",
+     "new": "R::select(u.lt(R::splat(2.5 / 11.0)), soft, full)",
+     "expect": [
+      "every_kernel_and_mode_matches_its_closed_form",
+      "soft_quadratic_is_the_quadratic_less_a_constant_and_ends_at_its_width"
+     ]
+    },
+    {
+     "name": "shift_0999",
+     "file": "src/operations/smooth_blend.rs",
+     "old": "let h = u * R::splat(1.1) - R::splat(0.1);",
+     "new": "let h = u * R::splat(1.1) - R::splat(0.0999);",
+     "expect": [
+      "every_kernel_and_mode_matches_its_closed_form",
+      "soft_quadratic_is_the_quadratic_less_a_constant_and_ends_at_its_width"
+     ]
+    },
+    {
+     "name": "constant_400",
+     "file": "src/operations/smooth_blend.rs",
+     "old": "(h * h + R::splat(1.0 / 300.0))",
+     "new": "(h * h + R::splat(1.0 / 400.0))",
+     "expect": [
+      "deficit_at_equal_distances"
+     ]
+    },
+    {
+     "name": "soft_end_left_out",
+     "file": "src/operations/smooth_blend.rs",
+     "old": "R::select(u.lt(R::splat(2.0 / 11.0)), soft, full)",
+     "new": "R::select(u.lt(R::splat(0.0)), soft, full)",
+     "expect": [
+      "finite_support_kernels_are_min_outside_the_blend"
+     ]
+    },
+    {
+     "name": "weight_15",
+     "file": "src/operations/smooth_blend.rs",
+     "old": "-(u * u) * 1.5125",
+     "new": "-(u * u) * 1.5",
+     "expect": [
+      "soft_quadratic_weights_are_the_difference_quotients_in_every_zone"
+     ]
+    },
+    {
+     "name": "weight_seam",
+     "file": "src/operations/smooth_blend.rs",
+     "old": "if u < 2.0 / 11.0 {",
+     "new": "if u < 3.0 / 11.0 {",
+     "expect": [
+      "soft_quadratic_weights_are_the_difference_quotients_in_every_zone"
+     ]
+    },
+    {
+     "name": "bound_too_small",
+     "file": "src/operations/smooth_blend.rs",
+     "old": "Self::QuadraticSoftFifth => 0.228_031,",
+     "new": "Self::QuadraticSoftFifth => 0.228,",
+     "expect": [
+      "deficit_bound_covers_the_deficit_closely"
+     ]
+    },
+    {
+     "name": "code_of_the_cubic",
+     "file": "src/operations/smooth_blend.rs",
+     "old": "Self::QuadraticSoftFifth => 4,",
+     "new": "Self::QuadraticSoftFifth => 3,",
+     "expect": [
+      "tree_and_compiled_agree"
+     ]
+    },
+    {
+     "name": "shader_text_seam",
+     "file": "src/operations/smooth_blend.rs",
+     "old": "let h = u * 1.1 - 0.1;\n        var d = (h * h + 1.0 / 300.0) * (k * (1.0 / 4.4));\n        if (u < 2.0 / 11.0) {",
+     "new": "let h = u * 1.1 - 0.1;\n        var d = (h * h + 1.0 / 300.0) * (k * (1.0 / 4.4));\n        if (u < 3.0 / 11.0) {",
+     "expect": [
+      "shader_texts_of_a_kernel_carry_the_same_numbers"
+     ]
+    },
+    {
+     "name": "most_deficit_loose",
+     "file": "src/operations/smooth_blend.rs",
+     "old": "Self::Cubic => 0.166_667,",
+     "new": "Self::Cubic => 0.17,",
+     "expect": [
+      "deficit_bound_covers_the_deficit_closely"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "bar with a straight radius",
+   "targets": {
+    "test_profiled_bar_oracle": 13,
+    "test_box_of_joined_parts_oracle": 2
+   },
+   "cases": [
+    {
+     "name": "straight_read_as_level",
+     "file": "src/primitives/profiled_bar.rs",
+     "old": "return [r0, r1 - r0, 0.0, 0.0, 0.0];",
+     "new": "return [r0, 0.0, r1 - r0, 0.0, 0.0];",
+     "expect": [
+      "a_straight_radius_is_read_back_along_the_bar"
+     ]
+    },
+    {
+     "name": "line_left_out_of_the_value",
+     "file": "src/primitives/profiled_bar.rs",
+     "old": "let radius = r0 + l * t + d",
+     "new": "let radius = r0 + 0.0 * l * t + d",
+     "expect": [
+      "a_straight_radius_is_read_back_along_the_bar"
+     ]
+    },
+    {
+     "name": "line_left_out_of_the_steepness",
+     "file": "src/primitives/profiled_bar.rs",
+     "old": "let r = l + 6.0 * d * t * v",
+     "new": "let r = 0.0 * l + 6.0 * d * t * v",
+     "expect": [
+      "value_is_the_closed_form_in_every_zone"
+     ]
+    },
+    {
+     "name": "last_coefficient_5_of_6",
+     "file": "src/primitives/profiled_bar.rs",
+     "old": "        r0 + l + d,\n",
+     "new": "        r0 + 5.0 * l / 6.0 + d,\n",
+     "expect": [
+      "the_box_ends_at_the_far_skin_of_a_bar"
+     ]
+    },
+    {
+     "name": "profile_says_1",
+     "file": "src/primitives/profiled_bar.rs",
+     "old": "(1.0 / sqrt64(1.0 + steep * steep), said)",
+     "new": "(1.0 / sqrt64(1.0 + steep * steep), said.law_min(1.0))",
+     "expect": [
+      "divided_by_the_profile_alone_it_reports_the_flattening",
+      "marching_steps_by_the_reported_slope"
+     ]
+    },
+    {
+     "name": "profile_divides_by_the_flattening",
+     "file": "src/primitives/profiled_bar.rs",
+     "old": "(1.0 / sqrt64(1.0 + steep * steep), said)",
+     "new": "(least / sqrt64(1.0 + steep * steep), said)",
+     "expect": [
+      "divided_by_the_profile_alone_it_reports_the_flattening"
+     ]
+    },
+    {
+     "name": "dead_straight_allowed",
+     "file": "src/primitives/profiled_bar.rs",
+     "old": "data.ease == 0.0 && matches!",
+     "new": "data.ease < 0.0 && matches!",
+     "expect": [
+      "a_straight_radius_that_would_stop_dead_is_refused"
+     ]
+    },
+    {
+     "name": "march_not_told",
+     "file": "src/interval.rs",
+     "old": "SdfNode::ProfiledBar(bar) => LVisit::Bound(bar.slope()),",
+     "new": "SdfNode::ProfiledBar(bar) => LVisit::Bound(bar.slope().min(1.0)),",
+     "expect": [
+      "divided_by_the_profile_alone_it_reports_the_flattening",
+      "marching_steps_by_the_reported_slope"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "value along a line",
+   "targets": {
+    "test_value_along_line_oracle": 13,
+    "test_box_of_joined_parts_oracle": 2
+   },
+   "cases": [
+    {
+     "name": "sign_of_off",
+     "file": "src/primitives/bent_section_stack/line.rs",
+     "old": "off: dy * sin + dz * cos,",
+     "new": "off: -(dy * sin + dz * cos),",
+     "expect": [
+      "depth_is_the_distance_from_the_line"
+     ]
+    },
+    {
+     "name": "ease_left_out",
+     "file": "src/primitives/bent_section_stack/line.rs",
+     "old": "ease: of(line.ease),",
+     "new": "ease: 0.0 * of(line.ease),",
+     "expect": [
+      "depth_is_the_distance_from_the_line"
+     ]
+    },
+    {
+     "name": "first_candidate",
+     "file": "src/primitives/bent_section_stack/line.rs",
+     "old": "foot.off.abs() < b.off.abs()",
+     "new": "foot.off.abs() < 0.0 * b.off.abs()",
+     "expect": [
+      "depth_is_the_distance_from_the_line"
+     ]
+    },
+    {
+     "name": "dead_end_apart",
+     "file": "src/primitives/bent_section_stack/line.rs",
+     "old": "let end = if e > 0.0 {",
+     "new": "let end = if e >= 0.0 {",
+     "expect": [
+      "no_place_falls_between_a_dead_end_and_the_straight_part"
+     ]
+    },
+    {
+     "name": "amounts_exchanged",
+     "file": "src/operations/add_by_place.rs",
+     "old": "self.data.amount + fade.seen(&mut feet, d) * more",
+     "new": "self.data.amount + (1.0 - fade.seen(&mut feet, d)) * more",
+     "expect": [
+      "value_is_the_closed_form"
+     ]
+    },
+    {
+     "name": "closed_beyond_the_centre",
+     "file": "src/operations/fade.rs",
+     "old": "if share > CLOSED_BY {",
+     "new": "if share > 2.0 * CLOSED_BY {",
+     "expect": [
+      "an_open_centre_is_refused_by_name"
+     ]
+    },
+    {
+     "name": "rate_left_out",
+     "file": "src/operations/fade.rs",
+     "old": "rate = 1.0 / (1.0 - share.law_max(0.0));",
+     "new": "rate = 1.0 + 0.0 * share;",
+     "expect": [
+      "slope_is_the_derived_one_and_holds"
+     ]
+    },
+    {
+     "name": "closed_by_the_choosing_fade",
+     "file": "src/operations/add_by_place.rs",
+     "old": "let mut fades = FadeLaw::list(&data.fades)?;",
+     "new": "let mut with = data.fades.clone(); with.extend(data.other.map(|o| o.fade)); let mut fades = FadeLaw::list(&with)?; fades.truncate(data.fades.len());",
+     "expect": [
+      "an_open_centre_is_refused_by_name"
+     ]
+    },
+    {
+     "name": "opening_fade_closes",
+     "file": "src/operations/fade.rs",
+     "old": "&& f.data.from > f.data.to",
+     "new": "&& f.data.from != f.data.to",
+     "expect": [
+      "an_open_centre_is_refused_by_name"
+     ]
+    },
+    {
+     "name": "any_line_closes",
+     "file": "src/operations/fade.rs",
+     "old": "is_some_and(|o| o.line == on.line)",
+     "new": "is_some_and(|o| o.line == on.line || o.line != on.line)",
+     "expect": [
+      "an_open_centre_is_refused_by_name"
+     ]
+    },
+    {
+     "name": "foot_of_another_line",
+     "file": "src/operations/fade.rs",
+     "old": "if Arc::ptr_eq(seen, line) => foot",
+     "new": "if Arc::ptr_eq(seen, line) || seen.is_bent() => foot",
+     "expect": [
+      "two_lines_in_one_product_are_read_each_by_itself"
+     ]
+    },
+    {
+     "name": "box_without_the_rate",
+     "file": "src/operations/fade.rs",
+     "old": "(foot.height, far * rate)",
+     "new": "(foot.height, far * rate.law_min(1.0))",
+     "expect": [
+      "boxes_near_the_centre_hold_the_height"
+     ]
+    },
+    {
+     "name": "box_past_the_closing",
+     "file": "src/operations/fade.rs",
+     "old": "if foot.off + far > *closed {",
+     "new": "if foot.off + far > 100.0 + *closed {",
+     "expect": [
+      "boxes_near_the_centre_hold_the_height"
+     ]
+    },
+    {
+     "name": "second_amount_not_outward",
+     "file": "src/operations/add_by_place.rs",
+     "old": "(-self.data.amount).law_max(-other).law_max(0.0)",
+     "new": "(-self.data.amount).law_max(-0.0 * other).law_max(0.0)",
+     "expect": [
+      "the_box_holds_the_inside"
+     ]
+    }
+   ]
+  }
+ ]
+}
