@@ -1,0 +1,120 @@
+name: Kernel number checks
+
+# Changes one number of the cubic kernel in the checkout and shows that the test named for it, and no other
+# test of the file, fails. One entry changes nothing and must pass.
+on:
+  push:
+    branches: ['wip/20261231-kernel-number-checks']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_NET_RETRY: "5"
+  CARGO_HTTP_MULTIPLEXING: "false"
+
+jobs:
+  check:
+    name: Check (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: unchanged
+            old: ''
+            new: ''
+            test: ''
+          - name: deficit bound
+            old: 'Self::Cubic => 0.166_667,'
+            new: 'Self::Cubic => 0.1,'
+            test: deficit_bound_covers_the_deficit_closely
+          - name: GLSL and HLSL text
+            old: 'PREC float d = h * h * h * (k * (1.0 / 6.0));'
+            new: 'PREC float d = h * h * h * (k * (1.0 / 5.0));'
+            test: shader_texts_of_a_kernel_carry_the_same_numbers
+          - name: WGSL text
+            old: 'let d = h * h * h * (k * (1.0 / 6.0));'
+            new: 'let d = h * h * h * (k * (1.0 / 5.0));'
+            test: shader_texts_of_a_kernel_carry_the_same_numbers
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      OLD: ${{ matrix.old }}
+      NEW: ${{ matrix.new }}
+      TEST: ${{ matrix.test }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: The sources and the test file are the ones meant
+        run: |
+          set -euo pipefail
+          echo "commit $(git rev-parse HEAD)"
+          echo "src tree $(git rev-parse HEAD:src)"
+          echo "test file $(git rev-parse HEAD:tests/test_smooth_blend_oracle.rs)"
+          test "$(git rev-parse HEAD:src)" = d2682d276d2f5738bb72b72859f61246574698f5
+          test "$(git rev-parse HEAD:tests/test_smooth_blend_oracle.rs)" = 8c68753f4bb06b7e416f1eda7243ccdd2a03fd49
+
+      - name: Change the one number
+        shell: python
+        run: |
+          import os, pathlib, sys
+          old, new = os.environ["OLD"], os.environ["NEW"]
+          path = pathlib.Path("src/operations/smooth_blend.rs")
+          text = path.read_bytes().decode("utf-8")
+          if not old and not new and not os.environ["TEST"]:
+              print("nothing to change")
+              sys.exit(0)
+          hits = text.count(old) if old else 0
+          print("hits", hits)
+          if hits != 1 or not new or new == old or not os.environ["TEST"]:
+              sys.exit("::error::the text must stand in the file exactly once")
+          path.write_bytes(text.replace(old, new).encode("utf-8"))
+
+      - name: What was changed
+        run: |
+          set -euo pipefail
+          git diff --unified=0
+          changed=$(git status --porcelain | wc -l)
+          echo "files changed $changed"
+          test "$changed" -eq "$([ -n "$TEST" ] && echo 1 || echo 0)"
+
+      - name: Test
+        run: |
+          rustc -vV
+          set +e
+          cargo test --locked --test test_smooth_blend_oracle > cases.log 2>&1
+          echo $? > code
+          set -e
+          cat cases.log
+          echo "exit code $(cat code)"
+
+      - name: The named test failed, and no other
+        shell: python
+        run: |
+          import os, pathlib, re, sys
+          sys.path.insert(0, "scripts")
+          import ansi
+          count = 18
+          want = [os.environ["TEST"]] if os.environ["TEST"] else []
+          code = int(pathlib.Path("code").read_text())
+          log = ansi.strip(pathlib.Path("cases.log").read_text(encoding="utf-8", errors="replace"))
+          ran = re.findall(r"^running (\d+) tests?$", log, re.M)
+          ends = re.findall(r"^test result: (\w+)\. (\d+) passed; (\d+) failed; (\d+) ignored; \d+ measured; (\d+) filtered out", log, re.M)
+          lines = dict(re.findall(r"^test (\S+) \.\.\. (ok|FAILED)$", log, re.M))
+          failed = sorted(n for n, r in lines.items() if r == "FAILED")
+          print("running", ran, "ends", ends, "lines", len(lines), "failed", failed, "expected", want)
+          fine = (
+              ran == [str(count)]
+              and ends == [("FAILED" if want else "ok", str(count - len(want)), str(len(want)), "0", "0")]
+              and len(lines) == count
+              and failed == want
+              and code == (101 if want else 0)
+          )
+          print(("CAUGHT by " + want[0] if want else "UNCHANGED passes") if fine else "NOT AS EXPECTED")
+          sys.exit(0 if fine else "::error::not as expected")
