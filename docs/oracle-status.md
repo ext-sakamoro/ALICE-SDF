@@ -6,12 +6,12 @@ _Generated from `tests/*.rs` (no timestamp: the file changes only when its conte
 
 | Category | Count |
 |----------|-------|
-| 🟢 Not ignored | 1719 |
+| 🟢 Not ignored | 1723 |
 | 🔴 Red by design | 7 |
 | ⏱ Gated (runtime / diagnostic / manual) | 10 |
 | ⚪ Pending (bare `#[ignore]`) | 0 |
 | 🟠 Known defect in one arm (the test runs) | 2 |
-| **Total** | **1736** |
+| **Total** | **1740** |
 
 `Not ignored` means only that the test carries no `#[ignore]`: this report does not run it.
 CI's `cargo test` is what says whether it passes.
@@ -55,7 +55,7 @@ Run them with `python3 scripts/run_ignored.py` or `cargo test --release -- --ign
 - `this_crate_writes_what_the_alembic_library_writes_for_the_same_mesh` (test_alembic_oracle.rs) — needs the Alembic library programs of tests/oracle (the alembic-oracle CI job)
 - `write_bincode1_fixtures` (test_bincode1_fixtures.rs) — writes tests/fixtures/bincode1; run only to capture
 
-## 🟢 Not ignored (1719)
+## 🟢 Not ignored (1723)
 
 Per-file counts (the test names are in `tests/`):
 
@@ -205,6 +205,7 @@ Per-file counts (the test names are in `tests/`):
 | `sdf2d_wgsl_oracle.rs` | 4 |
 | `test_add_by_place_oracle.rs` | 4 |
 | `test_bake_mass_oracle.rs` | 4 |
+| `test_bar_join_turn_cases_oracle.rs` | 4 |
 | `test_constraint_oracle.rs` | 4 |
 | `test_det_golden.rs` | 4 |
 | `test_dual_contouring_invariants.rs` | 4 |
