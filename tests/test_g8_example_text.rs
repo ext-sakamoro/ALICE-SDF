@@ -259,3 +259,24 @@ fn the_generated_rust_names_the_current_semantics_identifier() {
     let first_item = src.source().find("pub fn sdf").unwrap();
     assert!(src.source()[..first_item].contains(&Provenance::sdf().tagged()));
 }
+
+/// A refusal by the identifier says what to do about it and names both. The Metal reader's error is
+/// checked here because this file runs with the `msl` feature; the text needs no device
+#[test]
+fn a_refusal_of_a_metal_source_says_what_to_do() {
+    let stored = Provenance::new([0x5a; 32]);
+    let expected = Provenance::sdf();
+    let text =
+        alice_sdf::compiled::msl::MslError::SemanticsMismatch { stored, expected }.to_string();
+    assert!(
+        text.contains(
+            "build it again from its source with this version and save it again, or read it with the \
+             version that wrote it"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains(&stored.hex()) && text.contains(&expected.hex()),
+        "{text}"
+    );
+}

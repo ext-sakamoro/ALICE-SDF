@@ -2592,6 +2592,25 @@ mod tests {
 
     use crate::eval::eval;
 
+    /// A refusal by the identifier says what to do about it and names both; no device is needed
+    #[test]
+    fn a_refusal_by_the_identifier_says_what_to_do() {
+        let stored = crate::provenance::Provenance::new([0x5a; 32]);
+        let expected = crate::provenance::Provenance::sdf();
+        let text = GpuError::SemanticsMismatch { stored, expected }.to_string();
+        assert!(
+            text.contains(
+                "build it again from its source with this version and save it again, or read it with the \
+                 version that wrote it"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains(&stored.hex()) && text.contains(&expected.hex()),
+            "{text}"
+        );
+    }
+
     /// A refused text starts no engine build (so no device is requested): the verdict comes from
     /// the leading `//` block alone. Without a GPU every other result of these constructors would
     /// be a device error, so the count is the only way to see the order on a machine with one

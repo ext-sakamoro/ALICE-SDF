@@ -11,6 +11,10 @@
 //!
 //! Author: Moroya Sakamoto
 #![allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "the judge is the platform's own sin, cos, tan, atan and atan2 in f64, not the crate's kernels"
+)]
 
 use alice_sdf::eval::eval;
 use alice_sdf::interval::{eval_interval, eval_lipschitz, Vec3Interval};
@@ -775,7 +779,7 @@ fn near_the_crease(g: &mut Lcg, j: &BranchJoin, extra: [f64; 3], off: f32) -> Op
         return None;
     }
     for _ in 0..40 {
-        let mid = 0.5 * (lo + hi);
+        let mid = lo.midpoint(hi);
         if lead(mid) > 0.0 {
             lo = mid;
         } else {
@@ -980,7 +984,7 @@ fn every_route_adds_the_length_in_a_closed_cleft() {
     let point = |n: &SdfNode, p: Vec3| {
         let v = eval_interval(n, Vec3Interval::from_bounds(p, p));
         assert!(v.hi - v.lo < 1e-4, "{p}: {v:?}");
-        0.5 * (v.lo + v.hi)
+        v.lo.midpoint(v.hi)
     };
     let mut g = Lcg(97);
     let mut seen = [0_u32; 4];

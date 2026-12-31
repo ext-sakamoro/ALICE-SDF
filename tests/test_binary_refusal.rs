@@ -290,7 +290,8 @@ fn a_file_from_before_the_ellipsoid_was_mended_is_refused() {
     assert_eq!(refused, 2 * routes);
 }
 
-/// A refusal by the identifier says what to do about it, in every error type that has one.
+/// A refusal by the identifier says what to do about it, in every error type that has one. The two of the
+/// shader readers stand beside the features they need: `src/compiled/wgsl/gpu_eval.rs`, `tests/test_g8_example_text.rs`.
 #[test]
 fn a_refusal_by_the_identifier_says_what_to_do() {
     let stored = Provenance::new(fewer_fields());
@@ -324,12 +325,6 @@ fn a_refusal_by_the_identifier_says_what_to_do() {
     #[cfg(feature = "codec")]
     said.push(
         alice_sdf::codec_bridge::DecodeError::SemanticsMismatch { stored, expected }.to_string(),
-    );
-    #[cfg(feature = "gpu")]
-    said.push(alice_sdf::compiled::GpuError::SemanticsMismatch { stored, expected }.to_string());
-    #[cfg(feature = "msl")]
-    said.push(
-        alice_sdf::compiled::msl::MslError::SemanticsMismatch { stored, expected }.to_string(),
     );
     assert!(said.len() >= 5, "{} error types", said.len());
     for text in &said {
