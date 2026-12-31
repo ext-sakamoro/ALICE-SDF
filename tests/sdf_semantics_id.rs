@@ -116,6 +116,7 @@ const ROWS_ADDED_AFTER_443238E4: &[&str] = &[
     "profiled_bar_flattening_eased",
     "join_around_least_width_and_swell",
     "twist_stop_no_angle",
+    "ellipsoid_beside_middle_plane",
 ];
 
 /// The alice-det-math functions folded since `443238e4…` (and so in no earlier identifier's fold)

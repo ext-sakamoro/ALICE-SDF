@@ -221,8 +221,8 @@ fn places(seed: u64, lo: f64, hi: f64, on_the_plane: bool) -> Vec<Known> {
     for k in 0..5400usize {
         let turn = k / (AXES.len() * 3 * ORDERS.len());
         let leans = (turn % 4 == 3).then_some(turn / 4 % 3);
-        let e = AXES[k % AXES.len()].map(|v| v * [1.0, 0.037, 250.0][k / 10 % 3]);
-        let order = ORDERS[k / 30 % ORDERS.len()];
+        let e = AXES[k % AXES.len()].map(|v| v * [1.0, 0.037, 250.0][k / AXES.len() % 3]);
+        let order = ORDERS[k / (AXES.len() * 3) % ORDERS.len()];
         let dir = direction(&mut rng, leans);
         let t = 10f64.powf(lo + (hi - lo) * rng.next());
         let t = if on_the_plane { 0.0 } else { t };
@@ -286,7 +286,7 @@ fn beside_the_plane_far_out_the_distance_is_exact() {
             e,
             dir.map(|v| v / l),
             t,
-            ORDERS[k / 10 % ORDERS.len()],
+            ORDERS[k / AXES.len() % ORDERS.len()],
             (rng.next() * 8.0) as u64,
         );
         if !one.lifts && one.off_plane > 0.0 {

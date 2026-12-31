@@ -93,6 +93,11 @@ fn compare(got: &[(&str, String)], golden: &[(&str, &str)]) -> (Vec<String>, Vec
 /// * `infinite_cylinder_r0_*`: radius 0, so the distance is `hypot(x, z)`; `x` and `z` are the
 ///   64 smallest normal values from `2^-126` up, or 64 subnormals (two subnormal operands are
 ///   evaluated in `f64` since 2d01c63f, where the result was `+0` before).
+///
+/// `ellipsoid_beside_middle_plane` is about this crate's own arithmetic: the root search of the exact
+/// ellipsoid close to the plane at right angles to its smallest half axis, on both sides of it. The heights
+/// are that half axis times `2^-3` to `2^-44`, past the `2^-40` below which a place counts as on the plane;
+/// over the inner four places the nearest point leaves the plane, over the outer two it doesn't.
 fn far_scenes() -> Vec<(&'static str, SdfNode, Vec<Vec3>)> {
     let twist = || SdfNode::plane(Vec3::X, 0.0).twist(1.0);
     let heights = |from: i32| -> Vec<Vec3> {
@@ -112,6 +117,24 @@ fn far_scenes() -> Vec<(&'static str, SdfNode, Vec<Vec3>)> {
             .collect()
     };
     let cylinder = || SdfNode::infinite_cylinder(0.0);
+    let beside_the_plane = || -> Vec<Vec3> {
+        let mut pts = Vec::new();
+        for (x, y) in [
+            (0.0, 0.0625),
+            (0.0625, 0.03125),
+            (0.25, 0.0625),
+            (0.375, 0.015625),
+            (0.5, 0.125),
+            (0.75, 0.25),
+        ] {
+            for k in 3..=44u32 {
+                let z = 0.3 / (1u64 << k) as f32;
+                pts.push(Vec3::new(x, y, z));
+                pts.push(Vec3::new(-x, y, -z));
+            }
+        }
+        pts
+    };
     // heightmap displacement across the face ties: an 8x8 map with large neighbour differences,
     // points on each tie plane (|x| = |y|, |y| = |z|, |x| = |z|) and stepped across the band of
     // 1/16 of the dominant component, where the faces are blended (plain arithmetic, no libm)
@@ -137,6 +160,11 @@ fn far_scenes() -> Vec<(&'static str, SdfNode, Vec<Vec3>)> {
         ("twist_plane_from_2_13", twist(), heights(8192)),
         ("infinite_cylinder_r0_normal", cylinder(), tiny(0x0080_0000)),
         ("infinite_cylinder_r0_subnormal", cylinder(), tiny(1)),
+        (
+            "ellipsoid_beside_middle_plane",
+            SdfNode::ellipsoid(0.6, 0.4, 0.3),
+            beside_the_plane(),
+        ),
     ]
 }
 
