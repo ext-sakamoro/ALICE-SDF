@@ -96,7 +96,7 @@ fn compare(got: &[(&str, String)], golden: &[(&str, &str)]) -> (Vec<String>, Vec
 ///
 /// `ellipsoid_beside_middle_plane` is about this crate's own arithmetic: the root search of the exact
 /// ellipsoid close to the plane at right angles to its smallest half axis, on both sides of it. The heights
-/// are that half axis times `2^-3` to `2^-44`, past the `2^-40` below which a place counts as on the plane;
+/// are that half axis times `2^-3` to `2^-44`, past the `2^-40` at and below which a place counts as on the plane;
 /// over the inner four places the nearest point leaves the plane, over the outer two it doesn't.
 fn far_scenes() -> Vec<(&'static str, SdfNode, Vec<Vec3>)> {
     let twist = || SdfNode::plane(Vec3::X, 0.0).twist(1.0);
