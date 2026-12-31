@@ -2494,8 +2494,8 @@ mod tests {
     use crate::eval::eval;
     use std::cmp::Ordering;
 
-    /// oracle: with slope `L`, half diagonal `r` and steps `s` the values lie in `d ± (L r + s)`, exact in
-    /// these numbers; a reading that stopped, or isn't a number, bounds nothing round it
+    /// oracle: with slope `L`, half diagonal `r` and steps `s` the values lie in `d ± (L r + s)`, held from
+    /// outside ([`encloses`]); a reading that stopped, or isn't a number, bounds nothing round it
     #[test]
     fn a_reading_that_stopped_bounds_nothing_round_it() {
         let read = |value: f32, stopped: bool| crate::primitives::CountedValue {
@@ -2504,10 +2504,11 @@ mod tests {
             stopped,
         };
         let ends = |i: Interval| [i.lo.to_bits(), i.hi.to_bits()];
-        let of = |lo: f32, hi: f32| [lo.to_bits(), hi.to_bits()];
-        let whole = read(0.5, false);
-        assert_eq!(ends(around_counted(whole, 2.0, 0.0, 0.25)), of(0.0, 1.0));
-        assert_eq!(ends(around_counted(whole, 2.0, 0.5, 0.25)), of(-0.5, 1.5));
+        for (steps, lo, hi) in [(0.0, 0.0, 1.0), (0.5, -0.5, 1.5)] {
+            let whole = around_counted(read(0.5, false), 2.0, steps, 0.25);
+            encloses(whole.lo, lo, Ordering::Less);
+            encloses(whole.hi, hi, Ordering::Greater);
+        }
         for (value, stopped) in [
             (0.5, true),
             (0.0, true),

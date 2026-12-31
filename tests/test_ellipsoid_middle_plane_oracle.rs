@@ -84,6 +84,7 @@ struct Known {
 fn known(e: [f32; 3], dir: [f64; 3], t: f64, order: [usize; 3], signs: u64) -> Known {
     let e64 = e.map(f64::from);
     let m = e64[2];
+    let least = m * m;
     let mut p = [0.0; 3];
     let mut normal = 0.0;
     let mut lifts = true;
@@ -92,7 +93,7 @@ fn known(e: [f32; 3], dir: [f64; 3], t: f64, order: [usize; 3], signs: u64) -> K
         let c = (e64[i] - m) * (e64[i] + m) / (m * m);
         p[i] = x * (t + c) / (1.0 + c);
         normal += (x / (e64[i] * e64[i])).powi(2);
-        lifts &= i == 2 || e64[i] * p[i] < e64[i] * e64[i] - m * m;
+        lifts &= i == 2 || e64[i] * p[i] < e64[i] * e64[i] - least;
     }
     let mut axes = [0.0; 3];
     let mut place = [0.0; 3];
