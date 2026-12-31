@@ -13,53 +13,63 @@ use glam::Vec3;
 /// loop also stops as soon as the interval no longer shrinks in f32.
 const ELLIPSOID_BISECT_STEPS: u32 = 64;
 
-/// Bisector for `F(s) = Σ (rᵢ zᵢ / (s + rᵢ))² − 1 = 0` on `(s₀, s₁)`
+/// Below this many smallest half axes from the middle plane a point counts as on it: the distance
+/// changes by less than `2⁻⁴⁰` half axes, and the root stays within [`ELLIPSOID_BISECT_STEPS`]
+/// (40 halvings down to it, 24 for the digits of f32).
+const ELLIPSOID_ON_PLANE: f32 = 9.094_947e-13;
+
+/// Bisector for `F(t) = Σ (rᵢ zᵢ / (t + cᵢ))² − 1 = 0` on `(t₀, t₁)`
 /// (Eberly, "Distance from a Point to an Ellipse, an Ellipsoid, or a
 /// Hyperellipsoid", §2.6, in the normalised coordinates `r = (e/e_min)²`,
-/// `z = y/e`).
+/// `z = y/e`, `c = r − 1`).
+///
+/// The root is searched as `t = s + 1`, not as Eberly's `s`: beside the middle
+/// plane `t` is small, and `s = t − 1` keeps none of its digits. `c` is formed
+/// from the difference of the half axes, not as `r − 1`: the shaders mirror this
+/// line by line, and a compiler that regroups sums could join that 1 to `t`.
 #[inline(always)]
-fn ellipsoid_bisector(n: usize, r: [f32; 3], z: [f32; 3], g: f32) -> f32 {
+fn ellipsoid_bisector(n: usize, r: [f32; 3], c: [f32; 3], z: [f32; 3], g: f32) -> f32 {
     let mut nn = [0.0f32; 3];
     let mut norm2 = 0.0f32;
     for i in 0..n {
         nn[i] = r[i] * z[i];
         norm2 += nn[i] * nn[i];
     }
-    let mut s0 = z[n - 1] - 1.0;
-    let mut s1 = if g < 0.0 { 0.0 } else { norm2.sqrt() - 1.0 };
-    let mut s = 0.0f32;
+    let mut t0 = z[n - 1];
+    let mut t1 = if g < 0.0 { 1.0 } else { norm2.sqrt() };
+    let mut t = 0.0f32;
     for _ in 0..ELLIPSOID_BISECT_STEPS {
-        s = f32::midpoint(s0, s1);
-        if s == s0 || s == s1 {
+        t = f32::midpoint(t0, t1);
+        if t == t0 || t == t1 {
             break;
         }
         let mut gs = -1.0f32;
         for i in 0..n {
-            let ratio = nn[i] / (s + r[i]);
+            let ratio = nn[i] / (t + c[i]);
             gs += ratio * ratio;
         }
         if gs > 0.0 {
-            s0 = s;
+            t0 = t;
         } else if gs < 0.0 {
-            s1 = s;
+            t1 = t;
         } else {
             break;
         }
     }
-    s
+    t
 }
 
 /// Squared distance from `y` (first orthant) to the ellipsoid with semi-axes
 /// `e` sorted decreasing, on the first `n` axes (Eberly's
 /// `SqrDistanceSpecial`, recursive in the dimension when the last
-/// coordinate is 0).
+/// coordinate is 0 or too small to matter).
 fn ellipsoid_sqr_distance(n: usize, e: [f32; 3], y: [f32; 3]) -> f32 {
     if n == 1 {
         let d = y[0] - e[0];
         return d * d;
     }
     let last = n - 1;
-    if y[last] > 0.0 {
+    if y[last] / e[last] > ELLIPSOID_ON_PLANE {
         let mut z = [0.0f32; 3];
         let mut g = -1.0f32;
         for i in 0..n {
@@ -70,20 +80,22 @@ fn ellipsoid_sqr_distance(n: usize, e: [f32; 3], y: [f32; 3]) -> f32 {
             return 0.0;
         }
         let mut r = [0.0f32; 3];
+        let mut c = [0.0f32; 3];
         for i in 0..n {
             let q = e[i] / e[last];
             r[i] = q * q;
+            c[i] = (e[i] - e[last]) / e[last] * ((e[i] + e[last]) / e[last]);
         }
-        let sbar = ellipsoid_bisector(n, r, z, g);
+        let tbar = ellipsoid_bisector(n, r, c, z, g);
         let mut d2 = 0.0f32;
         for i in 0..n {
-            let x = r[i] * y[i] / (sbar + r[i]);
+            let x = r[i] * y[i] / (tbar + c[i]);
             let d = x - y[i];
             d2 += d * d;
         }
         return d2;
     }
-    // y[last] == 0: the nearest point may lie off the y[last] = 0 plane
+    // on the plane y[last] = 0: the nearest point may lie off the y[last] = 0 plane
     let mut numer = [0.0f32; 3];
     let mut denom = [0.0f32; 3];
     let mut inside = true;

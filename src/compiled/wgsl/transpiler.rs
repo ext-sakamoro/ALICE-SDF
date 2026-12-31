@@ -2182,28 +2182,30 @@ const HELPER_BEZIER_DISTANCE_2D: &str = r"fn bezier_distance_2d(q: vec2<f32>, p0
 
 /// Exact ellipsoid signed distance (Eberly nearest point; mirrors
 /// `primitives::ellipsoid::sdf_ellipsoid_exact`, dimension reductions unrolled).
-const HELPER_SDF_ELLIPSOID: &str = r"fn _ell_bisect(n: i32, r0: f32, r1: f32, r2: f32, z0: f32, z1: f32, z2: f32, g: f32) -> f32 {
+const HELPER_SDF_ELLIPSOID: &str = r"fn _ell_bisect(n: i32, r0: f32, r1: f32, r2: f32, c0: f32, c1: f32, c2: f32, z0: f32, z1: f32, z2: f32, g: f32) -> f32 {
+    // t = s + 1 of Eberly's s: beside the middle plane s keeps no digit of t; c = r - 1 comes from the
+    // difference of the half axes, so that no regrouping of sums joins the 1 to t again
     let n0 = r0 * z0;
     let n1 = select(0.0, r1 * z1, n > 1);
     let n2 = select(0.0, r2 * z2, n > 2);
     let zl = select(select(z0, z1, n == 2), z2, n == 3);
-    var s0 = zl - 1.0;
-    var s1 = select(sqrt(n0 * n0 + n1 * n1 + n2 * n2) - 1.0, 0.0, g < 0.0);
-    var s = 0.0;
+    var t0 = zl;
+    var t1 = select(sqrt(n0 * n0 + n1 * n1 + n2 * n2), 1.0, g < 0.0);
+    var t = 0.0;
     for (var it = 0; it < 64; it = it + 1) {
-        s = 0.5 * (s0 + s1);
-        if (s == s0 || s == s1) { break; }
+        t = 0.5 * (t0 + t1);
+        if (t == t0 || t == t1) { break; }
         var gs = -1.0;
-        let q0 = n0 / (s + r0);
+        let q0 = n0 / (t + c0);
         gs = gs + q0 * q0;
-        if (n > 1) { let q1 = n1 / (s + r1); gs = gs + q1 * q1; }
-        if (n > 2) { let q2 = n2 / (s + r2); gs = gs + q2 * q2; }
-        if (gs > 0.0) { s0 = s; } else if (gs < 0.0) { s1 = s; } else { break; }
+        if (n > 1) { let q1 = n1 / (t + c1); gs = gs + q1 * q1; }
+        if (n > 2) { let q2 = n2 / (t + c2); gs = gs + q2 * q2; }
+        if (gs > 0.0) { t0 = t; } else if (gs < 0.0) { t1 = t; } else { break; }
     }
-    return s;
+    return t;
 }
 fn _ell_sqr_dist_n(n: i32, e0: f32, e1: f32, e2: f32, y0: f32, y1: f32, y2: f32) -> f32 {
-    // Eberly SqrDistanceSpecial for the first n sorted axes, assuming y[n-1] > 0
+    // Eberly SqrDistanceSpecial for the first n sorted axes, assuming y[n-1] / e[n-1] > 2^-40
     let el = select(select(e0, e1, n == 2), e2, n == 3);
     let z0 = y0 / e0;
     let z1 = select(0.0, y1 / e1, n > 1);
@@ -2213,10 +2215,13 @@ fn _ell_sqr_dist_n(n: i32, e0: f32, e1: f32, e2: f32, y0: f32, y1: f32, y2: f32)
     let r0 = (e0 / el) * (e0 / el);
     let r1 = (e1 / el) * (e1 / el);
     let r2 = (e2 / el) * (e2 / el);
-    let sb = _ell_bisect(n, r0, r1, r2, z0, z1, z2, g);
-    let x0 = r0 * y0 / (sb + r0) - y0;
-    let x1 = select(0.0, r1 * y1 / (sb + r1) - y1, n > 1);
-    let x2 = select(0.0, r2 * y2 / (sb + r2) - y2, n > 2);
+    let c0 = (e0 - el) / el * ((e0 + el) / el);
+    let c1 = (e1 - el) / el * ((e1 + el) / el);
+    let c2 = (e2 - el) / el * ((e2 + el) / el);
+    let tb = _ell_bisect(n, r0, r1, r2, c0, c1, c2, z0, z1, z2, g);
+    let x0 = r0 * y0 / (tb + c0) - y0;
+    let x1 = select(0.0, r1 * y1 / (tb + c1) - y1, n > 1);
+    let x2 = select(0.0, r2 * y2 / (tb + c2) - y2, n > 2);
     return x0 * x0 + x1 * x1 + x2 * x2;
 }
 fn sdf_ellipsoid(p: vec3<f32>, radii: vec3<f32>) -> f32 {
@@ -2226,10 +2231,10 @@ fn sdf_ellipsoid(p: vec3<f32>, radii: vec3<f32>) -> f32 {
     if (e.y < e.z) { let t = e.y; e.y = e.z; e.z = t; let u = y.y; y.y = y.z; y.z = u; }
     if (e.x < e.y) { let t = e.x; e.x = e.y; e.y = t; let u = y.x; y.x = y.y; y.y = u; }
     var d2: f32;
-    if (y.z > 0.0) {
+    if (y.z / e.z > 9.094947e-13) {
         d2 = _ell_sqr_dist_n(3, e.x, e.y, e.z, y.x, y.y, y.z);
     } else {
-        // y.z == 0: nearest point may leave the plane (Eberly reduction)
+        // on the plane y.z = 0: nearest point may leave the plane (Eberly reduction)
         let n0 = e.x * y.x; let n1 = e.y * y.y;
         let d0 = e.x * e.x - e.z * e.z; let d1 = e.y * e.y - e.z * e.z;
         var done = false;
@@ -2244,10 +2249,10 @@ fn sdf_ellipsoid(p: vec3<f32>, radii: vec3<f32>) -> f32 {
             }
         }
         if (!done) {
-            if (y.y > 0.0) {
+            if (y.y / e.y > 9.094947e-13) {
                 d2 = _ell_sqr_dist_n(2, e.x, e.y, e.z, y.x, y.y, 0.0);
             } else {
-                // y.y == 0 too: 2-D reduction with y[1] = 0
+                // on y.y = 0 too: 2-D reduction with y[1] = 0
                 let m0 = e.x * y.x;
                 let q0 = e.x * e.x - e.y * e.y;
                 var done2 = false;

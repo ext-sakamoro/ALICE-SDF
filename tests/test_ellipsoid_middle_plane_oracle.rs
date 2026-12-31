@@ -30,8 +30,10 @@ use glam::Vec3;
 /// Largest error allowed, in units of `2⁻²³ (|p| + e_max)`
 const UNITS: f64 = 16.0;
 
-/// Half axes: nearly a ball, ordinary, flat, long, and three with two or three equal axes
-const AXES: [[f32; 3]; 9] = [
+/// Half axes: a ball but for the last digits, nearly a ball, ordinary, flat, long, and three with two
+/// or three equal axes
+const AXES: [[f32; 3]; 10] = [
+    [1.000_002, 1.000_001, 1.0],
     [1.05, 1.04, 1.0],
     [1.3, 1.1, 1.0],
     [3.0, 2.0, 1.0],
@@ -186,8 +188,8 @@ fn places(seed: u64, lo: f64, hi: f64, on_the_plane: bool) -> Vec<Known> {
     let mut rng = Lcg(seed);
     let mut out = Vec::new();
     for k in 0..5400usize {
-        let e = AXES[k % AXES.len()].map(|v| v * [1.0, 0.037, 250.0][k / 9 % 3]);
-        let order = ORDERS[k / 27 % ORDERS.len()];
+        let e = AXES[k % AXES.len()].map(|v| v * [1.0, 0.037, 250.0][k / 10 % 3]);
+        let order = ORDERS[k / 30 % ORDERS.len()];
         let dir = direction(&mut rng, k);
         let t = 10f64.powf(lo + (hi - lo) * rng.next());
         let t = if on_the_plane { 0.0 } else { t };
@@ -215,7 +217,8 @@ fn beside_the_middle_plane_the_distance_is_exact() {
     }
 }
 
-/// On the plane there is no search: right before and after
+/// On the plane the nearest point follows without a search, unless the half axes are equal but for
+/// their last digits: there the rounding of `e_i² − m²` sends the place to the search in the plane
 #[test]
 fn on_the_middle_plane_the_distance_is_exact() {
     compare("on the plane", &places(11, 0.0, 0.0, true));
@@ -237,7 +240,7 @@ fn beside_the_plane_far_out_the_distance_is_exact() {
             e,
             dir.map(|v| v / l),
             t,
-            ORDERS[k / 9 % ORDERS.len()],
+            ORDERS[k / 10 % ORDERS.len()],
             (rng.next() * 8.0) as u64,
         );
         if !one.lifts && one.off_plane > 0.0 {

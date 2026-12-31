@@ -1851,25 +1851,27 @@ const HELPER_BEZIER_DISTANCE_2D: &str = r"float bezier_distance_2d(vec2 q, vec2 
 
 /// Exact ellipsoid signed distance (Eberly nearest point; mirrors
 /// `primitives::ellipsoid::sdf_ellipsoid_exact`, dimension reductions unrolled).
-const HELPER_SDF_ELLIPSOID: &str = r"float _ell_bisect(int n, float r0, float r1, float r2, float z0, float z1, float z2, float g) {
+const HELPER_SDF_ELLIPSOID: &str = r"float _ell_bisect(int n, float r0, float r1, float r2, float c0, float c1, float c2, float z0, float z1, float z2, float g) {
+    // t = s + 1 of Eberly's s: beside the middle plane s keeps no digit of t; c = r - 1 comes from the
+    // difference of the half axes, so that no regrouping of sums joins the 1 to t again
     ALICE_PRECISE float n0 = r0 * z0;
     ALICE_PRECISE float n1 = (n > 1) ? r1 * z1 : 0.0;
     ALICE_PRECISE float n2 = (n > 2) ? r2 * z2 : 0.0;
     ALICE_PRECISE float zl = (n == 3) ? z2 : ((n == 2) ? z1 : z0);
-    ALICE_PRECISE float s0 = zl - 1.0;
-    ALICE_PRECISE float s1 = (g < 0.0) ? 0.0 : sqrt(n0 * n0 + n1 * n1 + n2 * n2) - 1.0;
-    ALICE_PRECISE float s = 0.0;
+    ALICE_PRECISE float t0 = zl;
+    ALICE_PRECISE float t1 = (g < 0.0) ? 1.0 : sqrt(n0 * n0 + n1 * n1 + n2 * n2);
+    ALICE_PRECISE float t = 0.0;
     for (int it = 0; it < 64; it++) {
-        s = 0.5 * (s0 + s1);
-        if (s == s0 || s == s1) { break; }
+        t = 0.5 * (t0 + t1);
+        if (t == t0 || t == t1) { break; }
         ALICE_PRECISE float gs = -1.0;
-        ALICE_PRECISE float q0 = n0 / (s + r0);
+        ALICE_PRECISE float q0 = n0 / (t + c0);
         gs += q0 * q0;
-        if (n > 1) { ALICE_PRECISE float q1 = n1 / (s + r1); gs += q1 * q1; }
-        if (n > 2) { ALICE_PRECISE float q2 = n2 / (s + r2); gs += q2 * q2; }
-        if (gs > 0.0) { s0 = s; } else if (gs < 0.0) { s1 = s; } else { break; }
+        if (n > 1) { ALICE_PRECISE float q1 = n1 / (t + c1); gs += q1 * q1; }
+        if (n > 2) { ALICE_PRECISE float q2 = n2 / (t + c2); gs += q2 * q2; }
+        if (gs > 0.0) { t0 = t; } else if (gs < 0.0) { t1 = t; } else { break; }
     }
-    return s;
+    return t;
 }
 float _ell_sqr_dist_n(int n, float e0, float e1, float e2, float y0, float y1, float y2) {
     ALICE_PRECISE float el = (n == 3) ? e2 : ((n == 2) ? e1 : e0);
@@ -1881,10 +1883,13 @@ float _ell_sqr_dist_n(int n, float e0, float e1, float e2, float y0, float y1, f
     ALICE_PRECISE float r0 = (e0 / el) * (e0 / el);
     ALICE_PRECISE float r1 = (e1 / el) * (e1 / el);
     ALICE_PRECISE float r2 = (e2 / el) * (e2 / el);
-    ALICE_PRECISE float sb = _ell_bisect(n, r0, r1, r2, z0, z1, z2, g);
-    ALICE_PRECISE float x0 = r0 * y0 / (sb + r0) - y0;
-    ALICE_PRECISE float x1 = (n > 1) ? r1 * y1 / (sb + r1) - y1 : 0.0;
-    ALICE_PRECISE float x2 = (n > 2) ? r2 * y2 / (sb + r2) - y2 : 0.0;
+    ALICE_PRECISE float c0 = (e0 - el) / el * ((e0 + el) / el);
+    ALICE_PRECISE float c1 = (e1 - el) / el * ((e1 + el) / el);
+    ALICE_PRECISE float c2 = (e2 - el) / el * ((e2 + el) / el);
+    ALICE_PRECISE float tb = _ell_bisect(n, r0, r1, r2, c0, c1, c2, z0, z1, z2, g);
+    ALICE_PRECISE float x0 = r0 * y0 / (tb + c0) - y0;
+    ALICE_PRECISE float x1 = (n > 1) ? r1 * y1 / (tb + c1) - y1 : 0.0;
+    ALICE_PRECISE float x2 = (n > 2) ? r2 * y2 / (tb + c2) - y2 : 0.0;
     ALICE_PRECISE float alice_r = x0 * x0 + x1 * x1 + x2 * x2;
     return alice_r;
 }
@@ -1895,7 +1900,7 @@ float sdf_ellipsoid(vec3 p, vec3 radii) {
     if (e.y < e.z) { ALICE_PRECISE float t = e.y; e.y = e.z; e.z = t; ALICE_PRECISE float u = y.y; y.y = y.z; y.z = u; }
     if (e.x < e.y) { ALICE_PRECISE float t = e.x; e.x = e.y; e.y = t; ALICE_PRECISE float u = y.x; y.x = y.y; y.y = u; }
     ALICE_PRECISE float d2 = 0.0;
-    if (y.z > 0.0) {
+    if (y.z / e.z > 9.094947e-13) {
         d2 = _ell_sqr_dist_n(3, e.x, e.y, e.z, y.x, y.y, y.z);
     } else {
         ALICE_PRECISE float n0 = e.x * y.x; ALICE_PRECISE float n1 = e.y * y.y;
@@ -1911,7 +1916,7 @@ float sdf_ellipsoid(vec3 p, vec3 radii) {
             }
         }
         if (!done) {
-            if (y.y > 0.0) {
+            if (y.y / e.y > 9.094947e-13) {
                 d2 = _ell_sqr_dist_n(2, e.x, e.y, e.z, y.x, y.y, 0.0);
             } else {
                 ALICE_PRECISE float m0 = e.x * y.x;
