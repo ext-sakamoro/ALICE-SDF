@@ -53,7 +53,9 @@
 //! `2²⁴` patches for one place it stops. The value there is a bound, not the distance: it is never larger in size
 //! than the true value and never has the wrong sign, and it is 0 where the sign isn't known. [`BentSectionStack::eval_counted`]
 //! says when that happened. A 0 reads as skin, so a ray or a collision stops there; an offset or a shell put on
-//! such a value can make skin where there is none. The number stands at least three times over the largest count
+//! such a value can make skin where there is none. The interval of a box says everything where its middle stopped,
+//! but not through `SdfNode::GridWarp` and `SdfNode::BellPull`, which work out theirs from one value of the whole
+//! tree below them: there it can be too narrow. The number stands at least three times over the largest count
 //! over the recorded bodies.
 //!
 //! Author: Moroya Sakamoto

@@ -38,8 +38,8 @@
 //!
 //! The list of open patches stays short: one entry for each halving on the way down, at most 50 up and 47 round, of
 //! 48 bytes each. With the list of boxes and the room a growing list keeps spare, one place holds under 16 KiB. How
-//! many patches are looked at follows from how much skin is equally near, some
-//! millions on the axis of a round body. `nearest` takes the most it may look at, over all pieces together, and
+//! many patches are looked at follows from how much skin is equally near: some hundreds at most places, some
+//! thousands on the axis of a round body. `nearest` takes the most it may look at, over all pieces together, and
 //! says when it stopped there. Nothing else depends on that number: below it every bit is the same.
 //!
 //! Author: Moroya Sakamoto

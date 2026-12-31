@@ -870,19 +870,7 @@ pub fn eval_interval(node: &SdfNode, bounds: Vec3Interval) -> Interval {
         SdfNode::ProfiledBar(bar) => ia_lipschitz(node, bounds, bar.slope()),
         SdfNode::BentSectionStack(stack) => {
             let (c, rho) = centre_and_half_diag(bounds);
-            let read = stack.eval_counted(c);
-            if read.stopped || !read.value.is_finite() {
-                // a bound at the middle says nothing about the values round it
-                return Interval::EVERYTHING;
-            }
-            let (d, l) = (read.value, stack.slope());
-            let near = Interval::new(l * -rho + d, l * rho + d);
-            let steps = stack.steps();
-            if steps > 0.0 {
-                Interval::new(near.lo - steps, near.hi + steps)
-            } else {
-                near
-            }
+            around_counted(stack.eval_counted(c), stack.slope(), stack.steps(), rho)
         }
         SdfNode::JoinAround { a, b, join } => {
             join.over(eval_interval(a, bounds), eval_interval(b, bounds), bounds)
@@ -1196,7 +1184,8 @@ pub fn eval_interval(node: &SdfNode, bounds: Vec3Interval) -> Interval {
         }
         // Grid warp: the node is `eval_lipschitz(node)`-Lipschitz everywhere (the warp's computed
         // bound divides the child, the outside extension is 1-Lipschitz), so the box's values lie
-        // within the centre's value ± L · half-diagonal.
+        // within the centre's value ± L · half-diagonal. That one value doesn't say whether a stack of bent
+        // sections below stopped at its limit there; if it did, the interval is too narrow.
         SdfNode::GridWarp { .. } | SdfNode::BellPull { .. } => {
             let c = Vec3::new(
                 bounds.x.lo.midpoint(bounds.x.hi),
@@ -1594,6 +1583,26 @@ pub fn eval_interval(node: &SdfNode, bounds: Vec3Interval) -> Interval {
 
         #[allow(unreachable_patterns)]
         _ => Interval::EVERYTHING,
+    }
+}
+
+/// The values within `rho` of a place read as `read`, for a slope of at most `slope` and `steps` past the rims.
+///
+/// A reading that stopped at its limit is a bound of the value there and says nothing about the values round it.
+fn around_counted(
+    read: crate::primitives::CountedValue,
+    slope: f32,
+    steps: f32,
+    rho: f32,
+) -> Interval {
+    if read.stopped || !read.value.is_finite() {
+        return Interval::EVERYTHING;
+    }
+    let near = Interval::new(slope * -rho + read.value, slope * rho + read.value);
+    if steps > 0.0 {
+        Interval::new(near.lo - steps, near.hi + steps)
+    } else {
+        near
     }
 }
 
@@ -2484,6 +2493,34 @@ mod tests {
     use super::*;
     use crate::eval::eval;
     use std::cmp::Ordering;
+
+    /// oracle: with slope `L`, half diagonal `r` and steps `s` the values lie in `d ± (L r + s)`, exact in
+    /// these numbers; a reading that stopped, or isn't a number, bounds nothing round it
+    #[test]
+    fn a_reading_that_stopped_bounds_nothing_round_it() {
+        let read = |value: f32, stopped: bool| crate::primitives::CountedValue {
+            value,
+            patches: 1,
+            stopped,
+        };
+        let ends = |i: Interval| [i.lo.to_bits(), i.hi.to_bits()];
+        let of = |lo: f32, hi: f32| [lo.to_bits(), hi.to_bits()];
+        let whole = read(0.5, false);
+        assert_eq!(ends(around_counted(whole, 2.0, 0.0, 0.25)), of(0.0, 1.0));
+        assert_eq!(ends(around_counted(whole, 2.0, 0.5, 0.25)), of(-0.5, 1.5));
+        for (value, stopped) in [
+            (0.5, true),
+            (0.0, true),
+            (f32::INFINITY, false),
+            (f32::NAN, false),
+        ] {
+            assert_eq!(
+                ends(around_counted(read(value, stopped), 2.0, 0.5, 0.25)),
+                ends(Interval::EVERYTHING),
+                "{value}, stopped: {stopped}"
+            );
+        }
+    }
 
     /// Verify that scalar eval at sampled points falls within interval bounds
     fn check(node: &SdfNode, min: Vec3, max: Vec3, n: usize) {
