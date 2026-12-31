@@ -366,11 +366,13 @@ pub const SDF_SEMANTICS_ID: [u8; 32] =
 
 /// Earlier identifiers whose distances this build still computes to the same bits, newest first
 ///
-/// `443238e4…` (after the repeat_finite fix, before the cubic kernel and the quadratic one with a
-/// soft end): the two kernels only added six golden rows, and four functions of `alice-det-math`
-/// the crate calls (`acos64`, `hypot64`, `powf64`, `sin_cos64`) joined the fold; every row of that
-/// build has the same bits here (`tests/sdf_semantics_id.rs` `the_443238e4_rows_are_unchanged`).
-/// None before it: the repeat_finite fix (a finite repetition clamps its cell index to
+/// Empty: the root search of the exact ellipsoid is mended close to the plane at right angles to its
+/// smallest half axis, so an ellipsoid has other bits there than under `443238e4…` (after the
+/// repeat_finite fix) and every identifier before it, and an identifier says nothing about which nodes
+/// the stored data came from. `tests/sdf_semantics_id.rs`
+/// `the_443238e4_identifier_was_these_rows_and_is_refused` folds it from this build's table,
+/// `tests/test_ellipsoid_middle_plane_oracle.rs` shows the values that changed.
+/// None before it either: the repeat_finite fix (a finite repetition clamps its cell index to
 /// ±floor(count/2), so an odd count draws whole copies only) moved the three repeat_finite golden
 /// rows, which every earlier build holds. `d7389231…` (after the cell repetition), `db7ff4a4…`
 /// (after the bell pull) and `dca9b092…` (after the heightmap face blend) read as a mismatch;
@@ -386,9 +388,7 @@ pub const SDF_SEMANTICS_ID: [u8; 32] =
 /// 39507d1b), `151079595…` (0.5.1, 7.0.0) and the det-math identifiers 6.0 / 6.1 exposed
 /// (`85e08846…`, `135c407d…`) read as a mismatch; `tests/sdf_semantics_id.rs` shows which golden
 /// windows moved.
-pub const PREVIOUS_SDF_SEMANTICS_IDS: &[[u8; 32]] = &[hex32(
-    "443238e4a561285522719dad6a7cec11e988f39406108593c375cd5762cb133d",
-)];
+pub const PREVIOUS_SDF_SEMANTICS_IDS: &[[u8; 32]] = &[];
 
 /// Whether a stored identifier names what this build computes
 ///

@@ -155,33 +155,6 @@ fn asdf_json_with_an_earlier_published_identifier_is_refused_and_judged_previous
     );
 }
 
-/// A text stored under an earlier identifier this build reproduces is read on every text route, to the same tree
-#[test]
-fn asdf_json_under_a_reproduced_earlier_identifier_still_loads() {
-    let same = |t: &SdfTree| serde_json::to_string(t).unwrap();
-    let mut read = 0;
-    for id in alice_sdf::PREVIOUS_SDF_SEMANTICS_IDS {
-        let stored = Provenance::new(*id);
-        let json = io::to_json_string_with_provenance(&tree(), &stored).unwrap();
-        let path = temp("previous.asdf.json");
-        io::save_asdf_json_with_provenance(&tree(), &path, &stored).unwrap();
-        for back in [io::from_json_string(&json), io::load_asdf_json(&path)] {
-            assert_eq!(same(&back.unwrap()), same(&tree()));
-            read += 1;
-        }
-        for (back, semantics) in [
-            io::from_json_string_unverified(&json).unwrap().into_parts(),
-            io::load_asdf_json_unverified(&path).unwrap().into_parts(),
-            validate_sdf_json(&json).unwrap().into_parts(),
-        ] {
-            assert_eq!(semantics, StoredSemantics::VerifiedPrevious(stored));
-            assert_eq!(same(&back), same(&tree()));
-            read += 1;
-        }
-    }
-    assert!(read >= 5, "{read} texts read");
-}
-
 #[test]
 fn asdf_json_with_a_malformed_identifier_is_an_error() {
     let mut value: serde_json::Value =

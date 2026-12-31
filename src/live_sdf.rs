@@ -84,7 +84,11 @@
 //! that names the arithmetic they were stepped under; the same rule as the
 //! header of an `alice-physics` world snapshot), a version 2 payload, which
 //! carries no Physics identifier, and a version 1 payload, which carries
-//! neither.
+//! neither. A refused identifier is answered with
+//! [`StateError::SemanticsMismatch`], which names the stored and the expected
+//! one, and not with [`StateError::InvalidValue`], which is a broken payload:
+//! run the scene again from its start with this version and take the snapshot
+//! again, or restore it with the version that wrote it.
 //!
 //! Author: Moroya Sakamoto
 
@@ -801,19 +805,34 @@ impl<'a> Reader<'a> {
 type DecodedState<'a> = (Vec<Crater>, Vec<(u32, &'a [u8])>);
 
 fn decode_state(bytes: &[u8]) -> Result<DecodedState<'_>, StateError> {
+    decode_state_against(bytes, crate::PREVIOUS_SDF_SEMANTICS_IDS)
+}
+
+/// [`decode_state`] against the earlier SDF identifiers `previous` instead of the crate's list, so that
+/// restoring from a listed one stays tested while the list is empty
+fn decode_state_against<'a>(
+    bytes: &'a [u8],
+    previous: &[[u8; 32]],
+) -> Result<DecodedState<'a>, StateError> {
     let mut r = Reader::new(bytes);
     if r.u32()? != STATE_VERSION {
         return Err(StateError::InvalidValue);
     }
     let mut id = [0u8; 32];
     id.copy_from_slice(r.take(32)?);
-    if !crate::check_sdf_semantics(&id).is_reproducible() {
-        return Err(StateError::InvalidValue);
+    if !crate::semantics::check_sdf_semantics_against(&id, previous).is_reproducible() {
+        return Err(StateError::SemanticsMismatch {
+            stored: id,
+            expected: crate::SDF_SEMANTICS_ID,
+        });
     }
     let mut physics = [0u8; 32];
     physics.copy_from_slice(r.take(32)?);
     if physics != PHYSICS_SEMANTICS_ID && !PREVIOUS_PHYSICS_SEMANTICS_IDS.contains(&physics) {
-        return Err(StateError::InvalidValue);
+        return Err(StateError::SemanticsMismatch {
+            stored: physics,
+            expected: PHYSICS_SEMANTICS_ID,
+        });
     }
     let n = r.u64()?;
     let mut craters = Vec::new();
@@ -1502,6 +1521,31 @@ mod tests {
         let want = [contact(3, 7, 30), contact(1, 5, 20)];
         assert_eq!(got, want);
         assert!(fastest_per_body([]).is_empty());
+    }
+
+    /// A state under an earlier identifier is read exactly where that identifier is listed, to what the
+    /// same state says under this build's own
+    #[test]
+    fn a_state_under_a_listed_earlier_identifier_is_read() {
+        let live = LiveSdf::new(SdfNode::sphere(1.0));
+        live.subtract_sphere(Vec3::X, 0.25).expect("a crater");
+        let mut own = Vec::new();
+        live.write_state(&mut own);
+        let earlier = [0x6e; 32];
+        assert!(!crate::PREVIOUS_SDF_SEMANTICS_IDS.contains(&earlier));
+        let mut old = own.clone();
+        old[4..36].copy_from_slice(&earlier);
+        let want = decode_state_against(&own, &[]).expect("this build's own state");
+        assert_eq!(want.0.len(), 1, "one crater to compare");
+        assert_eq!(decode_state_against(&old, &[earlier]), Ok(want));
+        let refusal = StateError::SemanticsMismatch {
+            stored: earlier,
+            expected: crate::SDF_SEMANTICS_ID,
+        };
+        for previous in [&[][..], &[[0x5a; 32]][..]] {
+            assert_eq!(decode_state_against(&old, previous), Err(refusal));
+        }
+        assert_eq!(decode_state(&old), Err(refusal));
     }
 
     #[test]

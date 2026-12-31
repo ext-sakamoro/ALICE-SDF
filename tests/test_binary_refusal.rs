@@ -204,7 +204,6 @@ fn a_text_is_refused_by_its_identifier_before_its_tree_is_read() {
 #[test]
 fn the_identifier_with_fewer_fields_is_not_an_accepted_one() {
     assert_ne!(SDF_SEMANTICS_ID, fewer_fields());
-    assert!(!PREVIOUS_SDF_SEMANTICS_IDS.is_empty());
     assert!(!PREVIOUS_SDF_SEMANTICS_IDS.contains(&fewer_fields()));
 }
 

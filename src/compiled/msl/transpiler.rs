@@ -69,7 +69,8 @@ impl core::fmt::Display for MslError {
             Self::NoEntryPoint => write!(f, "no entry point in the WGSL module"),
             Self::SemanticsMismatch { stored, expected } => write!(
                 f,
-                "WGSL: semantics identifier mismatch: stored {stored}, expected {expected}"
+                "WGSL: semantics identifier mismatch: stored {stored}, expected {expected}; {}",
+                crate::provenance::REBUILD
             ),
             Self::Unpinned => write!(
                 f,

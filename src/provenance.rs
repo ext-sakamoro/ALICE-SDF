@@ -604,7 +604,7 @@ pub enum ProvenanceError {
     Unreadable(String),
     /// The stored meaning identifier is neither the one of the expected identifier nor of an
     /// earlier one
-    #[error("{MEANING_KEY} mismatch for {form:?} version {version}: stored {stored}, expected {expected}")]
+    #[error("{MEANING_KEY} mismatch for {form:?} version {version}: stored {stored}, expected {expected}; {REBUILD}")]
     MeaningMismatch {
         /// The form the identifier was read from
         form: StoredForm,
@@ -616,7 +616,7 @@ pub enum ProvenanceError {
         expected: String,
     },
     /// The stored identifier is not the expected one
-    #[error("{KEY} mismatch: stored {stored}, expected {expected}")]
+    #[error("{KEY} mismatch: stored {stored}, expected {expected}; {REBUILD}")]
     Mismatch {
         /// The identifier in the file
         stored: Provenance,
@@ -1334,6 +1334,12 @@ pub(crate) fn sdf_load_verdict(
         crate::PREVIOUS_SDF_SEMANTICS_IDS,
     )
 }
+
+/// What a refusal by the identifier tells the reader to do: the values of a stored form belong to the
+/// build that wrote it, so no reader can turn them into this build's. It fits data from an older and
+/// from a newer build, which an identifier doesn't tell apart
+pub(crate) const REBUILD: &str = "build it again from its source with this version and save it \
+                                  again, or read it with the version that wrote it";
 
 /// [`sdf_load_verdict`] against the earlier identifiers `previous` instead of G6's list, so the
 /// mapping of a reproduced earlier identifier stays tested while the list is empty

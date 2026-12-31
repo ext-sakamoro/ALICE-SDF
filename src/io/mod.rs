@@ -125,8 +125,9 @@ pub enum IoError {
 
     /// A stored meaning identifier that is neither this crate's nor one of an earlier identifier
     #[error(
-        "{format}: {}: stored {stored}, expected {expected} ({form:?} version {version})",
-        crate::provenance::MEANING_KEY
+        "{format}: {}: stored {stored}, expected {expected} ({form:?} version {version}); {}",
+        crate::provenance::MEANING_KEY,
+        crate::provenance::REBUILD
     )]
     MeaningMismatch {
         /// The format read
@@ -141,8 +142,11 @@ pub enum IoError {
         expected: String,
     },
     /// The file carries a semantics identifier that is neither this crate's nor one it still
-    /// reproduces (see [`crate::provenance`])
-    #[error("{format}: semantics identifier mismatch: stored {stored}, expected {expected}")]
+    /// reproduces (see [`crate::provenance`]): build the data again from its source and save it again
+    #[error(
+        "{format}: semantics identifier mismatch: stored {stored}, expected {expected}; {}",
+        crate::provenance::REBUILD
+    )]
     SemanticsMismatch {
         /// The format read
         format: &'static str,

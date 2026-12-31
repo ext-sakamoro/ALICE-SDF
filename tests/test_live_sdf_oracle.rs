@@ -644,6 +644,26 @@ fn a_snapshot_payload_carries_the_semantics_identifier() {
     assert_eq!(payload[36..68], alice_physics::PHYSICS_SEMANTICS_ID);
 }
 
+fn identifier_at(payload: &[u8], at: usize) -> [u8; 32] {
+    payload[at..at + 32].try_into().expect("32 bytes")
+}
+
+/// The refusal of the SDF identifier `payload` carries, naming it and this build's
+fn other_sdf(payload: &[u8]) -> StateError {
+    StateError::SemanticsMismatch {
+        stored: identifier_at(payload, 4),
+        expected: alice_sdf::SDF_SEMANTICS_ID,
+    }
+}
+
+/// The refusal of the Physics identifier `payload` carries, naming it and this build's
+fn other_physics(payload: &[u8]) -> StateError {
+    StateError::SemanticsMismatch {
+        stored: identifier_at(payload, 36),
+        expected: alice_physics::PHYSICS_SEMANTICS_ID,
+    }
+}
+
 #[test]
 fn a_payload_under_other_physics_semantics_is_refused() {
     let (_, payload) = stepped_payload();
@@ -654,7 +674,7 @@ fn a_payload_under_other_physics_semantics_is_refused() {
         other[i] ^= 0x01;
         assert_eq!(
             b.check_state(&other),
-            Err(StateError::InvalidValue),
+            Err(other_physics(&other)),
             "Physics identifier byte {}",
             i - 36
         );
@@ -708,7 +728,7 @@ fn a_payload_under_a_previous_physics_identifier_restores_bit_for_bit() {
         stale[36..68].copy_from_slice(&id);
         assert_eq!(
             target().check_state(&stale),
-            Err(StateError::InvalidValue),
+            Err(other_physics(&stale)),
             "{dropped} is not a previous identifier of alice-physics"
         );
         refused += 1;
@@ -746,7 +766,7 @@ fn a_payload_under_other_semantics_is_refused() {
         other[i] ^= 0x01;
         assert_eq!(
             b.check_state(&other),
-            Err(StateError::InvalidValue),
+            Err(other_sdf(&other)),
             "identifier byte {}",
             i - 4
         );
@@ -779,12 +799,13 @@ fn a_version_1_payload_is_refused() {
 }
 
 #[test]
-fn a_payload_under_an_earlier_sdf_identifier_is_refused_and_a_listed_one_restores() {
-    let (a, payload) = stepped_payload();
-    // the identifiers earlier releases stamped, which this build no longer reproduces (0.5.2 at
-    // 39507d1b, 0.5.1 by 7.0.0, the det-math identifiers 6.0 / 6.1 exposed): refused
+fn a_payload_under_an_earlier_sdf_identifier_is_refused() {
+    let (_, payload) = stepped_payload();
+    // the identifiers earlier builds stamped, which this build no longer reproduces (443238e4…
+    // before the ellipsoid was mended, alice-det-math 0.5.2 at 39507d1b, 0.5.1 by 7.0.0, the det-math identifiers 6.0 / 6.1 exposed): refused
     let mut refused = 0;
     for dropped in [
+        "443238e4a561285522719dad6a7cec11e988f39406108593c375cd5762cb133d",
         "6e98f0bed3f8691ca470ae2fe2c404c893856a3e3f6a9cda9d67528ae8074b37",
         "151079595c1e8d8fc661909bac7ea0dde0ba5a8b3ef500019d01c6af64defb69",
         "85e0884623b154a3b2b264374907b6cbac09307ca3f9a08339e48c567d3cb315",
@@ -798,26 +819,14 @@ fn a_payload_under_an_earlier_sdf_identifier_is_refused_and_a_listed_one_restore
         stale[4..36].copy_from_slice(&id);
         assert_eq!(
             target().check_state(&stale),
-            Err(StateError::InvalidValue),
+            Err(other_sdf(&stale)),
             "{dropped} is not a previous identifier of alice-sdf"
         );
         refused += 1;
     }
-    assert_eq!(refused, 4);
-    // every listed earlier identifier restores bit for bit
-    for id in alice_sdf::PREVIOUS_SDF_SEMANTICS_IDS {
-        let mut previous = payload.clone();
-        previous[4..36].copy_from_slice(id);
-        let mut b = target();
-        assert_eq!(b.check_state(&previous), Ok(()));
-        b.read_state(&previous);
-        let mut compared = 0;
-        for p in sample_points() {
-            assert_eq!(a.eval(p).to_bits(), b.eval(p).to_bits(), "at {p}");
-            compared += 1;
-        }
-        assert!(compared > 0);
-    }
+    assert_eq!(refused, 5);
+    // a listed one is read: `a_state_under_a_listed_earlier_identifier_is_read` in src/live_sdf.rs,
+    // against a list of its own, since the crate's is empty
 }
 
 /// FNV-1a 64 over everything before the trailing 8 bytes, the checksum
@@ -871,19 +880,20 @@ fn a_world_restore_refuses_the_shape_under_other_semantics() {
     // modifiers ran under (offset 36) are each refused inside the world's
     // blob, whose own header still names this build's Physics identifier.
     let mut refused = 0;
-    for offset in [4, 36] {
+    for (offset, error) in [
+        (4, other_sdf as fn(&[u8]) -> StateError),
+        (36, other_physics),
+    ] {
         let mut changed = blob.clone();
         changed[at[0] + offset] ^= 0x01;
+        let error = error(&changed[at[0]..]);
         let changed = reseal(changed);
         let fresh_live = LiveSdf::new(slab());
         fresh_live.add_modifier(erosion());
         let mut fresh = world_with(&fresh_live, true, 4);
         assert_eq!(
             fresh.restore_world(&changed),
-            Err(WorldSnapshotError::ParticipantState {
-                index: 0,
-                error: StateError::InvalidValue,
-            }),
+            Err(WorldSnapshotError::ParticipantState { index: 0, error }),
             "identifier at payload offset {offset}"
         );
         assert_eq!(

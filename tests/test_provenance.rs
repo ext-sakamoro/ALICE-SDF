@@ -58,9 +58,9 @@ fn caller_id() -> Provenance {
 const EARLIER: [u8; 32] =
     id_from_hex(b"6e98f0bed3f8691ca470ae2fe2c404c893856a3e3f6a9cda9d67528ae8074b37");
 
-/// The identifier before the cubic kernel and the quadratic one with a soft end (`443238e4…`):
-/// only golden rows were added after it, so the loaders read what it stamped
-const KEPT: [u8; 32] =
+/// The identifier before the ellipsoid's root search was mended (`443238e4…`): an ellipsoid has other
+/// values beside its middle plane now, so the loaders refuse what it stamped
+const BEFORE_THE_ELLIPSOID: [u8; 32] =
     id_from_hex(b"443238e4a561285522719dad6a7cec11e988f39406108593c375cd5762cb133d");
 
 const fn id_from_hex(hex: &[u8; 64]) -> [u8; 32] {
@@ -1014,24 +1014,26 @@ fn asdf_loaders_check_the_identifier() {
     std::fs::remove_file(&path).ok();
 }
 
-/// A tree stored under `443238e4…`, the one earlier identifier this build reproduces, still loads,
-/// through both loaders, to the same tree
+/// A tree stored under `443238e4…` is refused by both loaders, naming both identifiers
 #[test]
-fn an_asdf_stored_under_the_previous_identifier_still_loads() {
+fn an_asdf_stored_before_the_ellipsoid_was_mended_is_refused() {
     let tree = SdfTree::new(SdfNode::sphere(1.0).smooth_union(SdfNode::box3d(1.0, 2.0, 0.5), 0.25));
-    assert_eq!(alice_sdf::PREVIOUS_SDF_SEMANTICS_IDS, &[KEPT]);
-    let path = temp("previous.asdf");
-    io::save_asdf_with_provenance(&tree, &path, &Provenance::new(KEPT)).unwrap();
+    let old = Provenance::new(BEFORE_THE_ELLIPSOID);
+    let path = temp("before_the_ellipsoid.asdf");
+    io::save_asdf_with_provenance(&tree, &path, &old).unwrap();
     // bytes 16..48 of the header are the identifier
-    assert_eq!(std::fs::read(&path).unwrap()[16..48], KEPT);
-    let text = |t: &SdfTree| serde_json::to_string(t).unwrap();
-    assert_eq!(text(&io::load_asdf(&path).unwrap()), text(&tree));
-    let (back, semantics) = io::load_asdf_unverified(&path).unwrap().into_parts();
-    assert_eq!(
-        semantics,
-        StoredSemantics::VerifiedPrevious(Provenance::new(KEPT))
-    );
-    assert_eq!(text(&back), text(&tree));
+    assert_eq!(std::fs::read(&path).unwrap()[16..48], BEFORE_THE_ELLIPSOID);
+    for result in [
+        io::load_asdf(&path).map(|_| ()),
+        io::load_asdf_unverified(&path).map(|_| ()),
+    ] {
+        match result {
+            Err(io::IoError::SemanticsMismatch {
+                stored, expected, ..
+            }) => assert_eq!((stored, expected), (old, Provenance::sdf())),
+            other => panic!("the file was not refused: {other:?}"),
+        }
+    }
     std::fs::remove_file(&path).ok();
 }
 
@@ -3446,8 +3448,7 @@ fn alembic_without_identifier_is_missing_and_a_malformed_archive_unreadable() {
 //   heightmap_stamped_443238e4.png
 //                          95b00f67ee9e31086ace7bf2119b3937780dfb9ac75c56e32b3f4b2b73375e3a
 //                          the same written by the build whose identifier was 443238e4… (before
-//                          the cubic kernel and the quadratic one with a soft end), read as
-//                          VerifiedPrevious: only golden rows were added
+//                          the ellipsoid was mended beside its middle plane), refused
 //   heightmap_stamped_d7389231.png
 //                          326570f12b9b9763e85ab9e0950ef00e287a998ea59b3c428b6d5fc2874aeefd
 //                          the same written by the build whose identifier was d7389231… (before
@@ -3613,30 +3614,20 @@ fn heightmap_images_carry_and_check_the_identifier() {
     std::fs::remove_file(&path).ok();
     assert_eq!(pinned.heights, back.heights);
 
-    // the same image written under 443238e4… (before the cubic kernel and the quadratic one with a
-    // soft end) reads as VerifiedPrevious, to the same heights: only golden rows were added
-    assert_eq!(alice_sdf::PREVIOUS_SDF_SEMANTICS_IDS, &[KEPT]);
-    let kept = std::fs::read(fixture("heightmap_stamped_443238e4.png")).unwrap();
-    assert!(provenance::from_bytes(&kept)
-        .unwrap()
-        .is_written_under(&Provenance::new(KEPT)));
-    let (kept_hm, kept_status) = Heightmap::from_image_bytes(&kept, &cfg)
-        .unwrap()
-        .into_parts();
-    assert_eq!(
-        kept_status,
-        StoredSemantics::VerifiedPrevious(Provenance::new(KEPT))
-    );
-    assert_eq!(kept_hm.heights, back.heights);
-
-    // the same image written under the identifiers before that is refused, naming the identifier it
-    // carries: the repeat_finite fix moved three golden rows, so none of them names this build's
-    // bits (d7389231… after the cell repetition, db7ff4a4… after the bell pull, dca9b092… after
+    // the same image written under an earlier identifier is refused, naming the identifier it
+    // carries: an ellipsoid has other values beside its middle plane than under 443238e4…, and the
+    // repeat_finite fix moved three golden rows before that, so none of them names this build's
+    // bits (443238e4… after the repeat_finite fix, d7389231… after the cell repetition, db7ff4a4… after the bell pull, dca9b092… after
     // the heightmap face blend, d2d2f0df… after the smooth blends, 72277bd6… before them, 0f6ffc20… before the lofts
     // and section stacks, 0f6c58d0… with alice-det-math folded whole, ad04549c… before the grid
     // warp and pose rows)
+    assert!(alice_sdf::PREVIOUS_SDF_SEMANTICS_IDS.is_empty());
     let mut refused = 0;
     for (file, hex) in [
+        (
+            "heightmap_stamped_443238e4.png",
+            "443238e4a561285522719dad6a7cec11e988f39406108593c375cd5762cb133d",
+        ),
         (
             "heightmap_stamped_d7389231.png",
             "d7389231c17a0dade9a46c5610ed9911ab97b725dfdbc0d8b9d33c3e2113974c",
@@ -3685,7 +3676,7 @@ fn heightmap_images_carry_and_check_the_identifier() {
         );
         refused += 1;
     }
-    assert_eq!(refused, 8);
+    assert_eq!(refused, 9);
 
     // an earlier identifier this build no longer reproduces is refused (the shared judge given
     // it reads it as VerifiedPrevious); another is refused, naming both

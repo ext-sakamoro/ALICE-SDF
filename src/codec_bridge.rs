@@ -649,9 +649,10 @@ impl std::fmt::Display for DecodeError {
             }
             Self::SemanticsMismatch { stored, expected } => write!(
                 f,
-                "encoded SDF volume: semantics identifier mismatch: stored {}, expected {}",
+                "encoded SDF volume: semantics identifier mismatch: stored {}, expected {}; {}",
                 stored.hex(),
-                expected.hex()
+                expected.hex(),
+                crate::provenance::REBUILD
             ),
             Self::Unpinned => write!(
                 f,

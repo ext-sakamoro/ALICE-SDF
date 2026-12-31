@@ -214,7 +214,10 @@ pub enum GpuError {
 
     /// The shader text carries another semantics identifier in its leading `//` block (see
     /// [`crate::provenance`]): it was transpiled under another arithmetic
-    #[error("shader text: semantics identifier mismatch: stored {stored}, expected {expected}")]
+    #[error(
+        "shader text: semantics identifier mismatch: stored {stored}, expected {expected}; {}",
+        crate::provenance::REBUILD
+    )]
     SemanticsMismatch {
         /// The identifier in the text
         stored: crate::provenance::Provenance,

@@ -105,9 +105,10 @@ impl core::fmt::Display for CodecError {
             Self::VarintOverflow => write!(f, "codec: varint decode overflow"),
             Self::SemanticsMismatch { stored, expected } => write!(
                 f,
-                "codec: semantics identifier mismatch: stored {}, expected {}",
+                "codec: semantics identifier mismatch: stored {}, expected {}; {}",
                 stored.hex(),
-                expected.hex()
+                expected.hex(),
+                crate::provenance::REBUILD
             ),
             Self::Unpinned => write!(
                 f,
