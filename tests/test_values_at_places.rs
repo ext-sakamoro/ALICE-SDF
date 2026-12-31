@@ -116,6 +116,57 @@ fn every_value_keeps_its_bits() {
     assert!(compared > 0, "nothing compared");
 }
 
+/// The largest number of patches a stack of sections looks at for one place, over the recorded scenes and a net of
+/// places round each: a third of the limit at most, so the limit is far from every one of them
+///
+/// The number goes to the error stream itself, so it stands in the log of a run that passes
+#[test]
+fn the_recorded_stacks_stay_far_under_the_limit_of_patches() {
+    use std::io::Write;
+    const LIMIT: u64 = 1 << 24;
+    let (mut stacks, mut read, mut most) = (0, 0_u32, (0, String::new()));
+    for scene in SCENES {
+        let (tree, _) = load_asdf_json_unverified(file(&format!("{scene}.json")))
+            .unwrap_or_else(|e| panic!("{scene}: {e}"))
+            .into_parts();
+        let mut open = vec![&tree.root];
+        while let Some(node) = open.pop() {
+            open.extend(node.children());
+            let SdfNode::BentSectionStack(stack) = node else {
+                continue;
+            };
+            stacks += 1;
+            // the scene's own places and a net that holds the middle line, where the most skin is equally near
+            let net = (0..7).flat_map(|i| {
+                (0..15).flat_map(move |j| {
+                    (0..13).map(move |k| {
+                        Vec3::new(0.5 * i as f32, -1.0 + 0.5 * j as f32, -3.0 + 0.5 * k as f32)
+                    })
+                })
+            });
+            for p in places(scene).into_iter().chain(net) {
+                let got = stack.eval_counted(p);
+                assert!(!got.stopped, "{scene}: stopped at {p}");
+                assert_eq!(got.value.to_bits(), stack.eval(p).to_bits(), "{scene}: {p}");
+                read += 1;
+                if got.patches > most.0 {
+                    most = (got.patches, format!("{scene} at {p}"));
+                }
+            }
+        }
+    }
+    writeln!(
+        std::io::stderr(),
+        "most patches for one place: {} of {LIMIT} ({}), {stacks} stacks, {read} places",
+        most.0,
+        most.1
+    )
+    .expect("written");
+    assert_eq!(stacks, 3, "one in each of three scenes");
+    assert!(read > 3 * 1_365, "{read} places");
+    assert!(most.0 <= LIMIT / 3, "{} patches: {}", most.0, most.1);
+}
+
 /// The places read the parts the scenes are there for: the value is not that of the operands alone
 #[test]
 fn the_joins_and_the_added_value_are_at_work() {

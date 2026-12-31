@@ -41,6 +41,21 @@
 //! Everything is worked out in `f64`; the value is rounded once at the end. How the nearest place is proven is
 //! in the module `search`.
 //!
+//! Two kinds of body are refused because these numbers can't resolve them: sections too wide for the body's
+//! height ([`BentSectionStackError::Resolution`]) and a skin too steep for it
+//! ([`BentSectionStackError::Steep`]). On both, one last place of an angle or a height moves the skin farther than
+//! the error the search allows itself: it wouldn't come back in any useful time, and the distance would be wrong
+//! as well.
+//!
+//! # When a place takes too much work
+//!
+//! The search ends for every body that is taken, but where very much skin is equally near it can be long. After
+//! `2²⁴` patches for one place it stops. The value there is a bound, not the distance: it is never larger in size
+//! than the true value and never has the wrong sign, and it is 0 where the sign isn't known. [`BentSectionStack::eval_counted`]
+//! says when that happened. A 0 reads as skin, so a ray or a collision stops there; an offset or a shell put on
+//! such a value can make skin where there is none. The number stands at least three times over the largest count
+//! over the recorded bodies.
+//!
 //! Author: Moroya Sakamoto
 #![allow(
     clippy::cast_precision_loss,
@@ -211,6 +226,22 @@ pub enum BentSectionStackError {
         /// The height the join and `inward` need
         need: f32,
     },
+    /// The sections are so wide for the body's height that one last place of an angle moves the skin farther than
+    /// the search's error, a share of the height
+    Resolution {
+        /// The largest size across the line, or the line's depth
+        size: f32,
+        /// The body's height
+        height: f32,
+    },
+    /// The skin moves so fast over the height that one last place of a height moves it farther than the search's
+    /// error. The distance would be wrong as well, not only slow to find
+    Steep {
+        /// The bound on how far the skin moves for each unit of height
+        rate: f32,
+        /// The largest rate these heights allow
+        most: f32,
+    },
 }
 
 impl std::fmt::Display for BentSectionStackError {
@@ -259,6 +290,14 @@ impl std::fmt::Display for BentSectionStackError {
                 f,
                 "the bent body leaves {height} under an end plane, {need} is needed"
             ),
+            Self::Resolution { size, height } => write!(
+                f,
+                "too wide for its height: a size of {size} across over a height of {height}"
+            ),
+            Self::Steep { rate, most } => write!(
+                f,
+                "too steep: the skin moves by up to {rate} for each unit of height, at most {most} can be resolved"
+            ),
         }
     }
 }
@@ -270,6 +309,21 @@ impl std::error::Error for BentSectionStackError {}
 struct Built {
     skin: Skin,
     tree: Tree,
+}
+
+/// The most patches the search looks at for one place
+const MOST_PATCHES: u64 = 1 << 24;
+
+/// The value at a place and what it took
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CountedValue {
+    /// The value
+    pub value: f32,
+    /// How many patches of the skin were looked at
+    pub patches: u64,
+    /// The search stopped at its limit: `value` is a bound, not the distance. It is never larger in size than the
+    /// true value, never has the wrong sign, and is 0 where the sign isn't known
+    pub stopped: bool,
 }
 
 /// A checked bent stack of sections: the law of `SdfNode::BentSectionStack`
@@ -344,11 +398,28 @@ impl BentSectionStack {
     }
 
     /// The value at a place
+    ///
+    /// Where the search stops at its limit this is a bound, see [`Self::eval_counted`]
     #[must_use]
     pub fn eval(&self, point: Vec3) -> f32 {
+        self.eval_counted(point).value
+    }
+
+    /// The value at a place, how many patches it took, and whether the search stopped at its limit
+    #[must_use]
+    pub fn eval_counted(&self, point: Vec3) -> CountedValue {
+        self.within(point, MOST_PATCHES)
+    }
+
+    /// The value with at most `most` patches, 1 or more
+    fn within(&self, point: Vec3, most: u64) -> CountedValue {
         if !point.is_finite() {
             // no place: the length says so (infinite, or not a number)
-            return point.length();
+            return CountedValue {
+                value: point.length(),
+                patches: 0,
+                stopped: false,
+            };
         }
         // the two sides are one formula
         let p = [
@@ -357,16 +428,21 @@ impl BentSectionStack {
             f64::from(point.z),
         ];
         let Built { skin, tree } = &*self.built;
-        let near = tree.nearest(skin, p);
-        let d = if near.outside {
-            near.distance
-        } else {
-            -near.distance
-        };
+        let near = tree.nearest(skin, p, most);
         let e = planes(&self.data, skin, p);
         let k = f64::from(self.data.end_join);
-        let h = (1.0 - (d - e).abs() / k).law_max(0.0);
-        (d.law_max(e) + k * h * h * h / 6.0) as f32
+        let value = if near.stopped {
+            bound(near.distance, e, k)
+        } else if near.outside {
+            closed(near.distance, e, k)
+        } else {
+            closed(-near.distance, e, k)
+        };
+        CountedValue {
+            value: value as f32,
+            patches: near.patches,
+            stopped: near.stopped,
+        }
     }
 
     /// The bound on the value's slope, apart from the steps past the rims
@@ -427,6 +503,25 @@ const LAST_PLACE: f64 = 1.0 / 16_777_216.0;
 /// refusal names it; the condition itself is what decides
 const LEAST_REACH: f64 = 0.992_918_667_123_3;
 
+/// The skin's signed distance `d` closed by the end planes' `e`: their larger one, joined over the width `k`
+///
+/// It never falls as `d` grows: its rate is between 0 and 1
+fn closed(d: f64, e: f64, k: f64) -> f64 {
+    let h = (1.0 - (d - e).abs() / k).law_max(0.0);
+    d.law_max(e) + k * h * h * h / 6.0
+}
+
+/// The value when the search has stopped with skin at `best`.
+///
+/// The nearest skin is at most that far, but the place found isn't proven to be the nearest, so neither is its
+/// side: the signed distance is anywhere in `[-best, best]`. `closed` never falls, so the true value is at least
+/// that of `-best`. If that is above 0 it is the bound. Otherwise 0 is among the possible values, or the
+/// sign isn't known, and 0 is what is left. A lower bound on the distance would change nothing while the side is
+/// open: the values of `-best` and `best` are the ends either way.
+fn bound(best: f64, e: f64, k: f64) -> f64 {
+    closed(-best, e, k).law_max(0.0)
+}
+
 /// The step the join leaves in the value past the rim, where the skin's distance changes its sign
 fn step_past_rim(reach: f32, join: f32) -> f64 {
     let k = f64::from(join);
@@ -475,6 +570,11 @@ fn check(data: &BentSectionStackData) -> Result<(), BentSectionStackError> {
         .iter()
         .flat_map(|r| [r.half_width, r.front, r.back, r.middle]);
     if !loose.into_iter().chain(of_rows).all(f32::is_finite) {
+        return Err(E::NotFinite);
+    }
+    // where the sections end: sums in the numbers' own width, as the skin takes them
+    let ends = [data.lowest - data.reach[0], data.highest + data.reach[1]];
+    if !ends.into_iter().all(f32::is_finite) {
         return Err(E::NotFinite);
     }
     if data.rows.len() < 4 {
@@ -547,6 +647,64 @@ fn check(data: &BentSectionStackData) -> Result<(), BentSectionStackError> {
         if f64::from(data.highest) < f64::from(l.start) + ease || f64::from(data.lowest) > foot {
             return Err(ends);
         }
+    }
+    resolved(data)
+}
+
+/// The largest width over height, and the largest rate times height over height, that 64-bit numbers resolve
+const FINEST: f64 = 16_777_216.0;
+
+/// The search may halve a patch as finely as it needs to
+///
+/// It leaves a patch out at the latest when three times its loss is within `δ = 10⁻⁶ H`, `H` the body's height, and
+/// halves the side with the larger loss. So a side is only halved while its own loss is over `δ/6`.
+///
+/// - Round: with `W` the largest size across, the skin's rate over the angle is at most `4.8 W`, and with the
+///   shares of the second rates the loss is at most `15 W v` for a half size `v`. So `v ≥ δ/90W`, and
+///   `W ≤ 2²⁴ H` keeps that over `6.6·10⁻¹⁶`. The angles near `π/2` lie `1.2·10⁻¹⁶` from half to half
+/// - Up: with `A` the rate below the loss is at most `5.1 A u`. So `u ≥ δ/31A`, and `A Y ≤ 2²⁴ H` keeps that over
+///   `1.9·10⁻¹⁵ Y`, with `Y` the largest height. The heights there lie `1.1·10⁻¹⁶ Y` from half to half
+///
+/// A child is half as large and still over both, so no patch is its own child. Without this the count doubles
+/// with every halving that no longer moves the middle.
+fn resolved(data: &BentSectionStackData) -> Result<(), BentSectionStackError> {
+    let of = f64::from;
+    let l = data.line;
+    let depth = of(l.depth);
+    let height = of(data.highest) - of(data.lowest);
+    let across = data.rows.iter().fold(depth.abs(), |m, r| {
+        m.law_max(of(r.half_width))
+            .law_max((of(r.front) - depth).abs())
+            .law_max((of(r.back) - depth).abs())
+    });
+    if across > FINEST * height {
+        return Err(BentSectionStackError::Resolution {
+            size: across as f32,
+            height: height as f32,
+        });
+    }
+    let change = data.rows.windows(2).fold(0.0_f64, |m, pair| {
+        let by = |a: f32, b: f32| (of(b) - of(a)).abs();
+        m.law_max(by(pair[0].half_width, pair[1].half_width))
+            .law_max(by(pair[0].front, pair[1].front))
+            .law_max(by(pair[0].back, pair[1].back))
+            .law_max(by(pair[0].middle, pair[1].middle))
+    });
+    let bend = if l.angle > 0.0 {
+        across * of(l.angle) / of(l.length)
+    } else {
+        0.0
+    };
+    let rate = 1.0 + change / of(data.spacing) + bend;
+    // a bend starts and ends between the two
+    let farthest = (of(data.lowest) - of(data.reach[0]))
+        .abs()
+        .law_max((of(data.highest) + of(data.reach[1])).abs());
+    if rate * farthest > FINEST * height {
+        return Err(BentSectionStackError::Steep {
+            rate: rate as f32,
+            most: (FINEST * height / farthest) as f32,
+        });
     }
     Ok(())
 }

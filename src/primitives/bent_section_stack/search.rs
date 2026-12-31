@@ -29,6 +29,19 @@
 //! `L` goes to 0. Trying the middles alone isn't enough: where the skin runs straight in height, that side
 //! loses nothing and is never halved, and a nearest place at another height than the middle is never reached.
 //!
+//! That holds in real numbers. In 64-bit ones a side can't be halved below half a last place of its middle: the
+//! two parts would be the patch itself, and the count would double with every halving. The node refuses the
+//! bodies on which a loss could still be over `δ/6` there, so no patch is ever its own part (`resolved` in the
+//! module above).
+//!
+//! # How long it can take
+//!
+//! The list of open patches stays short: one entry for each halving on the way down, at most 50 up and 47 round, of
+//! 48 bytes each. With the list of boxes and the room a growing list keeps spare, one place holds under 16 KiB. How
+//! many patches are looked at follows from how much skin is equally near, some
+//! millions on the axis of a round body. `nearest` takes the most it may look at, over all pieces together, and
+//! says when it stopped there. Nothing else depends on that number: below it every bit is the same.
+//!
 //! Author: Moroya Sakamoto
 
 use alice_det_math::sqrt64;
@@ -66,6 +79,10 @@ pub(super) struct Nearest {
     pub(super) distance: f64,
     /// Which side of the skin: the distance's sign
     pub(super) outside: bool,
+    /// Patches looked at
+    pub(super) patches: u64,
+    /// The search stopped before the proof: `distance` is that to some skin, and `outside` isn't known
+    pub(super) stopped: bool,
 }
 
 /// The tree of patches of one skin
@@ -87,6 +104,12 @@ struct Patch {
     /// middle and half size round, in cells
     j: f64,
     v: f64,
+}
+
+/// Patches looked at for one place, over all pieces, and how many may be
+struct Work {
+    done: u64,
+    most: u64,
 }
 
 /// A place on the skin during the descent
@@ -124,9 +147,11 @@ impl Tree {
         }
     }
 
-    /// The nearest place of the skin and its side, for a place with `x ≥ 0`
-    pub(super) fn nearest(&self, skin: &Skin, p: V3) -> Nearest {
+    /// The nearest place of the skin and its side, for a place with `x ≥ 0`, with at most `most` patches
+    pub(super) fn nearest(&self, skin: &Skin, p: V3, most: u64) -> Nearest {
         let mut best: Option<Foot> = None;
+        let mut work = Work { done: 0, most };
+        let mut stopped = false;
         let mut stack: WorkStack<(f64, u32), 48> = WorkStack::new();
         stack.push((0.0, self.root));
         while let Some((gap, i)) = stack.pop() {
@@ -145,7 +170,7 @@ impl Tree {
                 What::Patch(piece, half, fan) => {
                     let from = &skin.pieces[piece as usize];
                     let width = f64::from(CELLS / FAN);
-                    self.search(
+                    let ended = self.search(
                         skin,
                         p,
                         Patch {
@@ -157,7 +182,12 @@ impl Tree {
                             v: 0.5 * width,
                         },
                         &mut best,
+                        &mut work,
                     );
+                    if !ended {
+                        stopped = true;
+                        break;
+                    }
                 }
             }
         }
@@ -165,21 +195,34 @@ impl Tree {
             Nearest {
                 distance: f64::INFINITY,
                 outside: true,
+                patches: work.done,
+                stopped,
             },
             |b| Nearest {
                 distance: sqrt64(b.square),
                 outside: dot(sub(p, b.spot.at), Skin::outward(&b.spot, b.half)) >= 0.0,
+                patches: work.done,
+                stopped,
             },
         )
     }
 
-    /// Everything in one patch that could be nearer than `best`
-    fn search(&self, skin: &Skin, p: V3, whole: Patch, best: &mut Option<Foot>) {
+    /// Everything in one patch that could be nearer than `best`; false if the work ran out before the end
+    fn search(
+        &self,
+        skin: &Skin,
+        p: V3,
+        whole: Patch,
+        best: &mut Option<Foot>,
+        work: &mut Work,
+    ) -> bool {
         let mut stack: WorkStack<Patch, 32> = WorkStack::new();
         stack.push(whole);
         while let Some(q) = stack.pop() {
-            #[cfg(test)]
-            tests::spend();
+            if work.done >= work.most {
+                return false;
+            }
+            work.done += 1;
             let piece = &skin.pieces[q.piece];
             let level = skin.level(piece, q.h);
             let spot = skin.spot(&level, q.half, skin.round_at(q.j));
@@ -262,6 +305,7 @@ impl Tree {
             stack.push(parts[1]);
             stack.push(parts[0]);
         }
+        true
     }
 
     /// A box that holds the skin between two heights
@@ -491,23 +535,8 @@ fn settle_in(skin: &Skin, p: V3, start: Foot) -> (Foot, Push) {
 #[cfg(test)]
 mod tests {
     use super::super::{BentLine, BentSectionStack, BentSectionStackData, SectionRow};
+    use crate::compiled::real::LawMinMax;
     use glam::Vec3;
-    use std::cell::Cell;
-
-    thread_local! {
-        /// Patches looked at, and how many may be
-        static SPENT: Cell<(u64, u64)> = const { Cell::new((0, u64::MAX)) };
-    }
-
-    /// One patch more. Over the limit the search itself is stopped, so a search without an end turns red
-    /// by its count and in no time
-    pub(super) fn spend() {
-        SPENT.with(|s| {
-            let (n, most) = s.get();
-            assert!(n < most, "more than {most} patches for one place");
-            s.set((n + 1, most));
-        });
-    }
 
     /// Unlike sections, straight run-ons at both ends, bent by `angle`
     #[allow(
@@ -580,11 +609,176 @@ mod tests {
         for (angle, reach, bits) in STRAIGHT {
             let node = waisted(angle, reach);
             let p = Vec3::from_array(bits.map(f32::from_bits));
-            SPENT.with(|s| s.set((0, MOST)));
-            let v = node.eval(p);
-            let (n, _) = SPENT.with(|s| s.replace((0, u64::MAX)));
-            assert!(v.is_finite(), "{v} at {p}");
-            assert!(n > 0, "nothing was counted at {p}");
+            let got = node.within(p, MOST);
+            assert!(!got.stopped, "more than {MOST} patches at {p}");
+            assert!(got.value.is_finite(), "{got:?} at {p}");
+            assert!(got.patches > 0, "nothing was counted at {p}");
+        }
+    }
+
+    /// Round sections of one radius on a straight line
+    fn tube(radius: f32, height: f32, join: f32) -> BentSectionStack {
+        let row = SectionRow {
+            half_width: radius,
+            front: radius,
+            back: -radius,
+            middle: 0.0,
+        };
+        BentSectionStack::from_data(BentSectionStackData {
+            rows: vec![row; 4],
+            first: -0.5 * height,
+            spacing: height,
+            exponent: 2.0,
+            line: BentLine {
+                start: 0.0,
+                length: 1.0,
+                angle: 0.0,
+                ease: 0.0,
+                depth: 0.0,
+            },
+            lowest: 0.0,
+            highest: height,
+            end_join: join,
+            reach: [join; 2],
+            inward: 0.0,
+            rest: [0.0; 2],
+        })
+        .expect("a tube")
+    }
+
+    /// The limit counts the whole place: one patch less than it needs stops it, that number doesn't, and no bit
+    /// differs then
+    #[test]
+    fn the_limit_counts_every_patch_of_the_place_and_changes_nothing_below_it() {
+        let mut compared = 0;
+        for (angle, reach, bits) in STRAIGHT {
+            let node = waisted(angle, reach);
+            let p = Vec3::from_array(bits.map(f32::from_bits));
+            let whole = node.within(p, MOST);
+            assert!(whole.patches > 1, "{whole:?} at {p}");
+            let same = node.within(p, whole.patches);
+            assert_eq!(same.value.to_bits(), whole.value.to_bits(), "{p}");
+            assert_eq!((same.patches, same.stopped), (whole.patches, false), "{p}");
+            let less = node.within(p, whole.patches - 1);
+            assert_eq!(
+                (less.patches, less.stopped),
+                (whole.patches - 1, true),
+                "{p}"
+            );
+            compared += 1;
+        }
+        assert_eq!(compared, STRAIGHT.len());
+    }
+
+    /// Stopped early, the value is no larger in size than the true one and never on the wrong side
+    ///
+    /// The true value is the closed form of a round tube of radius `r`, `d` the distance to the axis less `r`,
+    /// `e` the larger of `y - height` and `-y`, joined over `k`. On the axis all the skin round it is equally near and
+    /// every limit here stops the search; off it one patch is never the whole proof
+    #[test]
+    fn a_stopped_search_gives_a_bound_and_not_the_wrong_side() {
+        let (r, height, k) = (10.0_f32, 5.0_f32, 0.6_f32);
+        let node = tube(r, height, k);
+        let places = [
+            // on the axis, just past the upper and the lower plane: the skin is 10 away and adds nothing, so the
+            // true value is the way to the plane. A distance taken too small would make it larger
+            Vec3::new(0.0, 5.1, 0.0),
+            Vec3::new(0.0, -0.1, 0.0),
+            // off the axis past the plane, within the join
+            Vec3::new(9.95, 5.1, 0.0),
+            // inside, on the axis and near the skin
+            Vec3::new(0.0, 2.5, 0.0),
+            Vec3::new(0.0, 2.5, 9.0),
+            // outside, near and far
+            Vec3::new(0.0, 2.5, 10.5),
+            Vec3::new(13.0, 1.0, 4.0),
+            Vec3::new(0.0, 2.0, -40.0),
+        ];
+        let (mut stopped, mut above) = (0, 0);
+        for p in places {
+            let [x, y, z] = p.to_array().map(f64::from);
+            let d = super::length([x, 0.0, z]) - f64::from(r);
+            let e = (y - f64::from(height)).law_max(-y);
+            let h = (1.0 - (d - e).abs() / f64::from(k)).law_max(0.0);
+            let truth = d.law_max(e) + f64::from(k) * h * h * h / 6.0;
+            for most in [1, 2, 7, 40] {
+                let got = node.within(p, most);
+                let v = f64::from(got.value);
+                if !got.stopped {
+                    assert!(
+                        most > 1 && super::length([x, 0.0, z]) > 1.0,
+                        "{got:?} at {p}, {most}"
+                    );
+                    assert!((v - truth).abs() < 1e-5, "{v} for {truth} at {p}, {most}");
+                    continue;
+                }
+                assert!(
+                    v.abs() <= truth.abs() + 1e-6,
+                    "{v} for {truth} at {p}, {most}"
+                );
+                assert!(
+                    v == 0.0 || (v > 0.0) == (truth > 0.0),
+                    "{v} for {truth} at {p}, {most}"
+                );
+                stopped += 1;
+                above += usize::from(v > 0.0);
+            }
+        }
+        // three places on the axis at every limit, five off it at the least one
+        assert!(stopped >= 3 * 4 + 5, "{stopped} stopped");
+        // past a plane the sign is known: that is more than a 0 everywhere
+        assert!(above >= 8, "{above} bounds above 0");
+    }
+
+    /// The bound itself, against every signed distance that the place found leaves open
+    ///
+    /// Above a slab the farther face is a place of the skin as well, and seen from there the place is inside. So
+    /// the side of the best place must not count: 0.5 above the near face with the far one, 2.5 away, as the best
+    #[test]
+    fn the_bound_holds_for_every_distance_up_to_the_best() {
+        use super::super::{bound, closed};
+        let k = 0.6;
+        assert_eq!(bound(2.5, -2.0, k).to_bits(), 0.0_f64.to_bits(), "the slab");
+        assert!((bound(10.0, 0.1, k) - 0.1).abs() < 1e-15, "past a plane");
+        // the same place with the distance taken as 0.05: the join adds to it
+        assert!(closed(-0.05, 0.1, k) > 0.13);
+        let mut compared = 0;
+        for e in [-3.0, -0.4, -0.1, 0.0, 0.05, 0.3, 2.0] {
+            for best in [0.0, 0.02, 0.3, 0.7, 4.0] {
+                let b = bound(best, e, k);
+                for i in -20..=20 {
+                    let v = closed(best * f64::from(i) / 20.0, e, k);
+                    assert!(b >= 0.0, "{b}");
+                    assert!(b == 0.0 || v > 0.0, "{b} against {v}");
+                    assert!(b <= v.abs() + 1e-15, "{b} against {v}: {best} {e} {i}");
+                    compared += 1;
+                }
+            }
+        }
+        assert_eq!(compared, 7 * 5 * 41);
+    }
+
+    /// The two limits of what is resolved, at the limit itself: the search ends in a count worked out before
+    ///
+    /// Width `2^24` times the height at the side of the body, where half the angles stop moving first; and a slope
+    /// of `2^24`. A patch is halved about 40 times there, a few stay open beside each: well under [`MOST`]
+    #[test]
+    fn at_the_limit_of_what_is_resolved_the_search_ends() {
+        let side = tube(16_777_216.0, 1.0, 0.1);
+        let mut data = side.data().clone();
+        for (row, w) in data.rows.iter_mut().zip([1.0, 1.0, 2.0, 2.0]) {
+            (row.half_width, row.front, row.back) = (w, w, -w);
+        }
+        data.spacing = 1.0 / 16_777_216.0;
+        data.first = -1.5 * data.spacing;
+        (data.lowest, data.highest) = (-0.5, 0.5);
+        let steep = BentSectionStack::from_data(data).expect("at the limit");
+        for (node, p) in [
+            (&side, Vec3::new(16_777_216.0, 0.5, 0.0)),
+            (&steep, Vec3::new(1.1, 0.0, 0.0)),
+        ] {
+            let got = node.within(p, MOST);
+            assert!(!got.stopped, "more than {MOST} patches at {p}");
         }
     }
 }

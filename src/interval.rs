@@ -869,7 +869,14 @@ pub fn eval_interval(node: &SdfNode, bounds: Vec3Interval) -> Interval {
         SdfNode::SmoothSectionStack(_) => ia_lipschitz(node, bounds, 1.0),
         SdfNode::ProfiledBar(bar) => ia_lipschitz(node, bounds, bar.slope()),
         SdfNode::BentSectionStack(stack) => {
-            let near = ia_lipschitz(node, bounds, stack.slope());
+            let (c, rho) = centre_and_half_diag(bounds);
+            let read = stack.eval_counted(c);
+            if read.stopped || !read.value.is_finite() {
+                // a bound at the middle says nothing about the values round it
+                return Interval::EVERYTHING;
+            }
+            let (d, l) = (read.value, stack.slope());
+            let near = Interval::new(l * -rho + d, l * rho + d);
             let steps = stack.steps();
             if steps > 0.0 {
                 Interval::new(near.lo - steps, near.hi + steps)
