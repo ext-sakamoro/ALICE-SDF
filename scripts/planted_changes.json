@@ -1,0 +1,933 @@
+{
+ "src": "84d9eb613c45f3e91e97aac63f5b92273248a7ce",
+ "tests": "c1903fd286b61de0dc5484eef90893afb4fd2f40",
+ "parts": [
+  {
+   "name": "bent sections",
+   "targets": {
+    "test_bent_section_stack_oracle": 28
+   },
+   "cases": [
+    {
+     "name": "old_box",
+     "file": "src/primitives/bent_section_stack/mod.rs",
+     "old": "let past = 2.0 * held;",
+     "new": "let past = 0.0 * held;",
+     "expect": [
+      "the_box_of_a_thickened_stack_follows_rows_that_still_change_past_the_plane"
+     ]
+    },
+    {
+     "name": "rim_unchecked",
+     "file": "src/primitives/bent_section_stack/mod.rs",
+     "old": "if let Some(end) = skin.leaning_rim() {",
+     "new": "if let Some(end) = skin.leaning_rim().filter(|_| false) {",
+     "expect": [
+      "rows_that_go_on_past_the_rim_are_refused"
+     ]
+    },
+    {
+     "name": "sign_flipped",
+     "file": "src/primitives/bent_section_stack/search.rs",
+     "old": "Skin::outward(&b.spot, b.half)) >= 0.0",
+     "new": "Skin::outward(&b.spot, b.half)) < 0.0",
+     "expect": [
+      "the_sign_is_minus_inside_and_plus_outside"
+     ]
+    },
+    {
+     "name": "ease_dropped",
+     "file": "src/primitives/bent_section_stack/skin.rs",
+     "old": "let (way, e) = (self.line.start - h, 0.5 * self.line.ease);",
+     "new": "let (way, e) = (self.line.start - h, 0.0 * self.line.ease);",
+     "expect": [
+      "unlike_sections_are_the_distance_to_their_own_skin"
+     ]
+    },
+    {
+     "name": "rest_dropped",
+     "file": "src/primitives/bent_section_stack/skin.rs",
+     "old": "let rest = data.rest.map(of);",
+     "new": "let rest = data.rest.map(|_| 0.0_f64);",
+     "expect": [
+      "the_rows_come_to_rest_without_a_corner"
+     ]
+    },
+    {
+     "name": "box_no_level",
+     "file": "src/tight_aabb.rs",
+     "old": "let (low, high) = stack.around(delta);",
+     "new": "let (low, high) = stack.around(0.0 * delta);",
+     "expect": [
+      "the_box_of_a_thickened_stack_follows_rows_that_still_change_past_the_plane",
+      "the_box_of_a_thickened_stack_holds_what_it_adds"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "the end of the search",
+   "filter": "primitives::bent_section_stack::search::tests::the_search_ends_where_the_skin_runs_straight",
+   "targets": {
+    "lib": 1
+   },
+   "cases": [
+    {
+     "name": "curved_part_dropped",
+     "file": "src/primitives/bent_section_stack/search.rs",
+     "old": "let curved = [0.5 * q.u * q.u * m.hh + turned, 0.5 * v * v * m.gg + turned];",
+     "new": "let curved = [0.0 * turned * m.hh, 0.0 * m.gg];",
+     "expect": [
+      "primitives::bent_section_stack::search::tests::the_search_ends_where_the_skin_runs_straight"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "quadratic kernel with a soft end",
+   "targets": {
+    "test_smooth_blend_oracle": 18
+   },
+   "cases": [
+    {
+     "name": "soft_end_factor",
+     "file": "src/operations/smooth_blend.rs",
+     "old": "let soft = u * u * u * R::splat(k * (1.21 / 2.4));",
+     "new": "let soft = u * u * u * R::splat(k * 0.5);",
+     "expect": [
+      "every_kernel_and_mode_matches_its_closed_form",
+      "soft_quadratic_is_the_quadratic_less_a_constant_and_ends_at_its_width"
+     ]
+    },
+    {
+     "name": "seam_moved",
+     "file": "src/operations/smooth_blend.rs",
+     "old": "R::select(u.lt(R::splat(2.0 / 11.0)), soft, full)",
+     "new": "R::select(u.lt(R::splat(2.5 / 11.0)), soft, full)",
+     "expect": [
+      "every_kernel_and_mode_matches_its_closed_form",
+      "soft_quadratic_is_the_quadratic_less_a_constant_and_ends_at_its_width"
+     ]
+    },
+    {
+     "name": "shift_0999",
+     "file": "src/operations/smooth_blend.rs",
+     "old": "let h = u * R::splat(1.1) - R::splat(0.1);",
+     "new": "let h = u * R::splat(1.1) - R::splat(0.0999);",
+     "expect": [
+      "every_kernel_and_mode_matches_its_closed_form",
+      "soft_quadratic_is_the_quadratic_less_a_constant_and_ends_at_its_width"
+     ]
+    },
+    {
+     "name": "constant_400",
+     "file": "src/operations/smooth_blend.rs",
+     "old": "(h * h + R::splat(1.0 / 300.0))",
+     "new": "(h * h + R::splat(1.0 / 400.0))",
+     "expect": [
+      "deficit_at_equal_distances"
+     ]
+    },
+    {
+     "name": "soft_end_left_out",
+     "file": "src/operations/smooth_blend.rs",
+     "old": "R::select(u.lt(R::splat(2.0 / 11.0)), soft, full)",
+     "new": "R::select(u.lt(R::splat(0.0)), soft, full)",
+     "expect": [
+      "finite_support_kernels_are_min_outside_the_blend"
+     ]
+    },
+    {
+     "name": "weight_15",
+     "file": "src/operations/smooth_blend.rs",
+     "old": "-(u * u) * 1.5125",
+     "new": "-(u * u) * 1.5",
+     "expect": [
+      "soft_quadratic_weights_are_the_difference_quotients_in_every_zone"
+     ]
+    },
+    {
+     "name": "weight_seam",
+     "file": "src/operations/smooth_blend.rs",
+     "old": "if u < 2.0 / 11.0 {",
+     "new": "if u < 3.0 / 11.0 {",
+     "expect": [
+      "soft_quadratic_weights_are_the_difference_quotients_in_every_zone"
+     ]
+    },
+    {
+     "name": "bound_too_small",
+     "file": "src/operations/smooth_blend.rs",
+     "old": "Self::QuadraticSoftFifth => 0.228_031,",
+     "new": "Self::QuadraticSoftFifth => 0.228,",
+     "expect": [
+      "deficit_bound_covers_the_deficit_closely"
+     ]
+    },
+    {
+     "name": "code_of_the_cubic",
+     "file": "src/operations/smooth_blend.rs",
+     "old": "Self::QuadraticSoftFifth => 4,",
+     "new": "Self::QuadraticSoftFifth => 3,",
+     "expect": [
+      "tree_and_compiled_agree"
+     ]
+    },
+    {
+     "name": "shader_text_seam",
+     "file": "src/operations/smooth_blend.rs",
+     "old": "let h = u * 1.1 - 0.1;\n        var d = (h * h + 1.0 / 300.0) * (k * (1.0 / 4.4));\n        if (u < 2.0 / 11.0) {",
+     "new": "let h = u * 1.1 - 0.1;\n        var d = (h * h + 1.0 / 300.0) * (k * (1.0 / 4.4));\n        if (u < 3.0 / 11.0) {",
+     "expect": [
+      "shader_texts_of_a_kernel_carry_the_same_numbers"
+     ]
+    },
+    {
+     "name": "most_deficit_loose",
+     "file": "src/operations/smooth_blend.rs",
+     "old": "Self::Cubic => 0.166_667,",
+     "new": "Self::Cubic => 0.17,",
+     "expect": [
+      "deficit_bound_covers_the_deficit_closely"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "bar with a straight radius",
+   "targets": {
+    "test_profiled_bar_oracle": 13,
+    "test_box_of_joined_parts_oracle": 2
+   },
+   "cases": [
+    {
+     "name": "straight_read_as_level",
+     "file": "src/primitives/profiled_bar.rs",
+     "old": "return [r0, r1 - r0, 0.0, 0.0, 0.0];",
+     "new": "return [r0, 0.0, r1 - r0, 0.0, 0.0];",
+     "expect": [
+      "a_straight_radius_is_read_back_along_the_bar"
+     ]
+    },
+    {
+     "name": "line_left_out_of_the_value",
+     "file": "src/primitives/profiled_bar.rs",
+     "old": "let radius = r0 + l * t + d",
+     "new": "let radius = r0 + 0.0 * l * t + d",
+     "expect": [
+      "a_straight_radius_is_read_back_along_the_bar"
+     ]
+    },
+    {
+     "name": "line_left_out_of_the_steepness",
+     "file": "src/primitives/profiled_bar.rs",
+     "old": "let r = l + 6.0 * d * t * v",
+     "new": "let r = 0.0 * l + 6.0 * d * t * v",
+     "expect": [
+      "value_is_the_closed_form_in_every_zone"
+     ]
+    },
+    {
+     "name": "last_coefficient_5_of_6",
+     "file": "src/primitives/profiled_bar.rs",
+     "old": "        r0 + l + d,\n",
+     "new": "        r0 + 5.0 * l / 6.0 + d,\n",
+     "expect": [
+      "the_box_ends_at_the_far_skin_of_a_bar"
+     ]
+    },
+    {
+     "name": "profile_says_1",
+     "file": "src/primitives/profiled_bar.rs",
+     "old": "(1.0 / sqrt64(1.0 + steep * steep), said)",
+     "new": "(1.0 / sqrt64(1.0 + steep * steep), said.law_min(1.0))",
+     "expect": [
+      "divided_by_the_profile_alone_it_reports_the_flattening",
+      "marching_steps_by_the_reported_slope"
+     ]
+    },
+    {
+     "name": "profile_divides_by_the_flattening",
+     "file": "src/primitives/profiled_bar.rs",
+     "old": "(1.0 / sqrt64(1.0 + steep * steep), said)",
+     "new": "(least / sqrt64(1.0 + steep * steep), said)",
+     "expect": [
+      "divided_by_the_profile_alone_it_reports_the_flattening"
+     ]
+    },
+    {
+     "name": "dead_straight_allowed",
+     "file": "src/primitives/profiled_bar.rs",
+     "old": "data.ease == 0.0 && matches!",
+     "new": "data.ease < 0.0 && matches!",
+     "expect": [
+      "a_straight_radius_that_would_stop_dead_is_refused"
+     ]
+    },
+    {
+     "name": "march_not_told",
+     "file": "src/interval.rs",
+     "old": "SdfNode::ProfiledBar(bar) => LVisit::Bound(bar.slope()),",
+     "new": "SdfNode::ProfiledBar(bar) => LVisit::Bound(bar.slope().min(1.0)),",
+     "expect": [
+      "divided_by_the_profile_alone_it_reports_the_flattening",
+      "marching_steps_by_the_reported_slope"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "value along a line",
+   "targets": {
+    "test_value_along_line_oracle": 13,
+    "test_box_of_joined_parts_oracle": 2
+   },
+   "cases": [
+    {
+     "name": "sign_of_off",
+     "file": "src/primitives/bent_section_stack/line.rs",
+     "old": "off: dy * sin + dz * cos,",
+     "new": "off: -(dy * sin + dz * cos),",
+     "expect": [
+      "depth_is_the_distance_from_the_line"
+     ]
+    },
+    {
+     "name": "ease_left_out",
+     "file": "src/primitives/bent_section_stack/line.rs",
+     "old": "ease: of(line.ease),",
+     "new": "ease: 0.0 * of(line.ease),",
+     "expect": [
+      "depth_is_the_distance_from_the_line"
+     ]
+    },
+    {
+     "name": "first_candidate",
+     "file": "src/primitives/bent_section_stack/line.rs",
+     "old": "foot.off.abs() < b.off.abs()",
+     "new": "foot.off.abs() < 0.0 * b.off.abs()",
+     "expect": [
+      "depth_is_the_distance_from_the_line"
+     ]
+    },
+    {
+     "name": "dead_end_apart",
+     "file": "src/primitives/bent_section_stack/line.rs",
+     "old": "let end = if e > 0.0 {",
+     "new": "let end = if e >= 0.0 {",
+     "expect": [
+      "no_place_falls_between_a_dead_end_and_the_straight_part"
+     ]
+    },
+    {
+     "name": "amounts_exchanged",
+     "file": "src/operations/add_by_place.rs",
+     "old": "self.data.amount + fade.seen(&mut feet, d) * more",
+     "new": "self.data.amount + (1.0 - fade.seen(&mut feet, d)) * more",
+     "expect": [
+      "value_is_the_closed_form"
+     ]
+    },
+    {
+     "name": "closed_beyond_the_centre",
+     "file": "src/operations/fade.rs",
+     "old": "if share > CLOSED_BY {",
+     "new": "if share > 2.0 * CLOSED_BY {",
+     "expect": [
+      "an_open_centre_is_refused_by_name"
+     ]
+    },
+    {
+     "name": "rate_left_out",
+     "file": "src/operations/fade.rs",
+     "old": "rate = 1.0 / (1.0 - share.law_max(0.0));",
+     "new": "rate = 1.0 + 0.0 * share;",
+     "expect": [
+      "slope_is_the_derived_one_and_holds"
+     ]
+    },
+    {
+     "name": "closed_by_the_choosing_fade",
+     "file": "src/operations/add_by_place.rs",
+     "old": "let mut fades = FadeLaw::list(&data.fades)?;",
+     "new": "let mut with = data.fades.clone(); with.extend(data.other.map(|o| o.fade)); let mut fades = FadeLaw::list(&with)?; fades.truncate(data.fades.len());",
+     "expect": [
+      "an_open_centre_is_refused_by_name"
+     ]
+    },
+    {
+     "name": "opening_fade_closes",
+     "file": "src/operations/fade.rs",
+     "old": "&& f.data.from > f.data.to",
+     "new": "&& f.data.from != f.data.to",
+     "expect": [
+      "an_open_centre_is_refused_by_name"
+     ]
+    },
+    {
+     "name": "any_line_closes",
+     "file": "src/operations/fade.rs",
+     "old": "is_some_and(|o| o.line == on.line)",
+     "new": "is_some_and(|o| o.line == on.line || o.line != on.line)",
+     "expect": [
+      "an_open_centre_is_refused_by_name"
+     ]
+    },
+    {
+     "name": "foot_of_another_line",
+     "file": "src/operations/fade.rs",
+     "old": "if Arc::ptr_eq(seen, line) => foot",
+     "new": "if Arc::ptr_eq(seen, line) || seen.is_bent() => foot",
+     "expect": [
+      "two_lines_in_one_product_are_read_each_by_itself"
+     ]
+    },
+    {
+     "name": "box_without_the_rate",
+     "file": "src/operations/fade.rs",
+     "old": "(foot.height, far * rate)",
+     "new": "(foot.height, far * rate.law_min(1.0))",
+     "expect": [
+      "boxes_near_the_centre_hold_the_height"
+     ]
+    },
+    {
+     "name": "box_past_the_closing",
+     "file": "src/operations/fade.rs",
+     "old": "if foot.off + far > *closed {",
+     "new": "if foot.off + far > 100.0 + *closed {",
+     "expect": [
+      "boxes_near_the_centre_hold_the_height"
+     ]
+    },
+    {
+     "name": "second_amount_not_outward",
+     "file": "src/operations/add_by_place.rs",
+     "old": "(-self.data.amount).law_max(-other).law_max(0.0)",
+     "new": "(-self.data.amount).law_max(-0.0 * other).law_max(0.0)",
+     "expect": [
+      "the_box_holds_the_inside"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "a length added to a fading join",
+   "targets": {
+    "test_join_around_oracle": 13,
+    "test_box_of_joined_parts_oracle": 2
+   },
+   "cases": [
+    {
+     "name": "join_value_drops_it",
+     "file": "src/operations/join_around.rs",
+     "old": "let k = self.width(self.data.width * self.fade.at(p, near) + self.data.extra);",
+     "new": "let k = self.width(self.data.width * self.fade.at(p, near) + 0.0 * self.data.extra);",
+     "expect": [
+      "an_added_length_goes_in_before_the_least_width",
+      "every_route_adds_the_length_where_the_join_is_closed"
+     ]
+    },
+    {
+     "name": "join_value_halves_it",
+     "file": "src/operations/join_around.rs",
+     "old": "let k = self.width(self.data.width * self.fade.at(p, near) + self.data.extra);",
+     "new": "let k = self.width(self.data.width * self.fade.at(p, near) + 0.5 * self.data.extra);",
+     "expect": [
+      "an_added_length_goes_in_before_the_least_width",
+      "every_route_adds_the_length_where_the_join_is_closed"
+     ]
+    },
+    {
+     "name": "join_takes_the_larger",
+     "file": "src/operations/join_around.rs",
+     "old": "let k = self.width(self.data.width * self.fade.at(p, near) + self.data.extra);",
+     "new": "let k = self.width((self.data.width * self.fade.at(p, near)).law_max(self.data.extra));",
+     "expect": [
+      "an_added_length_goes_in_before_the_least_width"
+     ]
+    },
+    {
+     "name": "join_other_order",
+     "file": "src/operations/join_around.rs",
+     "old": "let k = self.width(self.data.width * self.fade.at(p, near) + self.data.extra);",
+     "new": "let k = self.width(self.data.width * self.fade.at(p, near)) + self.data.extra;",
+     "expect": [
+      "an_added_length_goes_in_before_the_least_width"
+     ]
+    },
+    {
+     "name": "join_range_drops_it",
+     "file": "src/operations/join_around.rs",
+     "old": "if self.data.extra > 0.0 {",
+     "new": "if self.data.extra > f32::MAX {",
+     "expect": [
+      "boxes_and_slope_hold_with_an_added_length",
+      "every_route_adds_the_length_where_the_join_is_closed"
+     ]
+    },
+    {
+     "name": "join_depth_drops_it",
+     "file": "src/operations/join_around.rs",
+     "old": "let widest = self.width(self.data.width + self.data.extra) * 1.000_001;",
+     "new": "let widest = self.width(self.data.width) * 1.000_001;",
+     "expect": [
+      "the_box_holds_the_inside"
+     ]
+    },
+    {
+     "name": "join_depth_takes_the_larger",
+     "file": "src/operations/join_around.rs",
+     "old": "let widest = self.width(self.data.width + self.data.extra) * 1.000_001;",
+     "new": "let widest = self.width(self.data.width.law_max(self.data.extra)) * 1.000_001;",
+     "expect": [
+      "the_box_holds_the_inside"
+     ]
+    },
+    {
+     "name": "join_fades_the_length",
+     "file": "src/operations/join_around.rs",
+     "old": "let k = self.width(self.data.width * self.fade.at(p, near) + self.data.extra);",
+     "new": "let k = self.width((self.data.width + self.data.extra) * self.fade.at(p, near));",
+     "expect": [
+      "an_added_length_goes_in_before_the_least_width",
+      "every_route_adds_the_length_where_the_join_is_closed"
+     ]
+    },
+    {
+     "name": "join_refuses_no_length",
+     "file": "src/operations/join_around.rs",
+     "old": "if !(normal && (data.width + data.extra).is_finite()) {",
+     "new": "if false && !(normal && (data.width + data.extra).is_finite()) {",
+     "expect": [
+      "an_added_length_out_of_range_is_refused_by_name"
+     ]
+    },
+    {
+     "name": "join_text_loses_it",
+     "file": "src/operations/join_around.rs",
+     "old": "/// A length added to the width after its fade, >= 0 (0: the join closes where the fade ends)\n    #[serde(default)]",
+     "new": "/// A length added to the width after its fade, >= 0 (0: the join closes where the fade ends)\n    #[serde(default, skip_deserializing)]",
+     "expect": [
+      "a_text_without_an_added_length_adds_nothing"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "a length added in a join of branches, first half",
+   "targets": {
+    "test_branch_join_oracle": 19,
+    "test_box_of_joined_parts_oracle": 2
+   },
+   "cases": [
+    {
+     "name": "side_value_drops_it",
+     "file": "src/operations/branch_join.rs",
+     "old": "            + data.extra;",
+     "new": "            + 0.0 * data.extra;",
+     "expect": [
+      "a_length_is_added_to_every_width"
+     ]
+    },
+    {
+     "name": "cleft_value_drops_it",
+     "file": "src/operations/branch_join.rs",
+     "old": "cubic(one.value, two.value, kc + c.extra)",
+     "new": "cubic(one.value, two.value, kc + 0.0 * c.extra)",
+     "expect": [
+      "a_length_is_added_to_every_width",
+      "a_closed_cleft_leaves_no_corner_where_a_length_is_added",
+      "every_route_adds_the_length_in_a_closed_cleft"
+     ]
+    },
+    {
+     "name": "cleft_value_halves_it",
+     "file": "src/operations/branch_join.rs",
+     "old": "cubic(one.value, two.value, kc + c.extra)",
+     "new": "cubic(one.value, two.value, kc + 0.5 * c.extra)",
+     "expect": [
+      "a_length_is_added_to_every_width",
+      "a_closed_cleft_leaves_no_corner_where_a_length_is_added",
+      "every_route_adds_the_length_in_a_closed_cleft"
+     ]
+    },
+    {
+     "name": "cleft_takes_the_larger",
+     "file": "src/operations/branch_join.rs",
+     "old": "cubic(one.value, two.value, kc + c.extra)",
+     "new": "cubic(one.value, two.value, kc.law_max(c.extra))",
+     "expect": [
+      "a_length_is_added_to_every_width",
+      "a_closed_cleft_leaves_no_corner_where_a_length_is_added"
+     ]
+    },
+    {
+     "name": "side_range_drops_it",
+     "file": "src/operations/branch_join.rs",
+     "old": "            data.extra,\n",
+     "new": "            0.0 * data.extra,\n",
+     "expect": [
+      "boxes_and_slope_hold_with_added_lengths"
+     ]
+    },
+    {
+     "name": "cleft_range_drops_it",
+     "file": "src/operations/branch_join.rs",
+     "old": "longer(kc, c.extra)",
+     "new": "longer(kc, 0.0 * c.extra)",
+     "expect": [
+      "boxes_and_slope_hold_with_added_lengths",
+      "every_route_adds_the_length_in_a_closed_cleft"
+     ]
+    },
+    {
+     "name": "depth_drops_the_sides",
+     "file": "src/operations/branch_join.rs",
+     "old": "(a.width + a.extra).law_max(b.width + b.extra)",
+     "new": "a.width.law_max(b.width)",
+     "expect": [
+      "the_box_holds_the_inside"
+     ]
+    },
+    {
+     "name": "depth_drops_one_side",
+     "file": "src/operations/branch_join.rs",
+     "old": "(a.width + a.extra).law_max(b.width + b.extra)",
+     "new": "(a.width + a.extra).law_max(b.width)",
+     "expect": [
+      "the_box_holds_the_inside"
+     ]
+    },
+    {
+     "name": "depth_drops_the_cleft",
+     "file": "src/operations/branch_join.rs",
+     "old": "+ (c.width + c.extra);",
+     "new": "+ c.width;",
+     "expect": [
+      "the_box_holds_the_inside"
+     ]
+    },
+    {
+     "name": "depth_takes_the_larger_at_the_sides",
+     "file": "src/operations/branch_join.rs",
+     "old": "(a.width + a.extra).law_max(b.width + b.extra)",
+     "new": "a.width.law_max(a.extra).law_max(b.width.law_max(b.extra))",
+     "expect": [
+      "the_box_holds_the_inside"
+     ]
+    },
+    {
+     "name": "depth_takes_the_larger_in_the_cleft",
+     "file": "src/operations/branch_join.rs",
+     "old": "+ (c.width + c.extra);",
+     "new": "+ c.width.law_max(c.extra);",
+     "expect": [
+      "the_box_holds_the_inside"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "a length added in a join of branches, second half",
+   "targets": {
+    "test_branch_join_oracle": 19,
+    "test_box_of_joined_parts_oracle": 2
+   },
+   "cases": [
+    {
+     "name": "depth_drops_the_first_side",
+     "file": "src/operations/branch_join.rs",
+     "old": "(a.width + a.extra).law_max(b.width + b.extra)",
+     "new": "a.width.law_max(b.width + b.extra)",
+     "expect": [
+      "the_box_holds_the_inside"
+     ]
+    },
+    {
+     "name": "side_fades_the_length",
+     "file": "src/operations/branch_join.rs",
+     "old": "let k = data.width * (1.0 - law.far.at(p, away)) * (1.0 - data.cut * law.front.at(p, 0.0))\n            + data.extra;",
+     "new": "let k = (data.width + data.extra) * (1.0 - law.far.at(p, away)) * (1.0 - data.cut * law.front.at(p, 0.0));",
+     "expect": [
+      "a_length_is_added_to_every_width"
+     ]
+    },
+    {
+     "name": "cleft_fades_the_length",
+     "file": "src/operations/branch_join.rs",
+     "old": "let kc = if c.width > 0.0 {\n            let share = one.gone * two.gone / (one.gone + two.gone + c.soften) / c.full;\n            c.width\n                * cubic(1.0, share, c.turn)\n                * (1.0 - self.cleft_far.at(p, cubic(one.away, two.away, c.meet)))\n        } else {\n            0.0\n        };\n        let joined = cubic(one.value, two.value, kc + c.extra);",
+     "new": "let kc = if c.width > 0.0 {\n            let share = one.gone * two.gone / (one.gone + two.gone + c.soften) / c.full;\n            (c.width + c.extra)\n                * cubic(1.0, share, c.turn)\n                * (1.0 - self.cleft_far.at(p, cubic(one.away, two.away, c.meet)))\n        } else {\n            0.0\n        };\n        let joined = cubic(one.value, two.value, kc);",
+     "expect": [
+      "a_length_is_added_to_every_width",
+      "a_closed_cleft_leaves_no_corner_where_a_length_is_added",
+      "every_route_adds_the_length_in_a_closed_cleft"
+     ]
+    },
+    {
+     "name": "cleft_length_needs_a_width",
+     "file": "src/operations/branch_join.rs",
+     "old": "cubic(one.value, two.value, kc + c.extra)",
+     "new": "cubic(one.value, two.value, if c.width > 0.0 { kc + c.extra } else { kc })",
+     "expect": [
+      "the_box_holds_the_inside"
+     ]
+    },
+    {
+     "name": "cleft_length_needs_an_open_width",
+     "file": "src/operations/branch_join.rs",
+     "old": "cubic(one.value, two.value, kc + c.extra)",
+     "new": "cubic(one.value, two.value, if kc > 0.0 { kc + c.extra } else { kc })",
+     "expect": [
+      "a_length_is_added_to_every_width",
+      "a_closed_cleft_leaves_no_corner_where_a_length_is_added",
+      "every_route_adds_the_length_in_a_closed_cleft"
+     ]
+    },
+    {
+     "name": "first_length_at_both_sides",
+     "file": "src/operations/branch_join.rs",
+     "old": "let k = data.width * (1.0 - law.far.at(p, away)) * (1.0 - data.cut * law.front.at(p, 0.0))\n            + data.extra;",
+     "new": "let k = data.width * (1.0 - law.far.at(p, away)) * (1.0 - data.cut * law.front.at(p, 0.0))\n            + self.data.sides[0].extra;",
+     "expect": [
+      "a_length_is_added_to_every_width"
+     ]
+    },
+    {
+     "name": "side_value_halves_it",
+     "file": "src/operations/branch_join.rs",
+     "old": "let k = data.width * (1.0 - law.far.at(p, away)) * (1.0 - data.cut * law.front.at(p, 0.0))\n            + data.extra;",
+     "new": "let k = data.width * (1.0 - law.far.at(p, away)) * (1.0 - data.cut * law.front.at(p, 0.0))\n            + 0.5 * data.extra;",
+     "expect": [
+      "a_length_is_added_to_every_width"
+     ]
+    },
+    {
+     "name": "side_takes_the_larger",
+     "file": "src/operations/branch_join.rs",
+     "old": "let k = data.width * (1.0 - law.far.at(p, away)) * (1.0 - data.cut * law.front.at(p, 0.0))\n            + data.extra;",
+     "new": "let k = (data.width * (1.0 - law.far.at(p, away)) * (1.0 - data.cut * law.front.at(p, 0.0)))\n            .law_max(data.extra);",
+     "expect": [
+      "a_length_is_added_to_every_width"
+     ]
+    },
+    {
+     "name": "branch_refuses_no_length",
+     "file": "src/operations/branch_join.rs",
+     "old": "if !widths.chain([(c.width, c.extra)]).all(added) {",
+     "new": "if false && !widths.chain([(c.width, c.extra)]).all(added) {",
+     "expect": [
+      "an_added_length_out_of_range_is_refused"
+     ]
+    },
+    {
+     "name": "side_text_loses_it",
+     "file": "src/operations/branch_join.rs",
+     "old": "/// A length added to the width after its fades, >= 0 (0: the join closes where they end)\n    #[serde(default)]",
+     "new": "/// A length added to the width after its fades, >= 0 (0: the join closes where they end)\n    #[serde(default, skip_deserializing)]",
+     "expect": [
+      "a_text_without_an_added_length_adds_nothing"
+     ]
+    },
+    {
+     "name": "cleft_text_loses_it",
+     "file": "src/operations/branch_join.rs",
+     "old": "/// A length added to the width after its share and its fade, >= 0 (0: the join closes where they end)\n    #[serde(default)]",
+     "new": "/// A length added to the width after its share and its fade, >= 0 (0: the join closes where they end)\n    #[serde(default, skip_deserializing)]",
+     "expect": [
+      "a_text_without_an_added_length_adds_nothing"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "a stored tree is refused before it is decoded",
+   "targets": {
+    "test_binary_refusal": 7
+   },
+   "cases": [
+    {
+     "name": "file_checked_late",
+     "file": "src/io/asdf.rs",
+     "old": "let semantics =\n        crate::provenance::sdf_load_verdict(header.semantics_id, \"ASDF\", allow_unpinned)?;\n\n    // 2. Read entire body into buffer (necessary for CRC validation before deserialize)\n    let mut body = Vec::new();\n    reader.read_to_end(&mut body)?;\n\n    // 3. Verify CRC BEFORE deserialization (fail-fast on corruption)\n    let actual_crc = crc32fast::hash(&body);\n    if actual_crc != header.crc32 {\n        return Err(IoError::CrcMismatch {\n            expected: header.crc32,\n            actual: actual_crc,\n        });\n    }\n\n    // 4. Deserialize the whole body: every length is checked against the bytes that remain and\n    // ASDF_BINCODE_LIMIT before anything is allocated, nesting stops at ASDF_MAX_DEPTH, and bytes\n    // after the tree are refused (the writer never leaves any)\n    #[allow(\n        clippy::disallowed_methods,\n        reason = \"stored form checked: the header identifier went through sdf_load_verdict before this decode\"\n    )]\n    let tree: SdfTree =\n        alice_serial::bincode1::from_slice_with_depth(&body, ASDF_BINCODE_LIMIT, ASDF_MAX_DEPTH)\n            .map_err(|e| IoError::Serialization(e.to_string()))?;\n    crate::modifiers::check_repeat_cells_tree(&tree.root)\n        .map_err(|e| IoError::InvalidFormat(format!(\"ASDF: {e}\")))?;\n    Ok(Checked::new(tree, semantics)",
+     "new": "let semantics =\n        crate::provenance::sdf_load_verdict(header.semantics_id, \"ASDF\", allow_unpinned);\n\n    // 2. Read entire body into buffer (necessary for CRC validation before deserialize)\n    let mut body = Vec::new();\n    reader.read_to_end(&mut body)?;\n\n    // 3. Verify CRC BEFORE deserialization (fail-fast on corruption)\n    let actual_crc = crc32fast::hash(&body);\n    if actual_crc != header.crc32 {\n        return Err(IoError::CrcMismatch {\n            expected: header.crc32,\n            actual: actual_crc,\n        });\n    }\n\n    // 4. Deserialize the whole body: every length is checked against the bytes that remain and\n    // ASDF_BINCODE_LIMIT before anything is allocated, nesting stops at ASDF_MAX_DEPTH, and bytes\n    // after the tree are refused (the writer never leaves any)\n    #[allow(\n        clippy::disallowed_methods,\n        reason = \"stored form checked: the header identifier went through sdf_load_verdict before this decode\"\n    )]\n    let tree: SdfTree =\n        alice_serial::bincode1::from_slice_with_depth(&body, ASDF_BINCODE_LIMIT, ASDF_MAX_DEPTH)\n            .map_err(|e| IoError::Serialization(e.to_string()))?;\n    crate::modifiers::check_repeat_cells_tree(&tree.root)\n        .map_err(|e| IoError::InvalidFormat(format!(\"ASDF: {e}\")))?;\n    Ok(Checked::new(tree, semantics?)",
+     "expect": [
+      "a_body_with_fewer_fields_is_refused_before_it_is_decoded"
+     ]
+    },
+    {
+     "name": "packet_checked_late",
+     "file": "src/asp_bridge.rs",
+     "old": "let semantics =\n        sdf_load_verdict(stored, \"ASP I-packet\", allow_unpinned).map_err(|e| e.to_string())?;\n\n    #[allow(\n        clippy::disallowed_methods,\n        reason = \"stored form checked: the identifier in the first 32 coefficient entries went through sdf_load_verdict above\"\n    )]\n    let decoded = alice_serial::bincode1::from_slice_with_depth(\n        &bytes[offset..],\n        ASP_BINCODE_LIMIT,\n        crate::io::ASDF_MAX_DEPTH,\n    );\n    let tree: SdfTree = decoded.map_err(|e| format!(\"ASDF decode failed: {}\", e))?;\n    crate::modifiers::check_repeat_cells_tree(&tree.root)\n        .map_err(|e| format!(\"ASP I-packet: {e}\"))?;\n    Ok(Checked::new(tree, semantics)",
+     "new": "let semantics =\n        sdf_load_verdict(stored, \"ASP I-packet\", allow_unpinned).map_err(|e| e.to_string());\n\n    #[allow(\n        clippy::disallowed_methods,\n        reason = \"stored form checked: the identifier in the first 32 coefficient entries went through sdf_load_verdict above\"\n    )]\n    let decoded = alice_serial::bincode1::from_slice_with_depth(\n        &bytes[offset..],\n        ASP_BINCODE_LIMIT,\n        crate::io::ASDF_MAX_DEPTH,\n    );\n    let tree: SdfTree = decoded.map_err(|e| format!(\"ASDF decode failed: {}\", e))?;\n    crate::modifiers::check_repeat_cells_tree(&tree.root)\n        .map_err(|e| format!(\"ASP I-packet: {e}\"))?;\n    Ok(Checked::new(tree, semantics?)",
+     "expect": [
+      "a_body_with_fewer_fields_is_refused_before_it_is_decoded"
+     ]
+    },
+    {
+     "name": "text_not_checked",
+     "file": "src/io/json.rs",
+     "old": "sdf_load_verdict(stored, FORMAT, allow_unpinned)?",
+     "new": "sdf_load_verdict(stored.filter(|_| false), FORMAT, true)?",
+     "expect": [
+      "a_text_stamped_with_fewer_fields_is_refused_too"
+     ]
+    },
+    {
+     "name": "text_judged_late",
+     "file": "src/io/json.rs",
+     "old": "allow_unpinned)?;\n    Ok(Checked::new(decode(value)?, verdict))",
+     "new": "allow_unpinned);\n    let tree = decode(value)?;\n    Ok(Checked::new(tree, verdict?))",
+     "expect": [
+      "a_text_is_refused_by_its_identifier_before_its_tree_is_read"
+     ]
+    },
+    {
+     "name": "schema_text_judged_late",
+     "file": "src/llm_schema.rs",
+     "old": ".map_err(|e| format!(\"semantics identifier: {e}\"))?;\n    let tree = crate::io::json::decode(value).map_err(|e| format!(\"SDF tree error: {e}\"))?;",
+     "new": ".map_err(|e| format!(\"semantics identifier: {e}\"));\n    let tree = crate::io::json::decode(value).map_err(|e| format!(\"SDF tree error: {e}\"))?;\n    let semantics = semantics?;",
+     "expect": [
+      "a_text_is_refused_by_its_identifier_before_its_tree_is_read"
+     ]
+    },
+    {
+     "name": "old_identifier_accepted",
+     "file": "src/semantics.rs",
+     "old": "pub const PREVIOUS_SDF_SEMANTICS_IDS: &[[u8; 32]] = &[];",
+     "new": "pub const PREVIOUS_SDF_SEMANTICS_IDS: &[[u8; 32]] = &[hex32(\n    \"6730c5153e197b10d3de648c6e6f52c871f349312aad4f032f804ec184579cf0\",\n)];",
+     "expect": [
+      "the_identifier_with_fewer_fields_is_not_an_accepted_one"
+     ]
+    },
+    {
+     "name": "identifier_before_the_ellipsoid_back",
+     "file": "src/semantics.rs",
+     "old": "pub const PREVIOUS_SDF_SEMANTICS_IDS: &[[u8; 32]] = &[];",
+     "new": "pub const PREVIOUS_SDF_SEMANTICS_IDS: &[[u8; 32]] = &[hex32(\n    \"443238e4a561285522719dad6a7cec11e988f39406108593c375cd5762cb133d\",\n)];",
+     "expect": [
+      "a_file_from_before_the_ellipsoid_was_mended_is_refused"
+     ]
+    },
+    {
+     "name": "refusal_without_advice",
+     "file": "src/io/mod.rs",
+     "old": "expected {expected}; {}\",\n        crate::provenance::REBUILD",
+     "new": "expected {expected}; {}\",\n        \"\"",
+     "expect": [
+      "a_refusal_by_the_identifier_says_what_to_do"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "what the numbers cannot resolve",
+   "targets": {
+    "test_bent_section_stack_oracle": 28
+   },
+   "cases": [
+    {
+     "name": "width_limit_dropped",
+     "file": "src/primitives/bent_section_stack/mod.rs",
+     "old": "if across > FINEST * height {",
+     "new": "if false && across > FINEST * height {",
+     "expect": [
+      "what_the_numbers_cannot_resolve_is_refused_by_name",
+      "a_stored_stack_too_wide_to_resolve_is_refused"
+     ]
+    },
+    {
+     "name": "slope_limit_dropped",
+     "file": "src/primitives/bent_section_stack/mod.rs",
+     "old": "if rate * farthest > FINEST * height {",
+     "new": "if false && rate * farthest > FINEST * height {",
+     "expect": [
+      "what_the_numbers_cannot_resolve_is_refused_by_name"
+     ]
+    },
+    {
+     "name": "width_and_height_exchanged",
+     "file": "src/primitives/bent_section_stack/mod.rs",
+     "old": "if across > FINEST * height {",
+     "new": "if height > FINEST * across {",
+     "expect": [
+      "what_the_numbers_cannot_resolve_is_refused_by_name",
+      "a_stored_stack_too_wide_to_resolve_is_refused"
+     ]
+    },
+    {
+     "name": "rate_drops_the_bend",
+     "file": "src/primitives/bent_section_stack/mod.rs",
+     "old": "let rate = 1.0 + change / of(data.spacing) + bend;",
+     "new": "let rate = 1.0 + change / of(data.spacing) + 0.0 * bend;",
+     "expect": [
+      "what_the_numbers_cannot_resolve_is_refused_by_name"
+     ]
+    },
+    {
+     "name": "width_drops_the_depth",
+     "file": "src/primitives/bent_section_stack/mod.rs",
+     "old": "data.rows.iter().fold(depth.abs(), |m, r| {",
+     "new": "data.rows.iter().fold(0.0 * depth.abs(), |m, r| {",
+     "expect": [
+      "what_the_numbers_cannot_resolve_is_refused_by_name"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "where the search stops",
+   "filter": "primitives::bent_section_stack::search::tests",
+   "targets": {
+    "lib": 6
+   },
+   "cases": [
+    {
+     "name": "limit_dropped",
+     "file": "src/primitives/bent_section_stack/search.rs",
+     "old": "if work.done >= work.most {",
+     "new": "if false && work.done >= work.most {",
+     "expect": [
+      "primitives::bent_section_stack::search::tests::the_limit_counts_every_patch_of_the_place_and_changes_nothing_below_it"
+     ]
+    },
+    {
+     "name": "count_begun_again_in_each_box",
+     "file": "src/primitives/bent_section_stack/search.rs",
+     "old": "                        &mut work,",
+     "new": "                        &mut Work { done: 0, most: work.most },",
+     "expect": [
+      "primitives::bent_section_stack::search::tests::the_limit_counts_every_patch_of_the_place_and_changes_nothing_below_it"
+     ]
+    },
+    {
+     "name": "side_of_the_best_place_taken",
+     "file": "src/primitives/bent_section_stack/mod.rs",
+     "old": "let value = if near.stopped {",
+     "new": "let value = if false && near.stopped {",
+     "expect": [
+      "primitives::bent_section_stack::search::tests::a_stopped_search_does_not_trust_the_place_it_found"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "the range round a stopped reading",
+   "filter": "interval::tests::a_reading_that_stopped",
+   "targets": {
+    "lib": 1
+   },
+   "cases": [
+    {
+     "name": "stopped_reading_gives_a_range",
+     "file": "src/interval.rs",
+     "old": "if read.stopped || !read.value.is_finite() {",
+     "new": "if !read.value.is_finite() {",
+     "expect": [
+      "interval::tests::a_reading_that_stopped_bounds_nothing_round_it"
+     ]
+    }
+   ]
+  }
+ ]
+}
