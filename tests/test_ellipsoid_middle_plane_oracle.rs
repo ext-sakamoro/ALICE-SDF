@@ -76,6 +76,8 @@ struct Known {
     off_plane: f64,
     /// Whether `e_i |p_i| < e_i² − m²` holds for both other axes: the nearest point leaves the plane
     lifts: bool,
+    /// The axis whose middle plane the direction leans to
+    leans: Option<usize>,
 }
 
 /// The place whose nearest surface point is `e_i dir_i` (`dir` a unit vector) at the parameter `t`
@@ -104,15 +106,16 @@ fn known(e: [f32; 3], dir: [f64; 3], t: f64, order: [usize; 3], signs: u64) -> K
         distance: (t - 1.0) * m * m * normal.sqrt(),
         off_plane: p[2] / m,
         lifts,
+        leans: None,
     }
 }
 
-/// A unit vector of the first octant; every fourth one leans to a middle plane
-fn direction(rng: &mut Lcg, k: usize) -> [f64; 3] {
+/// A unit vector of the first octant; with `leans` it leans to that axis' middle plane
+fn direction(rng: &mut Lcg, leans: Option<usize>) -> [f64; 3] {
     loop {
         let mut d = [rng.next(), rng.next(), rng.next()];
-        if k % 4 == 3 {
-            d[k / 4 % 3] *= 10f64.powf(-6.0 * rng.next());
+        if let Some(i) = leans {
+            d[i] *= 10f64.powf(-6.0 * rng.next());
         }
         let l = d.iter().map(|v| v * v).sum::<f64>().sqrt();
         if l > 0.1 && l <= 1.0 {
@@ -183,18 +186,56 @@ fn compare(name: &str, places: &[Known]) {
     );
 }
 
-/// Places with `t` from `10^lo` to `10^hi` (or exactly 0), all axes, orders, signs and three sizes
+/// How many places of each set of half axes lean to the middle plane of each axis
+fn leaning(places: &[Known]) -> [[usize; 3]; AXES.len()] {
+    let mut count = [[0; 3]; AXES.len()];
+    for k in places {
+        let ratio = |e: [f32; 3]| {
+            let mut e = e.map(f64::from);
+            e.sort_by(|a, b| b.total_cmp(a));
+            e.map(|v| v / e[2])
+        };
+        let of = ratio(k.axes);
+        let set = AXES
+            .iter()
+            .position(|&e| {
+                ratio(e)
+                    .iter()
+                    .zip(of)
+                    .all(|(a, b)| (a / b - 1.0).abs() < 3e-7)
+            })
+            .expect("one of the sets");
+        if let Some(i) = k.leans {
+            count[set][i] += 1;
+        }
+    }
+    count
+}
+
+/// Places with `t` from `10^lo` to `10^hi` (or exactly 0), all axes, orders, signs and three sizes.
+/// About a quarter of the directions lean to a middle plane. Which one leans, and where to, is taken from the turn
+/// after the 180 of axes, sizes and orders, so that each of these meets each of those.
 fn places(seed: u64, lo: f64, hi: f64, on_the_plane: bool) -> Vec<Known> {
     let mut rng = Lcg(seed);
     let mut out = Vec::new();
     for k in 0..5400usize {
+        let turn = k / (AXES.len() * 3 * ORDERS.len());
+        let leans = (turn % 4 == 3).then_some(turn / 4 % 3);
         let e = AXES[k % AXES.len()].map(|v| v * [1.0, 0.037, 250.0][k / 10 % 3]);
         let order = ORDERS[k / 30 % ORDERS.len()];
-        let dir = direction(&mut rng, k);
+        let dir = direction(&mut rng, leans);
         let t = 10f64.powf(lo + (hi - lo) * rng.next());
         let t = if on_the_plane { 0.0 } else { t };
-        out.push(known(e, dir, t, order, (rng.next() * 8.0) as u64));
+        out.push(Known {
+            leans,
+            ..known(e, dir, t, order, (rng.next() * 8.0) as u64)
+        });
     }
+    let count = leaning(&out);
+    assert!(
+        count.iter().flatten().all(|&n| n > 0),
+        "a set never leans to one of its middle planes: {count:?}"
+    );
     out
 }
 
@@ -213,6 +254,11 @@ fn beside_the_middle_plane_the_distance_is_exact() {
     ] {
         let mut set = places(7, lo, hi, false);
         set.retain(|k| k.lifts && k.off_plane > 0.0);
+        // where both other half axes are longer than the smallest the nearest point can leave the plane
+        for (e, n) in AXES.iter().zip(leaning(&set)) {
+            let kept: usize = n.iter().sum();
+            assert_eq!(kept > 0, e[1] > e[2], "{name}: {e:?} leans {n:?} times");
+        }
         compare(name, &set);
     }
 }
@@ -232,7 +278,7 @@ fn beside_the_plane_far_out_the_distance_is_exact() {
     let mut set = Vec::new();
     for k in 0..5400usize {
         let e = AXES[k % AXES.len()];
-        let mut dir = direction(&mut rng, 0);
+        let mut dir = direction(&mut rng, None);
         dir[2] = 10f64.powf(-4.0 - 5.0 * rng.next());
         let l = dir.iter().map(|v| v * v).sum::<f64>().sqrt();
         let t = 1.0 + 3.0 * rng.next();
