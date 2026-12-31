@@ -1,0 +1,37 @@
+name: Planted changes
+
+# The untouched source first, every test program and lint to its end; the planted changes follow on the same source
+on:
+  push:
+    branches: ['wip/20261231-planted-changes-all']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_NET_RETRY: "5"
+  CARGO_HTTP_MULTIPLEXING: "false"
+
+jobs:
+  # Every test program and every lint of the untouched source, to the end: a first red elsewhere hides the rest
+  whole:
+    name: Untouched source to the end
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Tests
+        run: cargo test --locked --lib --tests --no-fail-fast
+      - name: Lints
+        if: ${{ !cancelled() }}
+        run: cargo clippy --locked --all-targets --keep-going
+        env:
+          RUSTFLAGS: "-Dwarnings"
