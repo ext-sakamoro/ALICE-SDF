@@ -580,7 +580,7 @@ const GOLDEN: &[(&str, &str)] = &[
     ),
     (
         "ellipsoid",
-        "36b81d6f2e5f6c019d6fa4ed6331b52ae953ec1bd4473696730f8c7b4ebfd9b6",
+        "69ee1ed9891a59ed6684e08928ff9d17e9f8d22a785e31bdcf7baceed75c1b69",
     ),
     (
         "rounded_cone",
@@ -1297,5 +1297,49 @@ const GOLDEN: &[(&str, &str)] = &[
     (
         "smooth_section_stack",
         "6a55c1a969935742641734035df5eb9d74b5d10905276b2197ab355fc7a1c3fe",
+    ),
+    (
+        "branch_join_added_length_sides",
+        "683a9eb3416835420a1e7d1ac405974b5cea0e0601e84df22095f872792c81a0",
+    ),
+    (
+        "branch_join_added_length_cleft",
+        "7e130e19073651842478fea92c6ba4573fba0803d0c1d6e58dcc900ad4acc90f",
+    ),
+    (
+        "join_around_added_length",
+        "7e130e19073651842478fea92c6ba4573fba0803d0c1d6e58dcc900ad4acc90f",
+    ),
+    (
+        "profiled_bar_one_place",
+        "a490cb08cec58669793de7feb96cbf928719a95ee490f7a6a091aecebc60893b",
+    ),
+    (
+        "profiled_bar_one_place_stretched",
+        "056894d9bf4e7a7e5a7b77fb1dce181743940f6133a5304497d77a03ebbdeab2",
+    ),
+    (
+        "profiled_bar_straight",
+        "1b2112eb1876e3a4043b04aa7255e3a33012fdb978f9dd026ec0e2828e16735d",
+    ),
+    (
+        "profiled_bar_straight_eased",
+        "d51b38d5ebba1f370aab93e900f957b35c052c278e405d594a22e2828db0a3d7",
+    ),
+    (
+        "profiled_bar_flattening_eased",
+        "ace6df2e2842d87a3bc3446bf538cc37d562fbf1f8125677410e50418d1ed178",
+    ),
+    (
+        "join_around_least_width_and_swell",
+        "fb65d1422c64fa24da71c28f31fe71dcbea4b29900b19ce2622e724162d340db",
+    ),
+    (
+        "twist_stop_no_angle",
+        "bc5df7d8a5998121f7bd6ac0b080238c4f8552e809b370395d507d0cfe099de0",
+    ),
+    (
+        "ellipsoid_beside_middle_plane",
+        "ff1ccabd0da5869f342922b721ae84bfb49ab63c7954b12602e99a3f8af01328",
     ),
 ];

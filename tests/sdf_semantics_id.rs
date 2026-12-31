@@ -18,7 +18,7 @@ const GOLDEN_SOURCE: &str = include_str!("test_det_golden.rs");
 // each alice-det-math function the crate calls folded as its own entry; no earlier identifier is
 // reproduced: an ellipsoid has other values beside its middle plane than under `443238e4…`, and the
 // repeat_finite fix moved three golden rows before that, see `ROWS_MOVED_AFTER_D7389231`
-const RECORDED_HEX: &str = "6730c5153e197b10d3de648c6e6f52c871f349312aad4f032f804ec184579cf0";
+const RECORDED_HEX: &str = "338e6630a36308ff85c416c9fa96266c6dcd6b0d218240c869ec7d94205e947b";
 
 /// The alice-det-math entry of the generations that folded it whole: its 0.5.2 at 2d01c63f
 /// identifier
@@ -119,15 +119,15 @@ const ROWS_ADDED_AFTER_443238E4: &[&str] = &[
     "ellipsoid_beside_middle_plane",
 ];
 
-/// The golden row of the ellipsoid at the hash it had before its root search was mended close to the
-/// plane at right angles to its smallest half axis. Every earlier identifier saw it so, and
-/// `golden_then` puts it back for all of them, whether or not the mend moved it: its points lie on that
-/// plane or, as far as they were chosen by hand, well away from it. The places beside the plane are the
-/// row `ellipsoid_beside_middle_plane`, which no earlier build had
-const ELLIPSOID_BEFORE_THE_MEND: (&str, &str) = (
+/// The golden row whose bits moved after `443238e4…`, with the hash it had then: the root search of the
+/// exact ellipsoid is mended close to the plane at right angles to its smallest half axis. This row's places
+/// aren't close to it: 41 of the 577 differ, by at most 6 last places (2.4e-7), as the root is now rounded in
+/// another form. Every earlier identifier saw the row with the old hash; `golden_then` puts it back for all of
+/// them. The places beside that plane are the row `ellipsoid_beside_middle_plane`, which no earlier build had
+const ROWS_MOVED_AFTER_443238E4: &[(&str, &str)] = &[(
     "ellipsoid",
     "36b81d6f2e5f6c019d6fa4ed6331b52ae953ec1bd4473696730f8c7b4ebfd9b6",
-);
+)];
 
 /// The alice-det-math functions folded since `443238e4…` (and so in no earlier identifier's fold)
 const FUNCTIONS_ADDED_AFTER_443238E4: &[&str] = &["acos64", "hypot64", "powf64", "sin_cos64"];
@@ -144,15 +144,10 @@ fn golden_before(added: &[&[&str]], moved: &[(&str, &str)]) -> [u8; 32] {
 
 /// The golden table digest of an earlier build: without the rows named in `added` (each must be a
 /// row of the table) and with each row in `moved` back at the hash it had then (each must be a row
-/// whose hash now differs), the ellipsoid's at [`ELLIPSOID_BEFORE_THE_MEND`]
+/// whose hash now differs), [`ROWS_MOVED_AFTER_443238E4`] always among them
 fn golden_then(added: &[&[&str]], moved: &[(&str, &str)]) -> [u8; 32] {
     let mut rows = golden_rows();
-    let ellipsoid = rows
-        .iter_mut()
-        .find(|(n, _)| n == ELLIPSOID_BEFORE_THE_MEND.0)
-        .expect("the ellipsoid is a row");
-    ELLIPSOID_BEFORE_THE_MEND.1.clone_into(&mut ellipsoid.1);
-    for (name, then) in moved {
+    for (name, then) in ROWS_MOVED_AFTER_443238E4.iter().chain(moved) {
         let row = rows
             .iter_mut()
             .find(|(n, _)| n == name)
@@ -480,10 +475,13 @@ fn the_6e98f0be_identifier_is_rejected_because_exactly_these_windows_moved() {
             match ROWS_MOVED_AFTER_D2D2F0DF
                 .iter()
                 .chain(ROWS_MOVED_AFTER_D7389231)
-                .chain([&ELLIPSOID_BEFORE_THE_MEND])
+                .chain(ROWS_MOVED_AFTER_443238E4)
                 .find(|(m, _)| *m == n)
             {
-                Some((_, then)) => (n, (*then).to_owned()),
+                Some((_, then)) => {
+                    assert_ne!(h, *then, "row {n} is listed as moved but has its old hash");
+                    (n, (*then).to_owned())
+                }
                 None => (n, h),
             }
         })
@@ -537,11 +535,10 @@ const ID_443238E4: &str = "443238e4a561285522719dad6a7cec11e988f39406108593c375c
 
 /// `443238e4…` (after the repeat_finite fix, before the ellipsoid's root search was mended) was an
 /// identifier of an earlier build: the golden table without `ROWS_ADDED_AFTER_443238E4` and with the
-/// ellipsoid's row at its old hash is that build's golden pin, which folds with this build's rule and
-/// det-math entries (`entries_before`) to it. So no other row moved; one that did, or a row added
-/// without being listed, fails here. It is refused because of the places beside the ellipsoid's middle
-/// plane, which that build had no row for: `tests/test_ellipsoid_middle_plane_oracle.rs` compares them
-/// with known distances. This fold alone is no proof that a file of that build has this build's values
+/// ellipsoid's row back at its old hash is that build's golden pin, which folds with this build's rule and
+/// det-math entries (`entries_before`) to it. So 1 row moved, and no other; a second one, or a row added
+/// without being listed, fails here. It is refused because of that row:
+/// `tests/test_ellipsoid_middle_plane_oracle.rs` compares the new values with known distances
 #[test]
 fn the_443238e4_identifier_was_these_rows_and_is_refused() {
     let golden = golden_then(&[ROWS_ADDED_AFTER_443238E4], &[]);
@@ -554,6 +551,7 @@ fn the_443238e4_identifier_was_these_rows_and_is_refused() {
         check_sdf_semantics(&unhex(ID_443238E4)),
         SemanticsCheck::Mismatch
     );
+    assert_eq!(ROWS_MOVED_AFTER_443238E4.len(), 1);
     assert!(ROWS_ADDED_AFTER_443238E4.contains(&"ellipsoid_beside_middle_plane"));
 }
 

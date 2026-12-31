@@ -17,7 +17,7 @@
 //! # Hex form (earlier `alice-det-math` generations in [`SDF_SEMANTICS_BY_DET_MATH`])
 //!
 //! ```text
-//! 6730c5153e197b10d3de648c6e6f52c871f349312aad4f032f804ec184579cf0
+//! 338e6630a36308ff85c416c9fa96266c6dcd6b0d218240c869ec7d94205e947b
 //! ```
 //!
 //! # Fold
@@ -67,7 +67,7 @@ pub const MUL_ADD_RULE: &str = "alice-sdf: Real::mul_add is a * b + c with two r
 pub const SDF_SEMANTICS_PINS: &[(&str, [u8; 32])] = &[
     (
         "golden tests/test_det_golden.rs GOLDEN",
-        hex32("b8ed467eba9cca763ec9001de4f32ff8317f2cf0611df8f053580383cedc64cd"),
+        hex32("96df891c1f14cfb08deb6b6cafeb98a074ec21e5c1a14e1496334ea125193ea1"),
     ),
     (
         "tag max / min rule",
@@ -358,17 +358,17 @@ pub const SDF_SEMANTICS_BY_DET_MATH: &[([u8; 32], [u8; 32])] = &[
 
 /// The identifier of what alice-sdf computes, in this build
 ///
-/// Hex: `6730c5153e197b10d3de648c6e6f52c871f349312aad4f032f804ec184579cf0`, the fold of
+/// Hex: `338e6630a36308ff85c416c9fa96266c6dcd6b0d218240c869ec7d94205e947b`, the fold of
 /// [`SDF_SEMANTICS_PINS`] and [`DET_MATH_PINS`]. The same value in every build, whatever cargo
 /// features are enabled.
 pub const SDF_SEMANTICS_ID: [u8; 32] =
-    hex32("6730c5153e197b10d3de648c6e6f52c871f349312aad4f032f804ec184579cf0");
+    hex32("338e6630a36308ff85c416c9fa96266c6dcd6b0d218240c869ec7d94205e947b");
 
 /// Earlier identifiers whose distances this build still computes to the same bits, newest first
 ///
 /// Empty: the root search of the exact ellipsoid is mended close to the plane at right angles to its
-/// smallest half axis, so an ellipsoid has other bits there than under `443238e4…` (after the
-/// repeat_finite fix) and every identifier before it, and an identifier says nothing about which nodes
+/// smallest half axis, so an ellipsoid has other values there, and elsewhere other last places, than
+/// under `443238e4…` (after the repeat_finite fix) and every identifier before it, and an identifier says nothing about which nodes
 /// the stored data came from. `tests/sdf_semantics_id.rs`
 /// `the_443238e4_identifier_was_these_rows_and_is_refused` folds it from this build's table,
 /// `tests/test_ellipsoid_middle_plane_oracle.rs` shows the values that changed.
