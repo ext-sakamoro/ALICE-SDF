@@ -830,6 +830,119 @@ fn every_refusal_has_its_name() {
     assert_eq!(seen, 22);
 }
 
+/// Four equal round sections of half width `w` on a straight line, one high
+fn wide(w: f32) -> Body {
+    Body {
+        rows: vec![[w, w, -w, 0.0]; 4],
+        first: -1.5,
+        spacing: 1.0,
+        line: BentLine {
+            start: 0.0,
+            length: 1.0,
+            angle: 0.0,
+            ease: 0.0,
+            depth: 0.0,
+        },
+        lowest: -0.5,
+        highest: 0.5,
+        end_join: 0.1,
+        reach: [0.1; 2],
+        ..tube(0.0)
+    }
+}
+
+/// The same height; the sections go from one width to twice that within three rows a `spacing` apart
+fn steep(spacing: f32) -> Body {
+    Body {
+        rows: [1.0f32, 1.0, 2.0, 2.0].map(|w| [w, w, -w, 0.0]).to_vec(),
+        first: -1.5 * spacing,
+        spacing,
+        ..wide(1.0)
+    }
+}
+
+/// What 64-bit numbers can't halve finely enough is refused when the stack is made, not found out by a search
+/// that doesn't come back. Nothing is evaluated here, so the test can't hang.
+///
+/// The limits by hand: the width may be `2^24` times the height 1. The slope of `steep` is at most
+/// `1 + 1/spacing` and its farthest height 0.6, so `2^-24` gives `1.007e7` and `2^-25` gives `2.013e7`, on both
+/// sides of `2^24 = 1.678e7`
+#[test]
+fn what_the_numbers_cannot_resolve_is_refused_by_name() {
+    let limit = 16_777_216.0_f32;
+    for taken in [wide(1.0), wide(limit), steep(1.0), steep(limit.recip())] {
+        if let Err(e) = taken.build() {
+            panic!("refused: {e}");
+        }
+    }
+    let refused = [
+        (wide(limit.next_up()), "too wide"),
+        (wide(1.0e24), "too wide"),
+        // the depth of the line and a section behind it count as well
+        (
+            Body {
+                line: BentLine {
+                    depth: 1.0e24,
+                    ..wide(1.0).line
+                },
+                ..wide(1.0)
+            },
+            "too wide",
+        ),
+        (steep(0.5 * limit.recip()), "too steep"),
+        // far from the origin the same slope is too much: the heights lie farther apart there
+        (
+            Body {
+                first: 1_048_576.0,
+                spacing: 1.0 / 1_073_741_824.0,
+                lowest: 1_048_575.5,
+                highest: 1_048_576.5,
+                ..steep(1.0)
+            },
+            "too steep",
+        ),
+        // wholly behind the line of a bend: any radius passes, and the skin is stretched by the depth
+        (
+            Body {
+                rows: vec![[1.0, -3.0e7, -3.0e7 - 8.0, -3.0e7 - 4.0]; 13],
+                ..tube(1.5)
+            },
+            "too steep",
+        ),
+    ];
+    for (i, (body, why)) in refused.iter().enumerate() {
+        match body.build() {
+            Ok(_) => panic!("{i}: accepted"),
+            Err(e) => assert!(e.to_string().contains(why), "{i}: {e}"),
+        }
+    }
+}
+
+/// The same limit where a stored body is read
+#[test]
+fn a_stored_stack_too_wide_to_resolve_is_refused() {
+    use alice_sdf::io::{from_json_string, to_json_string};
+    use alice_sdf::types::SdfTree;
+    let text = to_json_string(&SdfTree::new(wide(16_777_216.0).node())).expect("written");
+    from_json_string(&text).expect("the limit itself is read");
+    let wider = text.replace("\"half_width\": 16777216.0", "\"half_width\": 16777218.0");
+    assert_ne!(wider, text, "the width is in the text");
+    let said = from_json_string(&wider).expect_err("refused").to_string();
+    assert!(said.contains("too wide"), "{said}");
+}
+
+/// Both ends of the sections are sums; past the largest number they are none, and the refusal says that
+#[test]
+fn ends_past_the_largest_number_are_refused_as_no_numbers() {
+    let far = Body {
+        lowest: -3.0e38,
+        reach: [3.0e38, 0.1],
+        ..wide(1.0)
+    };
+    let e = far.build().expect_err("refused");
+    assert!(matches!(e, BentSectionStackError::NotFinite), "{e:?}");
+}
+
 #[test]
 fn degenerate_places_give_a_number() {
     let b = waisted(0.9);
