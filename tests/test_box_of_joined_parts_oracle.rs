@@ -105,6 +105,41 @@ fn branched_with_added_lengths(sides: [f32; 2]) -> SdfNode {
     SdfNode::branch_join(ball(), ball(), ball(), data).expect("a valid join")
 }
 
+/// Two balls of radius .6 in one place, joined with a width of .3 and an added length of .3: a ball of radius .7
+///
+/// The larger of the two instead of their sum would give .65.
+fn joined_with_a_width_and_a_length() -> SdfNode {
+    let join = JoinAroundData {
+        width: 0.3,
+        extra: 0.3,
+        kernel: SmoothKernel::Cubic,
+        fade: everywhere(),
+        least: None,
+        swell: None,
+    };
+    ball(0.0, 0.6)
+        .join_around(ball(0.0, 0.6), join)
+        .expect("a valid join")
+}
+
+/// Three balls of radius .6 in one place, .3 + .3 at both sides and .25 + .25 between them: a ball
+///
+/// Both sides have gone `g = .6/6 = .1` into the trunk, so `h = g²/(2 g + .001) = .0498`, nearly five times the
+/// `full` of .01: the cleft has all of its width.
+fn branched_with_widths_and_lengths() -> SdfNode {
+    let node = branched(0.0);
+    let SdfNode::BranchJoin { join, .. } = &node else {
+        panic!("a branch join");
+    };
+    let mut data = join.data().clone();
+    for side in &mut data.sides {
+        (side.width, side.extra) = (0.3, 0.3);
+    }
+    (data.cleft.width, data.cleft.extra, data.cleft.full) = (0.25, 0.25, 0.01);
+    let ball = || ball(0.0, 0.6);
+    SdfNode::branch_join(ball(), ball(), ball(), data).expect("a valid join")
+}
+
 fn bar(flatten: f32, bow: f32) -> SdfNode {
     SdfNode::profiled_bar(ProfiledBar {
         a: Vec3::new(-0.6, -0.4, 0.1),
@@ -251,11 +286,22 @@ fn the_box_holds_the_inside() {
         &longer,
         all(missed(ROOM, 0.7)),
     );
+    // the same width in two halves: the larger half alone would leave out what lies past .65
+    let halves = joined_with_a_width_and_a_length();
+    check(
+        f,
+        "join with a width and a length",
+        &halves,
+        all(missed(ROOM, 0.7)),
+    );
     // .6 at both sides and .5 between them: .6/6 + .5/6 deeper, the ball's own box
     let deepest = (0.6 + 0.5) / 6.0;
     let both = branched_with_added_lengths([0.6, 0.6]);
     let own = missed(ROOM, 0.6 + deepest);
     check(f, "branches with added lengths", &both, all(own));
+    // the same in halves: with the larger half alone the box ends .05 (sides) or .042 (cleft) before the skin
+    let halves = branched_with_widths_and_lengths();
+    check(f, "branches with widths and lengths", &halves, all(own));
     // at one side only: the sides differ by .1, so the cleft goes .5 (1 − .1/.5)³/6 below the deeper one
     let radius = 0.6 + 0.1 + 0.5 * 0.8_f32.powi(3) / 6.0;
     let spare = all(2.0 * (0.6 + deepest - radius) + missed(ROOM, radius));
