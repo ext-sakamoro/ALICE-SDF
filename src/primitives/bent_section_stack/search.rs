@@ -600,7 +600,7 @@ mod tests {
     ];
 
     /// Most patches one place may take. At 200,000 places drawn at random in a box round these bodies the
-    /// most was 1,276, at the places above 273: sixteen times the first leaves room for another rounding,
+    /// most was 1,276, at the places above under 300: sixteen times the first leaves room for another rounding,
     /// and a search without an end passes any number
     const MOST: u64 = 20_000;
 

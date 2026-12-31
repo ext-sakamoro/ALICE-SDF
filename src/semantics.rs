@@ -368,8 +368,8 @@ pub const SDF_SEMANTICS_ID: [u8; 32] =
 ///
 /// Empty: the root search of the exact ellipsoid is mended close to the plane at right angles to its
 /// smallest half axis, so an ellipsoid has other values there, and elsewhere other last places, than
-/// under `443238e4…` (after the repeat_finite fix) and every identifier before it, and an identifier says nothing about which nodes
-/// the stored data came from. `tests/sdf_semantics_id.rs`
+/// under `443238e4…` (after the repeat_finite fix) and every identifier before it, and an identifier
+/// says nothing about which nodes the stored data came from. `tests/sdf_semantics_id.rs`
 /// `the_443238e4_identifier_was_these_rows_and_is_refused` folds it from this build's table,
 /// `tests/test_ellipsoid_middle_plane_oracle.rs` shows the values that changed.
 /// None before it either: the repeat_finite fix (a finite repetition clamps its cell index to
