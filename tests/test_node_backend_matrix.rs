@@ -1386,7 +1386,7 @@ fn every_way_that_can_refuse_refuses_a_tree_without_shader_text() {
         feature = "ffi",
         feature = "volume"
     )) {
-        assert_eq!(ways.len(), 31, "a way was added or dropped");
+        assert_eq!(ways.len(), 32, "a way was added or dropped");
     }
     let mut wrong = Vec::new();
     let mut calls = 0usize;
