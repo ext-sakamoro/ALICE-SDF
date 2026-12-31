@@ -20,9 +20,9 @@ use crate::types::{SdfNode, SdfTree};
 pub fn validate_sdf_json(json: &str) -> Result<Checked<SdfTree>, String> {
     #[allow(
         clippy::disallowed_methods,
-        reason = "stored form checked: a serde_json::Value; the tree comes from io::json::split and sdf_load_verdict before it is returned"
+        reason = "stored form checked: a serde_json::Value; sdf_load_verdict judges its identifier before io::json::decode builds the tree"
     )]
-    let value: serde_json::Value = serde_json::from_str(json).map_err(|e| {
+    let mut value: serde_json::Value = serde_json::from_str(json).map_err(|e| {
         format!(
             "JSON parse error at line {} column {}: {}",
             e.line(),
@@ -30,10 +30,11 @@ pub fn validate_sdf_json(json: &str) -> Result<Checked<SdfTree>, String> {
             e
         )
     })?;
-    let (tree, stored) =
-        crate::io::json::split(value).map_err(|e| format!("SDF tree error: {e}"))?;
+    let stored =
+        crate::io::json::take_identifier(&mut value).map_err(|e| format!("SDF tree error: {e}"))?;
     let semantics = sdf_load_verdict(stored, crate::io::json::FORMAT, true)
         .map_err(|e| format!("semantics identifier: {e}"))?;
+    let tree = crate::io::json::decode(value).map_err(|e| format!("SDF tree error: {e}"))?;
 
     // Validate tree is non-empty
     if tree.node_count() == 0 {

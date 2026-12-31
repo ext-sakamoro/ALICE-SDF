@@ -39,9 +39,9 @@ fn stamped(tree: &SdfTree, provenance: &Provenance) -> Result<serde_json::Value,
     Ok(value)
 }
 
-/// The tree and the identifier a document carries (`None`: no identifier field)
-pub fn split(mut value: serde_json::Value) -> Result<(SdfTree, Option<[u8; 32]>), IoError> {
-    let stored = match value.as_object_mut().and_then(|o| o.remove(KEY)) {
+/// Takes the identifier out of a document (`None`: no identifier field)
+pub fn take_identifier(value: &mut serde_json::Value) -> Result<Option<[u8; 32]>, IoError> {
+    Ok(match value.as_object_mut().and_then(|o| o.remove(KEY)) {
         None => None,
         Some(serde_json::Value::String(hex)) => Some(
             Provenance::from_hex(&hex)
@@ -55,22 +55,29 @@ pub fn split(mut value: serde_json::Value) -> Result<(SdfTree, Option<[u8; 32]>)
                 "{FORMAT}: {KEY} is not a string"
             )));
         }
-    };
+    })
+}
+
+/// The tree of a document whose identifier has been taken out and judged
+pub fn decode(value: serde_json::Value) -> Result<SdfTree, IoError> {
     #[allow(
         clippy::disallowed_methods,
-        reason = "stored form checked: split returns the stored identifier with the tree; checked() and validate_sdf_json apply sdf_load_verdict"
+        reason = "stored form checked: checked() and validate_sdf_json apply sdf_load_verdict to the stored identifier before they call this"
     )]
     let tree: SdfTree =
         serde_json::from_value(value).map_err(|e| IoError::Serialization(e.to_string()))?;
     crate::modifiers::check_repeat_cells_tree(&tree.root)
         .map_err(|e| IoError::InvalidFormat(format!("{FORMAT}: {e}")))?;
-    Ok((tree, stored))
+    Ok(tree)
 }
 
-fn checked(value: serde_json::Value, allow_unpinned: bool) -> Result<Checked<SdfTree>, IoError> {
-    let (tree, stored) = split(value)?;
+fn checked(
+    mut value: serde_json::Value,
+    allow_unpinned: bool,
+) -> Result<Checked<SdfTree>, IoError> {
+    let stored = take_identifier(&mut value)?;
     let verdict = sdf_load_verdict(stored, FORMAT, allow_unpinned)?;
-    Ok(Checked::new(tree, verdict))
+    Ok(Checked::new(decode(value)?, verdict))
 }
 
 /// Save an SDF tree to JSON format (Streaming), stamped with this crate's identifier
@@ -93,7 +100,7 @@ pub fn save_asdf_json_with_provenance(
 
 #[allow(
     clippy::disallowed_methods,
-    reason = "stored form checked: a serde_json::Value only; the tree is built by split() and checked before it is returned"
+    reason = "stored form checked: a serde_json::Value only; the identifier is judged before decode() builds the tree"
 )]
 fn read_value(path: impl AsRef<Path>) -> Result<serde_json::Value, IoError> {
     let file = File::open(path)?;
@@ -133,7 +140,7 @@ pub fn to_json_string_with_provenance(
 
 #[allow(
     clippy::disallowed_methods,
-    reason = "stored form checked: a serde_json::Value only; the tree is built by split() and checked before it is returned"
+    reason = "stored form checked: a serde_json::Value only; the identifier is judged before decode() builds the tree"
 )]
 fn parse_value(json: &str) -> Result<serde_json::Value, IoError> {
     serde_json::from_str(json).map_err(|e| IoError::Serialization(e.to_string()))

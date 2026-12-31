@@ -13,6 +13,7 @@ use alice_sdf::io::{
     from_json_string, from_json_string_unverified, load, load_asdf, load_asdf_unverified,
     to_json_string_with_provenance, AsdfHeader,
 };
+use alice_sdf::llm_schema::validate_sdf_json;
 use alice_sdf::provenance::Provenance;
 use alice_sdf::types::{SdfNode, SdfTree};
 use alice_sdf::{PREVIOUS_SDF_SEMANTICS_IDS, SDF_SEMANTICS_ID};
@@ -152,6 +153,38 @@ fn a_text_stamped_with_fewer_fields_is_refused_too() {
     }
     let own = to_json_string_with_provenance(&tree, &Provenance::sdf()).expect("written");
     assert!(from_json_string(&own).is_ok());
+}
+
+/// The identifier is judged before the tree is decoded in the text form too: a text whose tree can't be read
+/// is refused by its identifier, and by its tree only under this build's own.
+#[test]
+fn a_text_is_refused_by_its_identifier_before_its_tree_is_read() {
+    let tree = SdfTree::new(SdfNode::sphere(1.0));
+    let said = |id: [u8; 32]| {
+        let text = to_json_string_with_provenance(&tree, &Provenance::new(id)).expect("written");
+        let mut value: serde_json::Value = serde_json::from_str(&text).expect("a document");
+        assert!(value["root"].is_object());
+        value["root"] = serde_json::json!(7);
+        let text = value.to_string();
+        [
+            from_json_string(&text).expect_err("refused").to_string(),
+            from_json_string_unverified(&text)
+                .expect_err("refused")
+                .to_string(),
+            validate_sdf_json(&text).expect_err("refused"),
+        ]
+    };
+    let (old, own) = (said(fewer_fields()), said(SDF_SEMANTICS_ID));
+    for (answer, control) in old.iter().zip(&own) {
+        assert!(
+            answer.contains(&format!("stored {FEWER_FIELDS}")),
+            "the identifier has to be named: {answer}"
+        );
+        assert!(
+            !control.contains("identifier"),
+            "the tree has to be reached under this build's identifier: {control}"
+        );
+    }
 }
 
 #[test]
