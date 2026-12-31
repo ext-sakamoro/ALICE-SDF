@@ -742,6 +742,7 @@
   },
   {
    "name": "a stored tree is refused before it is decoded",
+   "features": "asp",
    "targets": {
     "test_binary_refusal": 7
    },

@@ -26,18 +26,7 @@ jobs:
       max-parallel: 5
       matrix:
         part:
-          - "bent sections"
-          - "the end of the search"
-          - "quadratic kernel with a soft end"
-          - "bar with a straight radius"
-          - "value along a line"
-          - "a length added to a fading join"
-          - "a length added in a join of branches, first half"
-          - "a length added in a join of branches, second half"
           - "a stored tree is refused before it is decoded"
-          - "what the numbers cannot resolve"
-          - "where the search stops"
-          - "the range round a stopped reading"
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:

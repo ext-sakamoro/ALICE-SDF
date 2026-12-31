@@ -11,6 +11,7 @@ endless, so no program gets more than CASE_MEMORY_GB, on the untouched source as
 machine runs out of memory and the later entries are never reached.
 
 A part with a "filter" runs the tests inside the library whose path holds that text; its only target is "lib".
+A part with "features" builds with them too: a source behind a feature is not compiled without it.
 Only there may tests be filtered out, and the number of those that ran is checked all the same.
 """
 
@@ -44,6 +45,8 @@ def limited() -> None:
 def cargo(part: dict, log: pathlib.Path) -> int | None:
     """Exit code, or None when the time ran out"""
     words = ["cargo", "test", "--locked", "--no-fail-fast"]
+    if "features" in part:
+        words += ["--features", part["features"]]
     if "filter" in part:
         words += ["--lib", part["filter"]]
     else:
