@@ -730,6 +730,42 @@ mod tests {
         assert!(above >= 8, "{above} bounds above 0");
     }
 
+    /// Where the place found first is far from the nearest one, its distance and side say nothing
+    ///
+    /// At the places above the first patch settles on the nearest skin, so its own distance would pass there. Here it
+    /// settles on another part of the skin, more than 0.4 too far, inside the body and outside it
+    #[test]
+    fn a_stopped_search_does_not_trust_the_place_it_found() {
+        let node = waisted(0.4, 0.7);
+        for p in [
+            Vec3::new(0.0, 2.625, 0.6875),
+            Vec3::new(1.875, 4.8125, 4.8125),
+        ] {
+            let whole = node.within(p, MOST);
+            assert!(!whole.stopped && whole.value != 0.0, "{whole:?} at {p}");
+            let truth = f64::from(whole.value);
+            for most in [1, 2, 7, 40] {
+                let place = p.to_array().map(f64::from);
+                let found = node.built.tree.nearest(&node.built.skin, place, most);
+                assert!(
+                    found.stopped && found.distance > truth.abs() + 0.4,
+                    "{found:?} for {truth} at {p}, {most}: the place shows nothing"
+                );
+                let got = node.within(p, most);
+                let v = f64::from(got.value);
+                assert!(got.stopped, "{got:?} at {p}, {most}");
+                assert!(
+                    v.abs() <= truth.abs() + 1e-6,
+                    "{v} for {truth} at {p}, {most}"
+                );
+                assert!(
+                    v == 0.0 || (v > 0.0) == (truth > 0.0),
+                    "{v} for {truth} at {p}, {most}"
+                );
+            }
+        }
+    }
+
     /// The bound itself, against every signed distance that the place found leaves open
     ///
     /// Above a slab the farther face is a place of the skin as well, and seen from there the place is inside. So

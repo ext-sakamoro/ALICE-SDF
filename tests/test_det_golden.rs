@@ -274,6 +274,14 @@ fn the_added_length_shows_in_its_golden_rows() {
         rows += 1;
     }
     assert_eq!(rows, 3);
+    // These two are equal, and not by a mistake in copying: the same two balls, joined over the same width by the
+    // same cubic, at the same places, where the trunk is never the nearest. Each node adds the length in its own code
+    let of = |name: &str| GOLDEN.iter().find(|(n, _)| *n == name).expect("a row").1;
+    assert_eq!(
+        of("branch_join_added_length_cleft"),
+        of("join_around_added_length"),
+        "one of the two nodes adds the length in another way"
+    );
 }
 
 /// Cases of the bar, the join around and the stopped twist between those of the corpus: a bar whose ends are one

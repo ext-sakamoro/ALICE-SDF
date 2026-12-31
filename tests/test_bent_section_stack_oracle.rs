@@ -889,6 +889,18 @@ fn what_the_numbers_cannot_resolve_is_refused_by_name() {
             },
             "too wide",
         ),
+        // the depth alone: the sections lie round the line and are 16 across, but far out their places are coarse
+        (
+            Body {
+                rows: vec![[1.0, 3.0e7 + 8.0, 3.0e7 - 8.0, 3.0e7]; 4],
+                line: BentLine {
+                    depth: 3.0e7,
+                    ..wide(1.0).line
+                },
+                ..wide(1.0)
+            },
+            "too wide",
+        ),
         (steep(0.5 * limit.recip()), "too steep"),
         // far from the origin the same slope is too much: the heights lie farther apart there
         (
