@@ -851,7 +851,9 @@ fn wide(w: f32) -> Body {
     }
 }
 
-/// The same height; the sections go from one width to twice that within three rows a `spacing` apart
+/// The same height; the sections go from one width to twice that within three rows a `spacing` apart. The rows
+/// stand still from `spacing` above and below the middle on and the sections end 0.6 from it, so a body that is to
+/// be taken needs a spacing of 0.6 or less
 fn steep(spacing: f32) -> Body {
     Body {
         rows: [1.0f32, 1.0, 2.0, 2.0].map(|w| [w, w, -w, 0.0]).to_vec(),
@@ -865,12 +867,12 @@ fn steep(spacing: f32) -> Body {
 /// that doesn't come back. Nothing is evaluated here, so the test can't hang.
 ///
 /// The limits by hand: the width may be `2^24` times the height 1. The slope of `steep` is at most
-/// `1 + 1/spacing` and its farthest height 0.6, so `2^-24` gives `1.007e7` and `2^-25` gives `2.013e7`, on both
-/// sides of `2^24 = 1.678e7`
+/// `1 + 1/spacing` and its farthest height 0.6. The product may be `2^24 = 1.678e7`: a spacing of `3.6e-8` gives
+/// `1.667e7`, 0.993 of it, and `3.5e-8` gives `1.714e7`, 1.022 of it. `steep(0.5)` gives 1.8, a body as they come
 #[test]
 fn what_the_numbers_cannot_resolve_is_refused_by_name() {
     let limit = 16_777_216.0_f32;
-    for taken in [wide(1.0), wide(limit), steep(1.0), steep(limit.recip())] {
+    for taken in [wide(1.0), wide(limit), steep(0.5), steep(3.6e-8)] {
         if let Err(e) = taken.build() {
             panic!("refused: {e}");
         }
@@ -901,7 +903,7 @@ fn what_the_numbers_cannot_resolve_is_refused_by_name() {
             },
             "too wide",
         ),
-        (steep(0.5 * limit.recip()), "too steep"),
+        (steep(3.5e-8), "too steep"),
         // far from the origin the same slope is too much: the heights lie farther apart there
         (
             Body {

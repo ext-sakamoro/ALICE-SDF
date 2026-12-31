@@ -628,11 +628,6 @@ fn every_route_adds_the_length_where_the_join_is_closed() {
         }
         n
     };
-    let point = |n: &SdfNode, p: Vec3| {
-        let v = eval_interval(n, Vec3Interval::from_bounds(p, p));
-        assert!(v.hi - v.lo < 1e-4, "{p}: {v:?}");
-        0.5 * (v.lo + v.hi)
-    };
     let routes = |n: &SdfNode| (n.clone(), deep(n.clone()), n.clone().scale(2.0));
     let union = routes(&ball(LEFT).union(ball(RIGHT)));
     let mut g = Lcg(73);
@@ -641,6 +636,13 @@ fn every_route_adds_the_length_where_the_join_is_closed() {
         let bare = routes(&node(&join));
         join.extra = 0.12;
         let long = routes(&node(&join));
+        // the join's largest depth, where both values are the same, by hand from the two kernels
+        let deepest = 0.12
+            * if kernel == SmoothKernel::Cubic {
+                1.0 / 6.0
+            } else {
+                3.0 / 16.0
+            };
         let (mut seen, mut same) = ([0_u32; 4], 0);
         for _ in 0..20_000 {
             let p = g.place(1.0);
@@ -653,7 +655,6 @@ fn every_route_adds_the_length_where_the_join_is_closed() {
                 eval(&long.0, p),
                 eval(&long.1, p),
                 0.5 * eval(&long.2, 2.0 * p),
-                point(&long.0, p),
             ]) {
                 assert!(
                     (f64::from(got) - want).abs() < 5e-5,
@@ -661,6 +662,15 @@ fn every_route_adds_the_length_where_the_join_is_closed() {
                 );
                 *n += 1;
             }
+            // the range goes down by the largest depth of the width, over a single place too: it holds the value,
+            // and it is no wider than that
+            let range = eval_interval(&long.0, Vec3Interval::from_bounds(p, p));
+            let (lo, hi) = (f64::from(range.lo), f64::from(range.hi));
+            assert!(
+                lo - 5e-5 < want && want < hi + 5e-5 && hi - lo < deepest + 1e-4,
+                "{p}: {range:?} for {want}"
+            );
+            seen[3] += 1;
             for (a, b) in [
                 (eval(&bare.0, p), eval(&union.0, p)),
                 (eval(&bare.1, p), eval(&union.1, p)),

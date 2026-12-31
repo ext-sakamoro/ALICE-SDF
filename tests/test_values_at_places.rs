@@ -8,7 +8,11 @@
 //!
 //! Second sources: the 12 rows of `smooth_blend_soft_fifth` were worked out apart from this crate, and so were the
 //! 16 rows of `bent_section_stack_two_ends` (a round tube, the closed form with 40 digits), and 5 rows of
-//! `profiled_bar_through` are recorded in `test_profiled_bar_oracle.rs` as well. The other rows were recorded with
+//! `profiled_bar_through` are recorded in `test_profiled_bar_oracle.rs` as well. The 12 rows of
+//! `turn_and_nod_by_height`, the one scene with ellipsoids, were worked out from its numbers with 40 digits (the two
+//! turns, the true distance to an ellipsoid, the cubic blend) and lie within `1e-7` of that.
+//! It shows that these values are right, not that the ones recorded before the ellipsoid's search was mended were
+//! wrong: those lie as close and differ in the rounding. The other rows were recorded with
 //! this crate on one platform and have no second source: they hold the values fast, they don't show them right.
 //!
 //! The places of the scenes from `bars_twisted_to_a_stop` on were chosen so that a change of any number of the
