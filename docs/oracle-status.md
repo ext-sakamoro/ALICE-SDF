@@ -61,7 +61,7 @@ Per-file counts (the test names are in `tests/`):
 
 | File | Tests |
 |------|-------|
-| `test_bent_section_stack_oracle.rs` | 55 |
+| `test_bent_section_stack_oracle.rs` | 54 |
 | `test_provenance.rs` | 53 |
 | `test_coplanar_faces.rs` | 38 |
 | `test_terrain_destruction_oracle.rs` | 28 |
@@ -87,9 +87,9 @@ Per-file counts (the test names are in `tests/`):
 | `test_gpu_law_parity.rs` | 15 |
 | `test_io_round_trip.rs` | 15 |
 | `test_repeat_cells_oracle.rs` | 15 |
+| `test_round_bottom_oracle.rs` | 15 |
 | `test_compiled_evaluation.rs` | 14 |
 | `test_degenerate_input_oracle.rs` | 14 |
-| `test_round_bottom_oracle.rs` | 14 |
 | `test_validity_air_proof.rs` | 14 |
 | `test_io_format_oracle.rs` | 13 |
 | `test_join_around_oracle.rs` | 13 |

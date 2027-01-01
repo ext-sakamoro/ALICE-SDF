@@ -1841,31 +1841,6 @@ fn no_step_where_the_law_takes_over_at_a_sharp_tip() {
     }
 }
 
-/// One step of the node's net goes at most `spacing` along the skin, also where a step of height
-/// alone would go further
-#[test]
-fn the_net_is_even_along_the_skin() {
-    let b = long(waisted(0.9));
-    let law = soft_node(&b);
-    let net = law.places();
-    assert!(net.len() > 10 && net[0].len() > 10, "an empty net");
-    let mut longest = 0.0f64;
-    for i in 0..net.len() {
-        for j in 0..net[0].len() {
-            let next = net[i][(j + 1) % net[i].len()];
-            longest = longest.max(net[i][j].distance(next));
-            if i + 1 < net.len() {
-                longest = longest.max(net[i][j].distance(net[i + 1][j]));
-            }
-        }
-    }
-    assert!(
-        longest <= f64::from(SOFT.spacing) * (1.0 + 1e-6),
-        "a step of {longest}"
-    );
-    assert!(longest > 0.3 * f64::from(SOFT.spacing), "far too dense");
-}
-
 /// A round tube has one curving, 1 across and 0 along; bent, the hollow side has more
 #[test]
 fn the_tightest_radius_counts_both_sides() {
@@ -2651,14 +2626,15 @@ fn named_slope(s: &SoftFar) -> f64 {
         .map(|i| {
             let v = from + (full - from) * f64::from(i) / 10_000.0;
             let t = ((v - from) / (full - from)).min(1.0);
-            let steep = steep(k, radius, v);
+            let steep = rise(k, radius, v);
             let pace = 6.0 * t * (1.0 - t) / (full - from);
             1.0 + t * t * (3.0 - 2.0 * t) * (steep - 1.0) + pace * passes(k, radius, v) * steep
         })
         .fold(1.0, f64::max)
 }
 
-fn steep(k: f64, radius: f64, v: f64) -> f64 {
+/// `1/h'` by hand
+fn rise(k: f64, radius: f64, v: f64) -> f64 {
     1.0 / (1.0 - k * (radius - k) / ((v + k) * (v + radius)))
 }
 
@@ -2667,7 +2643,7 @@ fn passes(k: f64, radius: f64, d: f64) -> f64 {
     let t = (d * (d + 2.0 * radius)).sqrt();
     let beyond = (2.0 / k + 4.0 / radius) * (t * t + 2.0 * k * t + 2.0 * k * k) / k;
     let lost = beyond * ((d - t) / k).exp() * (1.0 + d / radius) / (1.0 + d / k);
-    -k * (1.0 - lost).ln() * steep(k, radius, d)
+    -k * (1.0 - lost).ln() * rise(k, radius, d)
 }
 
 /// The slope of a form whose sections run on by `reach` only, by hand: the join reads the soft form with a share near
@@ -2714,7 +2690,7 @@ fn named_near_a_rim(s: &SoftFar, join: f64, reach: f64) -> f64 {
         .map(|i| {
             let v = from + (full - from) * f64::from(i) / 2_000.0;
             let (b, pace) = over(v);
-            1.0 - b + (pace * (farthest(v) - v) - b).max(0.0) * steep(k, radius, v)
+            1.0 - b + (pace * (farthest(v) - v) - b).max(0.0) * rise(k, radius, v)
         })
         .fold(1.0, f64::max);
     // the join's share at a place that far from the skin which still sees the rim
@@ -2728,7 +2704,7 @@ fn named_near_a_rim(s: &SoftFar, join: f64, reach: f64) -> f64 {
             0.5 * h * h
         }
     };
-    let past = 1.5 * adds / (full - from) * steep(k, radius, from);
+    let past = 1.5 * adds / (full - from) * rise(k, radius, from);
     // a value over the distance lies no farther than `full`, one under it as far as the value can still be `full`
     let over = share(full) * (named_slope(s) - 1.0 + past);
     let under = share(farthest(full)) * (turned - 1.0);

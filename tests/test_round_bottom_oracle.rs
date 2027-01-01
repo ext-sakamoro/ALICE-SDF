@@ -560,3 +560,22 @@ fn a_text_without_the_arc_has_none() {
     }
     assert!(told > 200, "{told}");
 }
+
+/// The stored form is that of the join's numbers alone, with the arc and without: how the node keeps the arc it works
+/// out changes no byte
+#[test]
+fn the_stored_bytes_are_those_of_the_numbers() {
+    use alice_sdf::operations::JoinAround;
+    let mut read = 0;
+    for data in [even(0.2), with(even(0.2), R, A)] {
+        let node = JoinAround::new(data.clone()).expect("a join in range");
+        let text = |bytes: serde_json::Result<Vec<u8>>| bytes.expect("written");
+        let (got, want) = (
+            text(serde_json::to_vec(&node)),
+            text(serde_json::to_vec(&data)),
+        );
+        assert!(got == want, "{}", String::from_utf8_lossy(&got));
+        read += got.len();
+    }
+    assert!(read > 250, "{read} bytes");
+}

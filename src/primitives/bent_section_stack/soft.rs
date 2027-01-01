@@ -112,7 +112,6 @@
 //! Author: Moroya Sakamoto
 
 use alice_det_math::{exp64, ln64, sqrt64};
-use glam::DVec3;
 use std::f64::consts::{FRAC_PI_2, PI};
 
 use super::search::Tree;
@@ -319,7 +318,7 @@ impl Soft {
             let h = low + (i as f64 + 0.5) * self.step;
             let level = skin.level(&skin.pieces[skin.piece_at(h)], h);
             // the section lies in one plane
-            let off = skin.off_plane(&level, p);
+            let off = Skin::off_plane(&level, p);
             if off.abs() > reach {
                 continue;
             }
@@ -400,7 +399,7 @@ impl Soft {
             }
             let (mut free, mut behind) = (0.0, look);
             for _ in 0..24 {
-                let t = 0.5 * (free + behind);
+                let t = f64::midpoint(free, behind);
                 if near(at(t)) >= t - slack {
                     free = t;
                 } else {
@@ -456,26 +455,6 @@ impl Soft {
             double: nearest.map(|n| n.0),
             first,
         }
-    }
-
-    /// The net's places, one row for each height, once round
-    pub(super) fn places(&self, skin: &Skin) -> Vec<Vec<DVec3>> {
-        let low = ends(skin).0;
-        (0..self.steps)
-            .map(|i| {
-                let h = low + (i as f64 + 0.5) * self.step;
-                let level = skin.level(&skin.pieces[skin.piece_at(h)], h);
-                let at = |(half, u): &(usize, [f64; 4]), side: f64| {
-                    let s = skin.spot(&level, *half, *u).at;
-                    DVec3::new(side * s[0], s[1], s[2])
-                };
-                self.ring
-                    .iter()
-                    .map(|r| at(r, 1.0))
-                    .chain(self.ring.iter().rev().map(|r| at(r, -1.0)))
-                    .collect()
-            })
-            .collect()
     }
 }
 
@@ -571,7 +550,7 @@ impl Law {
         }
         let mut high = low + step;
         for _ in 0..48 {
-            let d = 0.5 * (low + high);
+            let d = f64::midpoint(low, high);
             if under(d) {
                 low = d;
             } else {
@@ -683,7 +662,11 @@ fn back(k: f64, radius: f64, s: f64) -> f64 {
     }
     // h(D) ≤ D, as the radius is over the width
     let (mut low, mut high) = (s, 2.0 * s + k);
-    while ball(k, radius, high) < s {
+    loop {
+        let short = ball(k, radius, high) < s;
+        if !short {
+            break;
+        }
         low = high;
         high *= 2.0;
     }
@@ -699,7 +682,7 @@ fn back(k: f64, radius: f64, s: f64) -> f64 {
         let next = if next > low && next < high {
             next
         } else {
-            0.5 * (low + high)
+            f64::midpoint(low, high)
         };
         if (next - d).abs() <= 1e-14 * high || next <= low || next >= high {
             return next;
@@ -735,7 +718,7 @@ fn past_rim(k: f64, from: f64, radius: f64, net: f64) -> Option<f64> {
         return None;
     }
     for _ in 0..60 {
-        let d = 0.5 * (low + high);
+        let d = f64::midpoint(low, high);
         if half_wall(k, d) <= most {
             low = d;
         } else {
@@ -757,7 +740,7 @@ fn cut(k: f64, from: f64, radius: f64) -> Option<f64> {
         return Some(high);
     }
     loop {
-        let d = 0.5 * (low + high);
+        let d = f64::midpoint(low, high);
         if d <= low || d >= high {
             break;
         }
@@ -833,9 +816,11 @@ fn curvings(skin: &Skin, l: &Look) -> [f64; 2] {
     // the two forms of the surface, and the roots of their quotient
     let (e, f, g) = (dot(s.h, s.h), dot(s.h, s.g), dot(s.g, s.g));
     let (a, b, c) = (dot(two.hh, n), dot(two.hg, n), dot(two.gg, n));
-    let w = e * g - f * f;
-    let mean = 0.5 * (a * g - 2.0 * b * f + c * e) / w;
-    let whole = (a * c - b * b) / w;
+    // the determinants of two symmetric forms: the square of the mixed term comes off
+    #[allow(clippy::suspicious_operation_groupings)]
+    let (w, form) = (e * g - f * f, a * c - b * b);
+    let mean = f64::midpoint(a * g - 2.0 * b * f, c * e) / w;
+    let whole = form / w;
     let root = sqrt64((mean * mean - whole).law_max(0.0));
     [mean + root, mean - root]
 }
@@ -903,7 +888,7 @@ mod tests {
         BentLine, BentSectionStack, BentSectionStackData, BentSectionStackError, SectionRow,
         SoftFar,
     };
-    use super::{cut, Soft};
+    use super::{cut, ends, Soft};
     use crate::io::{from_json_string, load_asdf, save_asdf, to_json_string};
     use crate::types::{SdfNode, SdfTree};
     use std::cell::Cell;
@@ -1084,6 +1069,90 @@ mod tests {
         let (n, said) = with(0.5);
         assert_eq!(said, Ok("accepted"));
         assert_eq!(n, 1);
+    }
+
+    /// Unlike sections with a waist, front and back of their own, exponent 2.25, bent by 0.9 with soft ends
+    #[allow(
+        clippy::disallowed_methods,
+        clippy::cast_possible_truncation,
+        reason = "numbers of a test body"
+    )]
+    fn waisted() -> BentSectionStack {
+        let row = |i: u8| {
+            let y = -0.5 + 0.5 * f64::from(i);
+            let w = 1.1 - 0.35 * (-(y - 2.4).powi(2)).exp();
+            let m = 0.1 * (0.8 * y).sin();
+            SectionRow {
+                half_width: w as f32,
+                front: (m + 0.75 * w + 0.05) as f32,
+                back: (m - 0.65 * w) as f32,
+                middle: m as f32,
+            }
+        };
+        BentSectionStack::from_data(BentSectionStackData {
+            rows: (0..13).map(row).collect(),
+            first: -0.5,
+            spacing: 0.5,
+            exponent: 2.25,
+            line: BentLine {
+                start: 3.5,
+                length: 1.5,
+                angle: 0.9,
+                ease: 0.1,
+                depth: 0.0,
+            },
+            lowest: 0.0,
+            highest: 5.0,
+            end_join: 0.6,
+            reach: [1.6; 2],
+            inward: 0.0,
+            rest: [0.1; 2],
+            soft: Some(SoftFar {
+                radius: 0.373,
+                ..FITS
+            }),
+        })
+        .expect("a stack")
+    }
+
+    /// One step of the net goes at most `spacing` along the skin, also where a step of height alone would go further
+    #[test]
+    fn the_net_is_even_along_the_skin() {
+        let stack = waisted();
+        let (soft, skin) = (stack.soft.as_ref().expect("a soft form"), &stack.built.skin);
+        let low = ends(skin).0;
+        // the places the sum is taken over, one row for each height, once round
+        let net: Vec<Vec<[f64; 3]>> = (0..soft.steps)
+            .map(|i| {
+                let h = low + (i as f64 + 0.5) * soft.step;
+                let level = skin.level(&skin.pieces[skin.piece_at(h)], h);
+                let at = |(half, u): &(usize, [f64; 4]), side: f64| {
+                    let s = skin.spot(&level, *half, *u).at;
+                    [side * s[0], s[1], s[2]]
+                };
+                let right = soft.ring.iter().map(|r| at(r, 1.0));
+                right
+                    .chain(soft.ring.iter().rev().map(|r| at(r, -1.0)))
+                    .collect()
+            })
+            .collect();
+        assert!(net.len() > 10 && net[0].len() > 10, "an empty net");
+        let apart = |a: [f64; 3], b: [f64; 3]| {
+            let [x, y, z] = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+            (x * x + y * y + z * z).sqrt()
+        };
+        let mut longest = 0.0f64;
+        for i in 0..net.len() {
+            for j in 0..net[i].len() {
+                longest = longest.max(apart(net[i][j], net[i][(j + 1) % net[i].len()]));
+                if i + 1 < net.len() {
+                    longest = longest.max(apart(net[i][j], net[i + 1][j]));
+                }
+            }
+        }
+        let spacing = f64::from(FITS.spacing);
+        assert!(longest <= spacing * (1.0 + 1e-6), "a step of {longest}");
+        assert!(longest > 0.3 * spacing, "far too dense: {longest}");
     }
 
     /// The ball's rays added up by the angle from the nearest place, 20,000 middles: the sum the closed form

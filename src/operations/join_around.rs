@@ -302,7 +302,8 @@ impl From<FadeError> for JoinAroundError {
 pub struct JoinAround {
     data: JoinAroundData,
     fade: FadeLaw,
-    round: Option<Arc>,
+    /// Kept apart, so that the node without one stays small
+    round: Option<Box<Arc>>,
     /// `1 / reach` and the swell's fades
     swell: Option<(f32, Vec<FadeLaw>)>,
 }
@@ -357,7 +358,9 @@ impl JoinAround {
         }
         let round = match data.round {
             None => None,
-            Some(r) if data.kernel == SmoothKernel::Cubic => Some(Arc::new(r).ok_or(E::Round)?),
+            Some(r) if data.kernel == SmoothKernel::Cubic => {
+                Some(Box::new(Arc::new(r).ok_or(E::Round)?))
+            }
             Some(_) => return Err(E::Round),
         };
         let fade = FadeLaw::new(data.fade)?;
@@ -409,7 +412,11 @@ impl JoinAround {
         let widest = self.width(self.data.width + self.data.extra) * 1.000_001;
         let blend = widest * self.data.kernel.max_deficit_per_width();
         // where the width is under the circle's own, 0 included, the circle can lie deeper
-        let blend = blend.law_max(self.round.map_or(0.0, |r| r.depth(0.0) * 1.000_001));
+        let blend = blend.law_max(
+            self.round
+                .as_ref()
+                .map_or(0.0, |r| r.depth(0.0) * 1.000_001),
+        );
         next_up(blend + self.height().law_max(0.0) * 1.000_001)
     }
 
@@ -467,7 +474,7 @@ impl JoinAround {
         // the value lies between the cubic's and the circle's, each by itself: it doesn't fall steadily with the width.
         // The circle's depth never rises with the difference; its few operations round by parts of the radius and of
         // where it ends, which grows as the gap narrows
-        let round = self.round.map_or(0.0, |r| {
+        let round = self.round.as_ref().map_or(0.0, |r| {
             r.depth((a - b).abs().lo) + 1e-6 * (r.radius + r.end)
         });
         let deepest = deepest.hi.law_max(round);

@@ -72,7 +72,7 @@ mod skin;
 mod soft;
 
 use alice_det_math::sin_cos64;
-use glam::{DVec3, Vec3};
+use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -461,7 +461,7 @@ thread_local! {
 
 /// Opens one document: equal stacks in it are checked once and shared. Nothing is kept afterwards, whichever way
 /// `read` ends; a document opened within another belongs to the outer one
-pub(crate) fn opening<T>(read: impl FnOnce() -> T) -> T {
+pub fn opening<T>(read: impl FnOnce() -> T) -> T {
     struct Close(bool);
     impl Drop for Close {
         fn drop(&mut self) {
@@ -735,14 +735,6 @@ impl BentSectionStack {
         self.soft
             .as_ref()
             .map_or_else(|| soft::least_radius(&self.built.skin), |s| s.found) as f32
-    }
-
-    /// The net the soft form adds up over, one row of places for each height; empty without a soft form
-    #[must_use]
-    pub fn places(&self) -> Vec<Vec<DVec3>> {
-        self.soft
-            .as_ref()
-            .map_or_else(Vec::new, |s| s.places(&self.built.skin))
     }
 
     /// The value's steps past both rims, added; 0 where the sections run on by the join's width.

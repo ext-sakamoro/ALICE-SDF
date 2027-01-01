@@ -494,7 +494,7 @@ impl Skin {
     }
 
     /// How far a place lies along the line from the plane of the section
-    pub(super) fn off_plane(&self, l: &Level, p: V3) -> f64 {
+    pub(super) fn off_plane(l: &Level, p: V3) -> f64 {
         (p[1] - l.y) * l.cos - (p[2] - l.z) * l.sin
     }
 
