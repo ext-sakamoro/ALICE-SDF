@@ -215,6 +215,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: trial-tests
+      # as in ci.yml: an offline `cargo metadata` in one macOS test resolves every platform's crates
+      - name: Fetch every platform's locked crates
+        run: cargo fetch --locked
       - name: Bent stacks and joins (library tests)
         if: ${{ !cancelled() }}
         run: cargo test --no-fail-fast --lib
