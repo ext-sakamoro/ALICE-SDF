@@ -1,0 +1,461 @@
+{
+ "src": "10e71960c307b55e2ba3e86e684a922b6bdbf643",
+ "tests": "5a649d3e9221b6563c83fb917198b713584d6b59",
+ "parts": [
+  {
+   "name": "the stated radius of the soft form",
+   "targets": {
+    "test_bent_section_stack_oracle": 54
+   },
+   "cases": [
+    {
+     "name": "found_radius_in_the_sum",
+     "file": "src/primitives/bent_section_stack/soft.rs",
+     "old": "            radius,\n            found,\n            slope:",
+     "new": "            radius: found,\n            found,\n            slope:",
+     "expect": [
+      "the_law_takes_the_stated_radius"
+     ]
+    },
+    {
+     "name": "curving_unchecked",
+     "file": "src/primitives/bent_section_stack/soft.rs",
+     "old": "if radius > allows {",
+     "new": "if false && radius > allows {",
+     "expect": [
+      "a_radius_over_the_tightest_curving_is_refused_with_what_it_allows",
+      "the_radius_a_refusal_names_passes_when_it_is_stated"
+     ]
+    },
+    {
+     "name": "curving_without_the_share",
+     "file": "src/primitives/bent_section_stack/soft.rs",
+     "old": "let allows = found * (1.0 - SHARE);",
+     "new": "let allows = found;",
+     "expect": [
+      "a_radius_over_the_tightest_curving_is_refused_with_what_it_allows"
+     ]
+    },
+    {
+     "name": "curving_outward_left_out",
+     "file": "src/primitives/bent_section_stack/soft.rs",
+     "old": "if most <= 0.0 || !summit {",
+     "new": "if way == 0 || most <= 0.0 || !summit {",
+     "expect": [
+      "a_radius_over_the_tightest_curving_is_refused_with_what_it_allows"
+     ]
+    },
+    {
+     "name": "curving_inward_left_out",
+     "file": "src/primitives/bent_section_stack/soft.rs",
+     "old": "if most <= 0.0 || !summit {",
+     "new": "if way == 1 || most <= 0.0 || !summit {",
+     "expect": [
+      "a_radius_over_the_tightest_curving_is_refused_with_what_it_allows"
+     ]
+    },
+    {
+     "name": "summits_not_narrowed",
+     "file": "src/primitives/bent_section_stack/soft.rs",
+     "old": "            for _ in 0..24 {\n                for (a, b) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {\n                    let next = at.moved",
+     "new": "            for _ in 0..0 {\n                for (a, b) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {\n                    let next = at.moved",
+     "expect": [
+      "a_radius_over_the_tightest_curving_is_refused_with_what_it_allows"
+     ]
+    },
+    {
+     "name": "double_places_only_to_full",
+     "file": "src/primitives/bent_section_stack/soft.rs",
+     "old": "let look = law.lag(full).law_max(found);",
+     "new": "let look = full;",
+     "expect": [
+      "two_legs_nearer_than_the_curving_are_refused_by_their_own_name"
+     ]
+    },
+    {
+     "name": "double_places_unchecked",
+     "file": "src/primitives/bent_section_stack/soft.rs",
+     "old": "if radius > nearest {",
+     "new": "if false && radius > nearest {",
+     "expect": [
+      "two_legs_nearer_than_the_curving_are_refused_by_their_own_name"
+     ]
+    },
+    {
+     "name": "sheet_ends_left_out",
+     "file": "src/primitives/bent_section_stack/soft.rs",
+     "old": "        for (curving, foot) in bends {",
+     "new": "        for (curving, foot) in bends.iter().take(0) {",
+     "expect": [
+      "the_soft_form_has_to_be_full_before_the_centre_of_a_groove"
+     ]
+    },
+    {
+     "name": "full_unchecked",
+     "file": "src/primitives/bent_section_stack/soft.rs",
+     "old": "if value <= full => Err",
+     "new": "if false && value <= full => Err",
+     "expect": [
+      "the_soft_form_has_to_be_full_before_the_centre_of_a_groove"
+     ]
+    },
+    {
+     "name": "slope_of_the_listed_skins",
+     "file": "src/primitives/bent_section_stack/soft.rs",
+     "old": "slope: next_up(slope as f32),",
+     "new": "slope: 1.002,",
+     "expect": [
+      "the_named_slope_follows_the_stated_radius"
+     ]
+    },
+    {
+     "name": "slope_from_the_found_radius",
+     "file": "src/primitives/bent_section_stack/soft.rs",
+     "old": "            full,\n            radius,\n            net: net(width, spacing),",
+     "new": "            full,\n            radius: f64::from(form.radius).law_max(15.5),\n            net: net(width, spacing),",
+     "expect": [
+      "the_named_slope_follows_the_stated_radius",
+      "a_radius_too_near_the_start_is_refused_by_name"
+     ]
+    },
+    {
+     "name": "turned_share_unchecked",
+     "file": "src/primitives/bent_section_stack/soft.rs",
+     "old": "if turned > 0.0 && plain.law_min(both) > most {",
+     "new": "if false && turned > 0.0 && plain.law_min(both) > most {",
+     "expect": [
+      "a_radius_too_near_the_start_is_refused_by_name"
+     ]
+    },
+    {
+     "name": "step_without_what_the_form_adds",
+     "file": "src/primitives/bent_section_stack/soft.rs",
+     "old": "let apart = reach - extra;",
+     "new": "let apart = reach;",
+     "expect": [
+      "a_short_run_on_leaves_no_more_than_the_named_step"
+     ]
+    },
+    {
+     "name": "step_unchecked",
+     "file": "src/primitives/bent_section_stack/soft.rs",
+     "old": "if reach < still || *step > last {",
+     "new": "if reach < still {",
+     "expect": [
+      "a_short_run_on_leaves_no_more_than_the_named_step"
+     ]
+    },
+    {
+     "name": "stated_radius_under_two_widths",
+     "file": "src/primitives/bent_section_stack/mod.rs",
+     "old": "if f64::from(radius) < 2.0 * f64::from(width) {",
+     "new": "if false && f64::from(radius) < 2.0 * f64::from(width) {",
+     "expect": [
+      "a_stated_radius_that_is_no_length_is_refused_by_name"
+     ]
+    },
+    {
+     "name": "a_missing_radius_is_nought",
+     "file": "src/primitives/bent_section_stack/mod.rs",
+     "old": "    pub radius: f32,",
+     "new": "    #[serde(default)]\n    pub radius: f32,",
+     "expect": [
+      "a_stored_soft_form_without_its_radius_is_refused"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "the soft form near a rim",
+   "targets": {
+    "test_bent_section_stack_oracle": 54
+   },
+   "cases": [
+    {
+     "name": "rim_slope_left_out",
+     "file": "src/primitives/bent_section_stack/soft.rs",
+     "old": "            m.law_max(law.near_a_rim(",
+     "new": "            m.law_max(0.0 * law.near_a_rim(",
+     "expect": [
+      "the_named_slope_of_a_short_run_on_is_the_one_near_its_rim"
+     ]
+    },
+    {
+     "name": "rim_seen_by_the_widths_alone",
+     "file": "src/primitives/bent_section_stack/soft.rs",
+     "old": "let along = sqrt64(REACH * k * (2.0 * d + REACH * k));",
+     "new": "let along = REACH * k;",
+     "expect": [
+      "the_named_slope_of_a_short_run_on_is_the_one_near_its_rim"
+     ]
+    },
+    {
+     "name": "share_of_the_smaller_only",
+     "file": "src/primitives/bent_section_stack/soft.rs",
+     "old": "            if apart < 0.0 {\n                1.0 - 0.5 * h * h",
+     "new": "            if false && apart < 0.0 {\n                1.0 - 0.5 * h * h",
+     "expect": [
+      "the_named_slope_of_a_short_run_on_is_the_one_near_its_rim"
+     ]
+    },
+    {
+     "name": "turned_part_near_a_rim_read_at_full",
+     "file": "src/primitives/bent_section_stack/soft.rs",
+     "old": "share(self.lag(self.full)) * (turned - 1.0)",
+     "new": "share(self.full) * (turned - 1.0)",
+     "expect": [
+      "the_named_slope_of_a_short_run_on_is_the_one_near_its_rim"
+     ]
+    },
+    {
+     "name": "turned_part_near_a_rim_left_out",
+     "file": "src/primitives/bent_section_stack/soft.rs",
+     "old": "1.0 + over.law_max(under)",
+     "new": "1.0 + over",
+     "expect": [
+      "the_named_slope_of_a_short_run_on_is_the_one_near_its_rim"
+     ]
+    },
+    {
+     "name": "start_without_the_rows_share",
+     "file": "src/primitives/bent_section_stack/soft.rs",
+     "old": "let most = ball(k, radius, from) - net;",
+     "new": "let most = ball(k, radius, from);",
+     "expect": [
+      "the_soft_form_refuses_by_name"
+     ]
+    },
+    {
+     "name": "changing_rows_near_a_rim_taken",
+     "file": "src/primitives/bent_section_stack/soft.rs",
+     "old": "if reach < still ||",
+     "new": "if false && reach < still ||",
+     "expect": [
+      "rows_that_change_near_the_rim_are_refused_with_the_run_on_that_fits"
+     ]
+    },
+    {
+     "name": "rows_share_past_a_rim_left_out",
+     "file": "src/primitives/bent_section_stack/soft.rs",
+     "old": "self.back(half_wall(k, e) + self.net)",
+     "new": "self.back(half_wall(k, e) + 0.0 * self.net)",
+     "expect": [
+      "the_named_slope_of_a_short_run_on_is_the_one_near_its_rim"
+     ]
+    },
+    {
+     "name": "passing_of_a_ball_left_out",
+     "file": "src/primitives/bent_section_stack/soft.rs",
+     "old": "self.rate(v, w) * rest * steep",
+     "new": "0.0 * self.rate(v, w) * rest * steep",
+     "expect": [
+      "the_soft_form_keeps_its_named_slope"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "one document, one check",
+   "filter": "primitives::bent_section_stack::soft::tests",
+   "targets": {
+    "lib": 8
+   },
+   "cases": [
+    {
+     "name": "copies_checked_again",
+     "file": "src/primitives/bent_section_stack/mod.rs",
+     "old": "    if let Some(stack) = known {",
+     "new": "    if let Some(stack) = known.filter(|_| false) {",
+     "expect": [
+      "primitives::bent_section_stack::soft::tests::equal_stacks_are_checked_once"
+     ]
+    },
+    {
+     "name": "shared_by_the_rows_alone",
+     "file": "src/primitives/bent_section_stack/mod.rs",
+     "old": ".find(|s| same_bits(&s.data, &data))",
+     "new": ".find(|s| s.data.rows == data.rows)",
+     "expect": [
+      "primitives::bent_section_stack::soft::tests::equal_stacks_are_checked_once"
+     ]
+    },
+    {
+     "name": "cut_of_a_ball_past_a_rim",
+     "file": "src/primitives/bent_section_stack/soft.rs",
+     "old": "let cut = cut.law_min(edge);",
+     "new": "let cut = cut.law_min(edge + cut);",
+     "expect": [
+      "primitives::bent_section_stack::soft::tests::no_step_past_a_rim_where_the_sum_takes_over"
+     ]
+    },
+    {
+     "name": "binary_document_not_opened",
+     "file": "src/io/asdf.rs",
+     "old": "crate::primitives::bent_section_stack::opening(|| {\n        alice_serial::bincode1::from_slice_with_depth(&body, ASDF_BINCODE_LIMIT, ASDF_MAX_DEPTH)\n    })",
+     "new": "(|| {\n        alice_serial::bincode1::from_slice_with_depth(&body, ASDF_BINCODE_LIMIT, ASDF_MAX_DEPTH)\n    })()",
+     "expect": [
+      "primitives::bent_section_stack::soft::tests::equal_stacks_in_the_binary_form_are_checked_once"
+     ]
+    },
+    {
+     "name": "json_document_not_opened",
+     "file": "src/io/json.rs",
+     "old": "crate::primitives::bent_section_stack::opening(|| serde_json::from_value(value))",
+     "new": "serde_json::from_value(value)",
+     "expect": [
+      "primitives::bent_section_stack::soft::tests::equal_stacks_are_checked_once"
+     ]
+    },
+    {
+     "name": "long_search_first",
+     "file": "src/primitives/bent_section_stack/soft.rs",
+     "old": "        if radius > allows {\n            return Err(Error::Curving {\n                stated: form.radius,\n                allows: next_down(allows as f32),\n            });\n        }\n        let cut = cut(width, from, radius).ok_or(start)?;\n        let (slope, turned) = law.slope(cut).ok_or(start)?;\n        let cut = cut.law_min(edge);\n        let slope = data.reach.iter().fold(slope, |m, r| {\n            m.law_max(law.near_a_rim(slope, turned, f64::from(*r), join, extra))\n        });\n        let (low, high) = ends(skin);\n        let steepest = skin\n            .pieces\n            .iter()\n            .flat_map(|p| p.rates)\n            .fold(0.0_f64, |m, r| m.law_max(r.h));\n        let steps = ((high - low) * steepest / spacing).ceil().law_max(1.0) as usize;\n        // a whole number of steps in a quarter turn, so the two halves meet between two places\n        let quarter = (FRAC_PI_2 * skin.round / spacing).ceil().law_max(1.0) as usize;\n        let turn = FRAC_PI_2 / quarter as f64;\n        let ring = (0..2 * quarter)\n            .map(|i| {\n                let half = usize::from(i >= quarter);\n                // from the front pole on to the back pole\n                let n = if half == 0 { i } else { 2 * quarter - 1 - i };\n                let u = unit(skin.exponent, (n as f64 + 0.5) * turn);\n                (half, [u.x, u.z, u.x1, u.z1])\n            })\n            .collect();\n        let soft = Self {\n            width,\n            from,\n            full,\n            radius,\n            found,\n            slope: next_up(slope as f32),\n            steps_past,\n            cut,\n            step: (high - low) / steps as f64,\n            steps,\n            turn,\n            ring,\n        };\n        let look = law.lag(full).law_max(found);\n        let sheets = soft.sheets(skin, tree, planes, join, &bends, look);\n",
+     "new": "        let cut = cut(width, from, radius).ok_or(start)?;\n        let (slope, turned) = law.slope(cut).ok_or(start)?;\n        let cut = cut.law_min(edge);\n        let slope = data.reach.iter().fold(slope, |m, r| {\n            m.law_max(law.near_a_rim(slope, turned, f64::from(*r), join, extra))\n        });\n        let (low, high) = ends(skin);\n        let steepest = skin\n            .pieces\n            .iter()\n            .flat_map(|p| p.rates)\n            .fold(0.0_f64, |m, r| m.law_max(r.h));\n        let steps = ((high - low) * steepest / spacing).ceil().law_max(1.0) as usize;\n        // a whole number of steps in a quarter turn, so the two halves meet between two places\n        let quarter = (FRAC_PI_2 * skin.round / spacing).ceil().law_max(1.0) as usize;\n        let turn = FRAC_PI_2 / quarter as f64;\n        let ring = (0..2 * quarter)\n            .map(|i| {\n                let half = usize::from(i >= quarter);\n                // from the front pole on to the back pole\n                let n = if half == 0 { i } else { 2 * quarter - 1 - i };\n                let u = unit(skin.exponent, (n as f64 + 0.5) * turn);\n                (half, [u.x, u.z, u.x1, u.z1])\n            })\n            .collect();\n        let soft = Self {\n            width,\n            from,\n            full,\n            radius,\n            found,\n            slope: next_up(slope as f32),\n            steps_past,\n            cut,\n            step: (high - low) / steps as f64,\n            steps,\n            turn,\n            ring,\n        };\n        let look = law.lag(full).law_max(found);\n        let sheets = soft.sheets(skin, tree, planes, join, &bends, look);\n        if radius > allows {\n            return Err(Error::Curving {\n                stated: form.radius,\n                allows: next_down(allows as f32),\n            });\n        }\n",
+     "expect": [
+      "primitives::bent_section_stack::soft::tests::the_curving_refuses_before_the_long_search"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "a round bottom where a join closes",
+   "targets": {
+    "test_round_bottom_oracle": 15
+   },
+   "cases": [
+    {
+     "name": "arc_left_out_of_the_value",
+     "file": "src/operations/join_around.rs",
+     "old": "Some(r) if k < r.full => {",
+     "new": "Some(r) if false && k < r.full => {",
+     "expect": [
+      "the_bottom_has_the_radius_of_the_formula_at_every_width",
+      "the_value_is_the_closed_form"
+     ]
+    },
+    {
+     "name": "handover_straight",
+     "file": "src/operations/join_around.rs",
+     "old": "h * h * h * (1.0 + u * (3.0 + 6.0 * u))",
+     "new": "h",
+     "expect": [
+      "the_bottom_has_the_radius_of_the_formula_at_every_width",
+      "the_value_is_the_closed_form"
+     ]
+    },
+    {
+     "name": "handover_left_out",
+     "file": "src/operations/join_around.rs",
+     "old": "let share = r.share(k);",
+     "new": "let share = 1.0;",
+     "expect": [
+      "the_bottom_has_the_radius_of_the_formula_at_every_width",
+      "the_value_is_the_closed_form"
+     ]
+    },
+    {
+     "name": "full_without_the_four",
+     "file": "src/operations/join_around.rs",
+     "old": "let full = 4.0 * radius * square / sin;",
+     "new": "let full = radius * square / sin;",
+     "expect": [
+      "the_bottom_has_the_radius_of_the_formula_at_every_width",
+      "the_value_is_the_closed_form"
+     ]
+    },
+    {
+     "name": "half_angle_of_the_sides_only",
+     "file": "src/operations/join_around.rs",
+     "old": "let square = cos * cos;",
+     "new": "let square = cos;",
+     "expect": [
+      "the_bottom_has_the_radius_of_the_formula_at_every_width",
+      "the_value_is_the_closed_form"
+     ]
+    },
+    {
+     "name": "run_left_out",
+     "file": "src/operations/join_around.rs",
+     "old": "            self.run * left * left * left",
+     "new": "            0.0 * left * left * left",
+     "expect": [
+      "the_value_is_the_closed_form"
+     ]
+    },
+    {
+     "name": "run_not_met",
+     "file": "src/operations/join_around.rs",
+     "old": "+ self.add - q",
+     "new": "- q",
+     "expect": [
+      "the_value_is_the_closed_form"
+     ]
+    },
+    {
+     "name": "way_out_at_the_width_alone",
+     "file": "src/operations/join_around.rs",
+     "old": "k.law_max(2.0 * self.end)",
+     "new": "k",
+     "expect": [
+      "the_value_is_the_closed_form",
+      "the_bottom_has_the_radius_of_the_formula_at_every_width"
+     ]
+    },
+    {
+     "name": "slope_without_the_handover",
+     "file": "src/operations/join_around.rs",
+     "old": "1.0 / 6.0 + 5.0 / 16.0",
+     "new": "1.0 / 6.0",
+     "expect": [
+      "the_slope_needs_the_handover_s_term_and_stays_under_it"
+     ]
+    },
+    {
+     "name": "depth_without_the_arc",
+     "file": "src/operations/join_around.rs",
+     "old": ".map_or(0.0, |r| r.depth(0.0) * 1.000_001)",
+     "new": ".map_or(0.0, |r| 0.0 * r.depth(0.0) * 1.000_001)",
+     "expect": [
+      "the_box_of_the_whole_holds_what_the_arc_adds"
+     ]
+    },
+    {
+     "name": "box_without_the_arc",
+     "file": "src/operations/join_around.rs",
+     "old": "            r.depth((a - b).abs().lo) + 1e-6",
+     "new": "            0.0 * r.depth((a - b).abs().lo) + 1e-6",
+     "expect": [
+      "boxes_hold_the_arc_also_far_outside_the_fade"
+     ]
+    },
+    {
+     "name": "box_reads_the_far_end",
+     "file": "src/operations/join_around.rs",
+     "old": "r.depth((a - b).abs().lo)",
+     "new": "r.depth((a - b).abs().hi)",
+     "expect": [
+      "boxes_hold_the_arc_also_far_outside_the_fade"
+     ]
+    },
+    {
+     "name": "other_kernels_taken",
+     "file": "src/operations/join_around.rs",
+     "old": "Some(r) if data.kernel == SmoothKernel::Cubic =>",
+     "new": "Some(r) =>",
+     "expect": [
+      "what_makes_no_arc_is_refused_by_name"
+     ]
+    },
+    {
+     "name": "angle_past_a_quarter_taken",
+     "file": "src/operations/join_around.rs",
+     "old": "            && half < std::f64::consts::FRAC_PI_2)",
+     "new": "            && half < 10.0)",
+     "expect": [
+      "what_makes_no_arc_is_refused_by_name"
+     ]
+    }
+   ]
+  }
+ ]
+}

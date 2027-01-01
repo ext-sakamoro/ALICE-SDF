@@ -1,0 +1,45 @@
+name: Planted changes
+
+# Changes one piece of the source at a time in the checkout and shows that a test named for it fails.
+# Each part first runs its tests on the untouched source, where all must pass.
+on:
+  push:
+    branches: ['wip/20270101-soft-round-trial']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_NET_RETRY: "5"
+  CARGO_HTTP_MULTIPLEXING: "false"
+
+jobs:
+  check:
+    name: Planted (${{ matrix.part }})
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        part:
+          - "the stated radius of the soft form"
+          - "the soft form near a rim"
+          - "one document, one check"
+          - "a round bottom where a join closes"
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Change, test, put back
+        env:
+          PART: ${{ matrix.part }}
+          CASE_SECONDS: "1500"
+          CASE_MEMORY_GB: "12"
+        run: |
+          rustc -vV
+          python3 scripts/planted_changes.py "$PART"

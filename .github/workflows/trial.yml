@@ -221,7 +221,7 @@ jobs:
       - name: Bent stacks and joins (library tests)
         if: ${{ !cancelled() }}
         run: cargo test --no-fail-fast --lib
-      - name: Golden rows, the recorded ones compared and the two new ones printed
+      - name: Golden rows, all 200 recorded ones compared
         if: ${{ !cancelled() }}
         shell: bash
         env:
@@ -241,8 +241,8 @@ jobs:
           print(f"recorded {len(kept)}, of them compared {len(set(kept) & set(got))}, moved {len(moved)}: {moved}")
           for name in new:
               print(f'NEW ("{name}", "{got[name]}")')
-          assert len(kept) == 198 and not moved, "a recorded row moved"
-          assert new == ["bent_section_stack_soft_far", "join_around_round_bottom"], new
+          assert len(kept) == 200 and len(set(kept) & set(got)) == 200 and not moved, (len(kept), moved)
+          assert not new, new
           EOF
       - name: The two nodes' own tests, with their times
         if: ${{ !cancelled() }}
