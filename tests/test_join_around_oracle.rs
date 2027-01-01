@@ -61,6 +61,7 @@ const fn plain(kernel: SmoothKernel) -> JoinAroundData {
             to: 0.3,
         },
         least: None,
+        round: None,
         swell: None,
     }
 }

@@ -755,6 +755,7 @@ fn an_open_centre_is_refused_by_name() {
                 kernel: SmoothKernel::Cubic,
                 fade,
                 least: None,
+                round: None,
                 swell: None,
             },
         )

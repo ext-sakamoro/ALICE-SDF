@@ -47,6 +47,7 @@ fn joined(swell: Option<f32>) -> SdfNode {
                 kernel: SmoothKernel::Cubic,
                 fade: everywhere(),
                 least: None,
+                round: None,
                 swell: swell.map(|height| Swell {
                     height,
                     reach: 0.8,
@@ -68,6 +69,7 @@ fn joined_with_a_least_width() -> SdfNode {
             least: 0.6,
             turn: 0.1,
         }),
+        round: None,
         swell: None,
     };
     ball(0.0, 0.6)
@@ -83,6 +85,7 @@ fn joined_with_an_added_length() -> SdfNode {
         kernel: SmoothKernel::Cubic,
         fade: everywhere(),
         least: None,
+        round: None,
         swell: None,
     };
     ball(0.0, 0.6)
@@ -115,6 +118,7 @@ fn joined_with_a_width_and_a_length() -> SdfNode {
         kernel: SmoothKernel::Cubic,
         fade: everywhere(),
         least: None,
+        round: None,
         swell: None,
     };
     ball(0.0, 0.6)

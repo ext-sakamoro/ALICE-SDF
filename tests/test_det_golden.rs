@@ -225,6 +225,7 @@ fn added_length_scenes(length: f32) -> Vec<(&'static str, SdfNode, Vec<Vec3>)> {
                     to: 0.1,
                 },
                 least: None,
+                round: None,
                 swell: None,
             },
         )
@@ -321,6 +322,7 @@ fn bar_join_turn_scenes() -> Vec<(&'static str, SdfNode, Vec<SdfNode>)> {
                 least: 0.0625,
                 turn: 0.09375,
             }),
+            round: None,
             swell: Some(Swell {
                 height,
                 reach: 0.625,

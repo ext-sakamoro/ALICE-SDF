@@ -195,6 +195,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         kernel: SmoothKernel::Cubic,
         fade: near,
         least: None,
+        round: None,
         swell: None,
     };
     let joined = a.clone().join_around(b.clone(), fading.clone())?;
