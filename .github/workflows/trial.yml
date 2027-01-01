@@ -1,0 +1,239 @@
+# Temporary: runs on this branch only and shows in one go what an earlier red hides, and prints the golden rows and the integration ledger. Not for main.
+name: Trial
+
+on:
+  push:
+    branches: ['wip/20270101-soft-round-trial']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: trial-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_NET_RETRY: "5"
+  CARGO_HTTP_MULTIPLEXING: "false"
+
+jobs:
+  clippy:
+    name: Clippy (core strict, -D warnings)
+    runs-on: ubuntu-latest
+    env:
+      LINT_FEATURES: "aaa,all-shaders,asdf,asp,blinkscript,cli,codec,destruction,ffi,font,gi,glsl,godot,gpu,gpu-mesh,gpu-slot-guard,hlsl,test-hooks,image,jit,msl,openvdb,physics,python,rust,sdf-cache,svo,svo-gpu,terrain,texture-fit,unity,unreal,volume"
+    steps:
+      - uses: actions/checkout@v5
+        if: ${{ !cancelled() }}
+      - uses: dtolnay/rust-toolchain@stable
+        if: ${{ !cancelled() }}
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        if: ${{ !cancelled() }}
+
+      - name: clippy feature coverage (oracle, then check)
+        if: ${{ !cancelled() }}
+        run: |
+          python3 scripts/test_clippy_feature_coverage.py
+          python3 scripts/clippy_feature_coverage.py
+      - name: Clippy strict (no-default-features)
+        if: ${{ !cancelled() }}
+        run: cargo clippy --keep-going --lib --no-default-features
+        env:
+          RUSTFLAGS: "-Dwarnings"
+
+      - name: Clippy strict (default, all targets)
+        if: ${{ !cancelled() }}
+        run: cargo clippy --keep-going --all-targets
+        env:
+          RUSTFLAGS: "-Dwarnings"
+
+      - name: Clippy strict (every feature but wasm, all targets)
+        if: ${{ !cancelled() }}
+        run: cargo clippy --keep-going --all-targets --features "$LINT_FEATURES"
+        env:
+          RUSTFLAGS: "-Dwarnings"
+
+      - name: Clippy (library code, f32 / f64 / f32x8 max and min forbidden)
+        if: ${{ !cancelled() }}
+        env:
+          CLIPPY_CONF_DIR: .github/clippy-lib
+          RUSTFLAGS: "-Dwarnings"
+        run: cargo clippy --keep-going --lib --features "$LINT_FEATURES"
+      - name: Clippy (library code on wasm32, max and min forbidden)
+        if: ${{ !cancelled() }}
+        env:
+          CLIPPY_CONF_DIR: .github/clippy-lib
+          RUSTFLAGS: "-Dwarnings"
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo clippy --keep-going --lib --target wasm32-unknown-unknown --features wasm
+      - name: Library clippy configuration is current and fires (canary)
+        if: ${{ !cancelled() }}
+        run: python3 scripts/clippy_lib_gate.py
+      - name: Hidden max / min check (tests)
+        if: ${{ !cancelled() }}
+        run: python3 scripts/test_clippy_lib_hidden_check.py
+      - name: No max / min hides under an allow of the lint
+        if: ${{ !cancelled() }}
+        run: python3 scripts/clippy_lib_hidden_check.py --features "$LINT_FEATURES"
+      - name: API boundary manifest (tests, then check, 0 compared fails)
+        if: ${{ !cancelled() }}
+        run: |
+          python3 scripts/test_api_boundary.py
+          python3 -c 'import os, tomllib; f = tomllib.load(open("scripts/api_boundary.toml", "rb"))["features"]; assert f == os.environ["LINT_FEATURES"], ("scripts/api_boundary.toml features differ from LINT_FEATURES", f)'
+          python3 scripts/api_boundary.py
+
+      - name: Build feature-gated examples (gpu / glsl / hlsl / blinkscript / msl / rust)
+        if: ${{ !cancelled() }}
+        run: cargo build --examples --features "glsl,hlsl,blinkscript,gpu,msl,rust"
+        env:
+          RUSTFLAGS: "-Dwarnings"
+
+  stack-budget:
+    name: Stack budget (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        if: ${{ !cancelled() }}
+      - uses: dtolnay/rust-toolchain@stable
+        if: ${{ !cancelled() }}
+      - name: wasm32 targets for the pinned toolchain
+        if: ${{ !cancelled() }}
+        run: rustup target add wasm32-wasip1 wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        if: ${{ !cancelled() }}
+        with:
+          shared-key: stack-budget
+      - name: Install wasmtime
+        if: ${{ !cancelled() }}
+        uses: bytecodealliance/actions/wasmtime/setup@v1
+      - name: wasmtime and Chrome are on the path
+        if: ${{ !cancelled() }}
+        run: |
+          wasmtime --version
+          if [ "$RUNNER_OS" = macOS ]; then
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --version
+          else
+            google-chrome --version
+          fi
+      - name: Frame gate and browser canary (tests of the prologue readers and the result check)
+        if: ${{ !cancelled() }}
+        run: |
+          python3 scripts/test_stack_frame_gate.py
+          python3 scripts/test_browser_stack_canary.py
+      - name: Stack budget (native debug / release, wasm32 release)
+        if: ${{ !cancelled() }}
+        run: scripts/stack_budget.sh
+
+  scip:
+    name: SCIP reach (L0 ratchet, integration ledger)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        if: ${{ !cancelled() }}
+      - uses: actions/setup-python@v6
+        if: ${{ !cancelled() }}
+        with:
+          python-version: "3.12"
+      - name: Install rust-analyzer and the wasm32 target
+        if: ${{ !cancelled() }}
+        run: |
+          rustup show active-toolchain
+          rustup component add rust-analyzer
+          rustup target add wasm32-unknown-unknown
+          rust-analyzer --version
+      - uses: Swatinem/rust-cache@v2
+        if: ${{ !cancelled() }}
+      - name: scip_reach oracle (検査器自身の試験)
+        if: ${{ !cancelled() }}
+        run: |
+          python3 scripts/test_scip_reach.py
+          python3 scripts/test_scip_scope.py
+          python3 scripts/test_test_only_features.py
+          python3 scripts/test_only_features.py
+      - name: Build SCIP indexes
+        if: ${{ !cancelled() }}
+        run: scripts/scip_index.sh
+      - name: No new L0 item, no stale baseline entry
+        if: ${{ !cancelled() }}
+        run: python3 scripts/scip_reach.py --check-baseline
+      - name: No local boundary entry reaches a parser
+        if: ${{ !cancelled() }}
+        run: |
+          python3 scripts/test_api_boundary_parsers.py
+          python3 scripts/api_boundary_parsers.py
+      - name: Every writer the call graph finds is classified
+        if: ${{ !cancelled() }}
+        run: python3 scripts/provenance_writers.py --index target/scip
+      - name: docs/integration-status.md is up to date
+        if: ${{ !cancelled() }}
+        run: |
+          python3 scripts/scip_reach.py --write docs/integration-status.md
+          if ! git diff --exit-code docs/integration-status.md; then
+            echo "::error::docs/integration-status.md is stale: run 'scripts/scip_index.sh && python3 scripts/scip_reach.py --write docs/integration-status.md' and commit the result"
+            exit 1
+          fi
+
+  tests:
+    name: Tests and golden rows (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: trial-tests
+      - name: Bent stacks and joins (library tests)
+        if: ${{ !cancelled() }}
+        run: cargo test --no-fail-fast --lib
+      - name: Golden rows, the recorded ones compared and the two new ones printed
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          ALICE_SDF_PRINT_DET_GOLDEN: "1"
+        run: |
+          set -euo pipefail
+          cargo test --release --test test_det_golden tree_evaluator_bits_match_recorded_hashes -- --exact --nocapture > rows.log
+          python3 - <<'EOF'
+          import re
+          row = re.compile(r'\(\s*"([a-z0-9_]+)",\s*"([0-9a-f]{64})",?\s*\)')
+          text = open("tests/test_det_golden.rs", encoding="utf-8").read()
+          at = text.index("const GOLDEN: &[(&str, &str)] = &[")
+          kept = dict(row.findall(text[at:text.index("\n];", at)]))
+          got = dict(row.findall(open("rows.log", encoding="utf-8").read()))
+          new = sorted(set(got) - set(kept))
+          moved = sorted(n for n in kept if got.get(n) != kept[n])
+          print(f"recorded {len(kept)}, of them compared {len(set(kept) & set(got))}, moved {len(moved)}: {moved}")
+          for name in new:
+              print(f'NEW ("{name}", "{got[name]}")')
+          assert len(kept) == 198 and not moved, "a recorded row moved"
+          assert new == ["bent_section_stack_soft_far", "join_around_round_bottom"], new
+          EOF
+      - name: The two nodes' own tests, with their times
+        if: ${{ !cancelled() }}
+        run: cargo test --no-fail-fast --test test_bent_section_stack_oracle --test test_round_bottom_oracle --test test_join_around_oracle -- --nocapture
+      - name: Every integration test
+        if: ${{ !cancelled() }}
+        run: cargo test --no-fail-fast --tests
+      - name: Doc tests
+        if: ${{ !cancelled() }}
+        run: cargo test --doc
+      - name: The example
+        if: ${{ !cancelled() }}
+        run: cargo run --example bent_and_joined
+      - name: Node and backend table, with its features
+        if: ${{ !cancelled() }}
+        run: cargo test --no-fail-fast --features jit,msl,rust,glsl,hlsl,ffi,volume --test test_node_backend_matrix
