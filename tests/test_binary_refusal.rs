@@ -24,6 +24,11 @@ use std::path::{Path, PathBuf};
 /// The build that first stored `BranchJoin`, `JoinAround` and `BentSectionStack`, with fewer fields.
 const FEWER_FIELDS: &str = "6730c5153e197b10d3de648c6e6f52c871f349312aad4f032f804ec184579cf0";
 
+/// The build before the soft far form and the round bottom: `BentSectionStack` and `JoinAround` were stored with
+/// one field fewer.
+const BEFORE_THE_SOFT_FORM: &str =
+    "338e6630a36308ff85c416c9fa96266c6dcd6b0d218240c869ec7d94205e947b";
+
 /// The build before the ellipsoid's root search was mended: beside the plane at right angles to its
 /// smallest half axis an ellipsoid has other values here, so nothing that build stamped is read.
 const BEFORE_THE_ELLIPSOID: &str =
@@ -144,6 +149,43 @@ fn a_body_with_fewer_fields_is_refused_before_it_is_decoded() {
         assert!(
             !control.contains("identifier"),
             "{route} has to reach the body under this build's identifier: {control}"
+        );
+    }
+}
+
+/// What the build before the soft far form stamped is refused by that identifier, by name, on every route: a body
+/// that can't be decoded shows that the identifier is judged first (read by position, the fields after the missing
+/// one would be taken from the wrong place), a whole tree that the refusal doesn't hang on the body. This build's
+/// own file of the same tree is read. That the unreadable body is reached under this build's identifier is shown by
+/// `a_body_with_fewer_fields_is_refused_before_it_is_decoded`.
+#[test]
+fn a_body_from_before_the_soft_form_is_refused_before_it_is_decoded() {
+    let (rubbish, whole) = if cfg!(feature = "asp") {
+        (5, 11)
+    } else {
+        (3, 9)
+    };
+    let old = bytes_of(BEFORE_THE_SOFT_FORM);
+    assert_ne!(SDF_SEMANTICS_ID, old);
+    let named = format!("stored {BEFORE_THE_SOFT_FORM}");
+    let said = answers(old);
+    assert_eq!(said.len(), rubbish, "routes compared");
+    for (route, said) in &said {
+        assert!(
+            said.contains(&named),
+            "{route} has to name the identifier it refuses: {said}"
+        );
+    }
+    let name = "before_the_soft_form";
+    let node = SdfNode::sphere(1.0);
+    let said = whole_tree_answers(name, &node, old);
+    let own = whole_tree_answers(name, &node, SDF_SEMANTICS_ID);
+    assert_eq!((said.len(), own.len()), (whole, whole), "routes compared");
+    for ((route, said), (_, control)) in said.iter().zip(&own) {
+        assert_eq!(*control, None, "{route}: this build's own file");
+        assert!(
+            said.as_ref().is_some_and(|s| s.contains(&named)),
+            "{route} has to name the identifier it refuses: {said:?}"
         );
     }
 }

@@ -17,7 +17,7 @@
 //! # Hex form (earlier `alice-det-math` generations in [`SDF_SEMANTICS_BY_DET_MATH`])
 //!
 //! ```text
-//! 338e6630a36308ff85c416c9fa96266c6dcd6b0d218240c869ec7d94205e947b
+//! 561deadcee214c39d57e5dcba4121ccd3c214fd8ec50846a74732cc7eb33b6d6
 //! ```
 //!
 //! # Fold
@@ -67,7 +67,7 @@ pub const MUL_ADD_RULE: &str = "alice-sdf: Real::mul_add is a * b + c with two r
 pub const SDF_SEMANTICS_PINS: &[(&str, [u8; 32])] = &[
     (
         "golden tests/test_det_golden.rs GOLDEN",
-        hex32("96df891c1f14cfb08deb6b6cafeb98a074ec21e5c1a14e1496334ea125193ea1"),
+        hex32("e0f205f50c975eb5cc8f50da508f6b88bde55c4af8b1a6aad2691efab470db06"),
     ),
     (
         "tag max / min rule",
@@ -368,15 +368,19 @@ pub const SDF_SEMANTICS_BY_DET_MATH: &[([u8; 32], [u8; 32])] = &[
 
 /// The identifier of what alice-sdf computes, in this build
 ///
-/// Hex: `338e6630a36308ff85c416c9fa96266c6dcd6b0d218240c869ec7d94205e947b`, the fold of
+/// Hex: `561deadcee214c39d57e5dcba4121ccd3c214fd8ec50846a74732cc7eb33b6d6`, the fold of
 /// [`SDF_SEMANTICS_PINS`] and [`DET_MATH_PINS`]. The same value in every build, whatever cargo
 /// features are enabled.
 pub const SDF_SEMANTICS_ID: [u8; 32] =
-    hex32("338e6630a36308ff85c416c9fa96266c6dcd6b0d218240c869ec7d94205e947b");
+    hex32("561deadcee214c39d57e5dcba4121ccd3c214fd8ec50846a74732cc7eb33b6d6");
 
 /// Earlier identifiers whose distances this build still computes to the same bits, newest first
 ///
-/// Empty: the root search of the exact ellipsoid is mended close to the plane at right angles to its
+/// Empty. Under `338e6630…` every golden row of that build had the bits it has now, but the stored numbers of a
+/// bent section stack and of a join around a place have a field more since. The binary form is read by position, so
+/// a file of that build is refused by its identifier and never read with the fields shifted;
+/// `tests/sdf_semantics_id.rs` `the_338e6630_identifier_was_these_rows_and_is_refused` folds it from this build's table.
+/// Before it the root search of the exact ellipsoid is mended close to the plane at right angles to its
 /// smallest half axis, so an ellipsoid has other values there, and elsewhere other last places, than
 /// under `443238e4…` (after the repeat_finite fix) and every identifier before it, and an identifier
 /// says nothing about which nodes the stored data came from. `tests/sdf_semantics_id.rs`

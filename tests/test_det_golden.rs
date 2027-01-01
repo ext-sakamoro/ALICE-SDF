@@ -1439,4 +1439,12 @@ const GOLDEN: &[(&str, &str)] = &[
         "ellipsoid_beside_middle_plane",
         "ff1ccabd0da5869f342922b721ae84bfb49ab63c7954b12602e99a3f8af01328",
     ),
+    (
+        "bent_section_stack_soft_far",
+        "5b96017b3484509fd514879ac9dfc0b6f85c7c1fcaae8a7b34e8b2f12a7d1f45",
+    ),
+    (
+        "join_around_round_bottom",
+        "d422d6303e4159b23ba90cadf800c6f53159d1a1ffb74bf629079fbd2572690f",
+    ),
 ];

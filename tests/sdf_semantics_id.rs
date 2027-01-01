@@ -18,7 +18,7 @@ const GOLDEN_SOURCE: &str = include_str!("test_det_golden.rs");
 // each alice-det-math function the crate calls folded as its own entry; no earlier identifier is
 // reproduced: an ellipsoid has other values beside its middle plane than under `443238e4…`, and the
 // repeat_finite fix moved three golden rows before that, see `ROWS_MOVED_AFTER_D7389231`
-const RECORDED_HEX: &str = "338e6630a36308ff85c416c9fa96266c6dcd6b0d218240c869ec7d94205e947b";
+const RECORDED_HEX: &str = "561deadcee214c39d57e5dcba4121ccd3c214fd8ec50846a74732cc7eb33b6d6";
 
 /// The alice-det-math entry of the generations that folded it whole: its 0.5.2 at 2d01c63f
 /// identifier
@@ -119,6 +119,11 @@ const ROWS_ADDED_AFTER_443238E4: &[&str] = &[
     "ellipsoid_beside_middle_plane",
 ];
 
+/// The golden rows added after `338e6630…` (and so after every earlier identifier): the soft far form of the bent
+/// section stack and the round bottom of a join whose width closes, no row of that build changed
+const ROWS_ADDED_AFTER_338E6630: &[&str] =
+    &["bent_section_stack_soft_far", "join_around_round_bottom"];
+
 /// The golden row whose bits moved after `443238e4…`, with the hash it had then: the root search of the
 /// exact ellipsoid is mended close to the plane at right angles to its smallest half axis. This row's places
 /// aren't close to it: 41 of the 577 differ, by at most 6 last places (2.4e-7), as the root is now rounded in
@@ -132,6 +137,9 @@ const ROWS_MOVED_AFTER_443238E4: &[(&str, &str)] = &[(
 /// The alice-det-math functions folded since `443238e4…` (and so in no earlier identifier's fold)
 const FUNCTIONS_ADDED_AFTER_443238E4: &[&str] = &["acos64", "hypot64", "powf64", "sin_cos64"];
 
+/// The alice-det-math functions folded since `338e6630…`: the soft far form calls them
+const FUNCTIONS_ADDED_AFTER_338E6630: &[&str] = &["exp64", "ln64"];
+
 /// [`golden_then`] for a build before the repeat_finite fix, whose three rows go back as well
 fn golden_before(added: &[&[&str]], moved: &[(&str, &str)]) -> [u8; 32] {
     let moved: Vec<(&str, &str)> = ROWS_MOVED_AFTER_D7389231
@@ -142,12 +150,26 @@ fn golden_before(added: &[&[&str]], moved: &[(&str, &str)]) -> [u8; 32] {
     golden_then(added, &moved)
 }
 
+/// [`golden_of`] for `443238e4…` and every build before it: [`ROWS_ADDED_AFTER_338E6630`] always
+/// among the added rows and [`ROWS_MOVED_AFTER_443238E4`] always among the moved ones
+fn golden_then(added: &[&[&str]], moved: &[(&str, &str)]) -> [u8; 32] {
+    let added: Vec<&[&str]> = std::iter::once(ROWS_ADDED_AFTER_338E6630)
+        .chain(added.iter().copied())
+        .collect();
+    let moved: Vec<(&str, &str)> = ROWS_MOVED_AFTER_443238E4
+        .iter()
+        .chain(moved)
+        .copied()
+        .collect();
+    golden_of(&added, &moved)
+}
+
 /// The golden table digest of an earlier build: without the rows named in `added` (each must be a
 /// row of the table) and with each row in `moved` back at the hash it had then (each must be a row
-/// whose hash now differs), [`ROWS_MOVED_AFTER_443238E4`] always among them
-fn golden_then(added: &[&[&str]], moved: &[(&str, &str)]) -> [u8; 32] {
+/// whose hash now differs)
+fn golden_of(added: &[&[&str]], moved: &[(&str, &str)]) -> [u8; 32] {
     let mut rows = golden_rows();
-    for (name, then) in ROWS_MOVED_AFTER_443238E4.iter().chain(moved) {
+    for (name, then) in moved {
         let row = rows
             .iter_mut()
             .find(|(n, _)| n == name)
@@ -229,11 +251,23 @@ fn all_entries() -> Vec<(String, [u8; 32])> {
     out
 }
 
+/// [`entries_without`] for `443238e4…` and every build before it that folded function by function
+fn entries_before(golden: [u8; 32]) -> Vec<(String, [u8; 32])> {
+    entries_without(
+        golden,
+        &[
+            FUNCTIONS_ADDED_AFTER_338E6630,
+            FUNCTIONS_ADDED_AFTER_443238E4,
+        ],
+    )
+}
+
 /// The entries an earlier build folded one by one: this build's, with the golden pin `golden` and
 /// without the functions added since (each must be an entry)
-fn entries_before(golden: [u8; 32]) -> Vec<(String, [u8; 32])> {
-    let added: Vec<String> = FUNCTIONS_ADDED_AFTER_443238E4
+fn entries_without(golden: [u8; 32], added: &[&[&str]]) -> Vec<(String, [u8; 32])> {
+    let added: Vec<String> = added
         .iter()
+        .flat_map(|l| l.iter())
         .map(|f| format!("det-math {f}"))
         .collect();
     let mut entries = all_entries();
@@ -368,12 +402,14 @@ fn check_reads_this_identifier_and_refuses_the_earlier_ones() {
         SemanticsCheck::Verified
     );
     // an ellipsoid has other values beside its middle plane than under `443238e4…`, and the
-    // repeat_finite fix moved three golden rows before that: no earlier identifier names this build
+    // repeat_finite fix moved three golden rows before that; the stored form of two nodes has a field more than
+    // under `338e6630…`: no earlier identifier names this build
     assert!(PREVIOUS_SDF_SEMANTICS_IDS.is_empty());
     // the identifiers earlier releases stamped (6e98f0be with alice-det-math 0.5.2 at 39507d1b,
     // 151079595 with 0.5.1 by 7.0.0, the det-math identifiers 6.0 / 6.1 exposed) are refused
     let mut refused = 0;
     for earlier in [
+        ID_338E6630,
         ID_443238E4,
         ID_D7389231,
         ID_DB7FF4A4,
@@ -397,7 +433,7 @@ fn check_reads_this_identifier_and_refuses_the_earlier_ones() {
         );
         refused += 1;
     }
-    assert_eq!(refused, 13);
+    assert_eq!(refused, 14);
     assert_eq!(check_sdf_semantics(&[0u8; 32]), SemanticsCheck::Mismatch);
 }
 
@@ -469,6 +505,7 @@ fn the_6e98f0be_identifier_is_rejected_because_exactly_these_windows_moved() {
                 && !ROWS_ADDED_AFTER_DCA9B092.contains(&n.as_str())
                 && !ROWS_ADDED_AFTER_DB7FF4A4.contains(&n.as_str())
                 && !ROWS_ADDED_AFTER_443238E4.contains(&n.as_str())
+                && !ROWS_ADDED_AFTER_338E6630.contains(&n.as_str())
         })
         .cloned()
         .map(|(n, h)| {
@@ -495,7 +532,8 @@ fn the_6e98f0be_identifier_is_rejected_because_exactly_these_windows_moved() {
             + ROWS_ADDED_AFTER_D2D2F0DF.len()
             + ROWS_ADDED_AFTER_DCA9B092.len()
             + ROWS_ADDED_AFTER_DB7FF4A4.len()
-            + ROWS_ADDED_AFTER_443238E4.len(),
+            + ROWS_ADDED_AFTER_443238E4.len()
+            + ROWS_ADDED_AFTER_338E6630.len(),
         rows.len(),
         "every window is a row"
     );
@@ -530,6 +568,33 @@ fn the_6e98f0be_identifier_is_rejected_because_exactly_these_windows_moved() {
 /// The oracle that shows this build reproduces what an earlier identifier stamped:
 /// `(identifier, test file, test function)`; every identifier in `PREVIOUS_SDF_SEMANTICS_IDS` has one
 const PREVIOUS_ORACLES: &[(&str, &str, &str)] = &[];
+
+const ID_338E6630: &str = "338e6630a36308ff85c416c9fa96266c6dcd6b0d218240c869ec7d94205e947b";
+
+/// `338e6630…` (before the soft far form and the round bottom) was an identifier of an earlier build: the golden
+/// table without `ROWS_ADDED_AFTER_338E6630` is that build's golden pin, which folds without
+/// `FUNCTIONS_ADDED_AFTER_338E6630` to it. So no row moved; one that did, or a row added without being listed, fails
+/// here. It is refused all the same: the stored numbers of a bent section stack and of a join around a place have a
+/// field more since, and the binary form is read by position
+#[test]
+fn the_338e6630_identifier_was_these_rows_and_is_refused() {
+    let golden = golden_of(&[ROWS_ADDED_AFTER_338E6630], &[]);
+    assert_eq!(
+        hex(&golden),
+        "96df891c1f14cfb08deb6b6cafeb98a074ec21e5c1a14e1496334ea125193ea1"
+    );
+    assert_eq!(
+        hex(&fold_owned(&entries_without(
+            golden,
+            &[FUNCTIONS_ADDED_AFTER_338E6630]
+        ))),
+        ID_338E6630
+    );
+    assert_eq!(
+        check_sdf_semantics(&unhex(ID_338E6630)),
+        SemanticsCheck::Mismatch
+    );
+}
 
 const ID_443238E4: &str = "443238e4a561285522719dad6a7cec11e988f39406108593c375cd5762cb133d";
 
