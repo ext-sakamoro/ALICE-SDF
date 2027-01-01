@@ -9,6 +9,7 @@ For releases prior to v1.5.0 (v0.1.0 – v1.3.0), see [CHANGELOG-history.md](CHA
 ## [Unreleased]
 
 ### Added
+- `BentSectionStack` に、皮膚から離れた所で最近点の切り替わりをなめらかにする形 (`SoftFar`、`BentSectionStack::soften_far`、`BentSectionStackData::soft`) を足す 皮膚の近くの値は bit まで変わらない 半径 `radius` は利用者が書き、節は合うかどうかだけを調べる 合わない半径は拒否し、合う数を返す (`Curving` は曲がりが許す上限で、受け取りの約束ではない) 幅・半径・網の間隔に対して始まりが近すぎる形 (`SoftStart`) と、断面の続きが縁の手前でまだ変わるか短すぎる形 (`Reach`、足りる長さを返す) も拒否 半径の無い保存は欄の名前で拒否する 調べは場所の網からの探索で、証明ではない 拒否には数秒かかることがある 皮膚の最も小さい曲がりの半径は `BentSectionStack::tightest_radius` が返す 試験 `tests/test_bent_section_stack_oracle.rs`
 - `WgslShader::try_transpile_union_skip_count`: `transpile_union_skip_count` の拒否を返す形 shader の文が無い node を持つ木で panic しない 試験 `tests/test_node_backend_matrix.rs`
 - `SdfNode::ProfiledBar` (`SdfNode::profiled_bar`、`primitives::ProfiledBarLaw`): 半径が 4 つの値を通るか 2 つの値の間をまっすぐ変わる棒 反り (bow) と平たさ (flattening)、両端の緩め (ease) を持つ 値は傾きの上界で割ってあり、残る傾きは `eval_lipschitz` が返す 半径が 0 を下回る棒と、急に止まる端にまっすぐな半径を置く組は名前つきで拒否 試験 `tests/test_profiled_bar_oracle.rs`
 - `SdfNode::BentSectionStack` (`SdfNode::bent_section_stack`、`primitives::BentSectionStackData`): 直線 → 1 つの曲がり → 直線と進む中心線に沿った平らな断面 `|x/w|^P + |(z − c)/H|^P = 1` の積み重ね 両端は平面で閉じ、角は 3 次の核で丸める 断面が平面を越えて続く長さ `reach` は下端と上端で別々に持つ (`[下, 上]`) 丸めの幅より短い長さは、縁の先に残る値の段が最後の 1 桁以内に収まる時 (幅の約 0.99292 倍から) だけ受け取り、箱の見積もりはその段を両側に足す 値は表面までの距離で傾きは 1 作れない形は理由の名前つきで拒否し、保存した木も読み込み時に同じ検査をかける (JSON では知らない項目名も拒否) 高さに対して幅が 2^24 倍を超える形 (`Resolution`) と、高さに沿って面が動く速さが数値で分けられない形 (`Steep`) も拒否: 探索が終わらず、距離も正しくならない 1 つの場所で調べる断片は 2^24 個までで、届いた所の値は距離ではなく下界 (大きさは本当の値を超えず、符号は誤らず、符号が分からない所は 0) `eval_counted` が個数と、上限で止まったかを返す 試験 `tests/test_bent_section_stack_oracle.rs`
@@ -107,6 +108,8 @@ For releases prior to v1.5.0 (v0.1.0 – v1.3.0), see [CHANGELOG-history.md](CHA
 - `tests/det_math_calls.rs`: `src/` が呼ぶ alice-det-math の関数と `DET_MATH_FUNCTIONS` を両方向で比べる (完全な path / `use` / まとめ・入れ子・名前替えの import) 読めない使い方と、比較 0 件は失敗
 
 ### Changed
+- **Breaking** `primitives::BentSectionStackData` に欄 `soft` が増えた 構造体を書き下す所は `soft: None` を足す 保存した木に欄が無ければ `None` として読む 使わないときは `null` を書く
+- `BentSectionStack::slope` は `const fn` でなくなる 値は今までどおりで、`soft` の形のときだけその傾きの上限を返す
 - **Breaking** 意味の識別子 `6730c515…` で書いた保存データは、すべて識別子の不一致として拒否する 対象は `SdfNode::BranchJoin` / `JoinAround` を持つ木だけでなく、その識別子を持つすべての木で、`.asdf` と packet のほか、識別子を書いた text (`.asdf.json`) も含む この 2 つの node はどの release にもまだ入っていない間に保存の形へ長さの欄を足したので、古い形の bytes を新しい形として読み違えないためにこうする バイナリの形では、この判定は中身を decode する前に行う それより前の識別子も受け付けない (下の `443238e4…` の項) 識別子を書いていない text の扱いは変わらず (`_unverified` の読み手だけが読む)、長さの欄が無ければ 0 と読む 対処: 元の式や text から作り直して保存する 試験 `tests/test_binary_refusal.rs`
 - **Breaking** 意味の識別子 `443238e4…` を刻んだ保存データは、木・mesh・画像・volume・shader の text・`LiveSdf` の snapshot のどれも、識別子の不一致として拒否する `_unverified` の読み手も拒否する (識別子の無いデータだけを通す) 楕円体の値が変わり、保存データの識別子からは楕円体を含むかが分からないので、楕円体の無いデータも対象になる 対処: 元の式や text から作り直して保存し直す 試験 `tests/test_binary_refusal.rs` の `a_file_from_before_the_ellipsoid_was_mended_is_refused`
 - 識別子の不一致の文面 (`IoError` / `ProvenanceError` / `DecodeError` / `CodecError` / `GpuError` / `MslError`) に対処を足した: この版で元から作り直して保存し直すか、書いた版で読む

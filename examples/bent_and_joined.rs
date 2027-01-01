@@ -23,7 +23,7 @@ use alice_sdf::operations::{
 };
 use alice_sdf::prelude::*;
 use alice_sdf::primitives::{
-    BarDivisor, BarRadii, BentLine, BentSectionStackData, ProfiledBar, SectionRow,
+    BarDivisor, BarRadii, BentLine, BentSectionStackData, ProfiledBar, SectionRow, SoftFar,
 };
 
 fn check(name: &str, got: f32, want: f32) {
@@ -94,6 +94,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         reach: [0.2; 2],
         inward: 0.0,
         rest: [0.0; 2],
+        soft: None,
     };
     let bent = SdfNode::bent_section_stack(tube.clone())?;
     same(
@@ -105,6 +106,56 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &tube,
     );
     inside("bent_section_stack on its line", eval(&bent, Vec3::ZERO));
+
+    // a straight round column of radius 0.4. Where two places of its skin are equally near the distance has a
+    // crease; the soft form takes a sum over all places there and leaves the value near the skin alone
+    let round = SectionRow {
+        front: 0.4,
+        back: -0.4,
+        ..row
+    };
+    let plain = BentSectionStackData {
+        rows: vec![round; 5],
+        line: BentLine {
+            angle: 0.0,
+            ..tube.line
+        },
+        reach: [0.6; 2],
+        ..tube.clone()
+    };
+    let soft = BentSectionStackData {
+        soft: Some(SoftFar {
+            width: 0.02,
+            from: 0.08,
+            full: 0.24,
+            spacing: 0.08,
+            radius: 0.37,
+        }),
+        ..plain.clone()
+    };
+    let hard = SdfNode::bent_section_stack(plain)?;
+    let softened = SdfNode::bent_section_stack(soft)?;
+    if let SdfNode::BentSectionStack(stack) = &softened {
+        let found = stack.tightest_radius();
+        println!(
+            "  {:<44} {found:>10.6}  (0.4, a round column)",
+            "its tightest radius"
+        );
+        assert!((found - 0.4).abs() < 1e-3, "{found}");
+    }
+    let close = Vec3::new(0.45, 0.0, 0.0);
+    check(
+        "the soft form near the skin: the distance",
+        eval(&softened, close),
+        eval(&hard, close),
+    );
+    let off = Vec3::new(0.7, 0.0, 0.0);
+    let (v, d) = (eval(&softened, off), eval(&hard, off));
+    println!(
+        "  {:<44} {v:>10.6}  (within a width of {d:.6})",
+        "the soft form away from it"
+    );
+    assert!((v - d).abs() < 0.02, "{v} vs {d}");
 
     let four = ProfiledBar {
         a: Vec3::ZERO,

@@ -576,6 +576,7 @@ mod tests {
             reach: [reach; 2],
             inward: 0.0,
             rest: [0.1, 0.1],
+            soft: None,
         })
         .expect("a stack")
     }
@@ -642,6 +643,7 @@ mod tests {
             reach: [join; 2],
             inward: 0.0,
             rest: [0.0; 2],
+            soft: None,
         })
         .expect("a tube")
     }

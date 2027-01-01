@@ -411,6 +411,7 @@ parser_crates = ["naga", "wgpu", "image", "alice-codec", "libasp", "vdb-rs"]
 "impl::Serialize for BarDivisor" = "local: writes this crate's own value; stamping the stored file is G8's"
 "impl::Serialize for ProfiledBar" = "local: writes this crate's own value; stamping the stored file is G8's"
 "impl::Serialize for SectionRow" = "local: writes this crate's own value; stamping the stored file is G8's"
+"impl::Serialize for SoftFar" = "local: writes this crate's own value; stamping the stored file is G8's"
 "impl::Serialize for BentLine" = "local: writes this crate's own value; stamping the stored file is G8's"
 "impl::Serialize for BentSectionStackData" = "local: writes this crate's own value; stamping the stored file is G8's"
 "impl::Serialize for TwistStopLaw" = "local: writes this crate's own value; stamping the stored file is G8's"
@@ -1203,6 +1204,7 @@ parser_crates = ["naga", "wgpu", "image", "alice-codec", "libasp", "vdb-rs"]
 "impl::Deserialize for BarDivisor" = "local: the plain authored numbers, validated when the node is worked out from them; no stored value is one this crate computed under its arithmetic"
 "impl::Deserialize for ProfiledBar" = "local: the plain authored numbers, validated when the node is worked out from them; no stored value is one this crate computed under its arithmetic"
 "impl::Deserialize for SectionRow" = "local: the plain authored numbers, validated when the node is worked out from them; no stored value is one this crate computed under its arithmetic"
+"impl::Deserialize for SoftFar" = "local: the plain authored numbers, validated when the node is worked out from them; no stored value is one this crate computed under its arithmetic"
 "impl::Deserialize for BentLine" = "local: the plain authored numbers, validated when the node is worked out from them; no stored value is one this crate computed under its arithmetic"
 "impl::Deserialize for BentSectionStackData" = "local: the plain authored numbers, validated when the node is worked out from them; no stored value is one this crate computed under its arithmetic"
 

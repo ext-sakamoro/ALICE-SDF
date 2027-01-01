@@ -65,7 +65,8 @@ pub fn decode(value: serde_json::Value) -> Result<SdfTree, IoError> {
         reason = "stored form checked: checked() and validate_sdf_json apply sdf_load_verdict to the stored identifier before they call this"
     )]
     let tree: SdfTree =
-        serde_json::from_value(value).map_err(|e| IoError::Serialization(e.to_string()))?;
+        crate::primitives::bent_section_stack::opening(|| serde_json::from_value(value))
+            .map_err(|e| IoError::Serialization(e.to_string()))?;
     crate::modifiers::check_repeat_cells_tree(&tree.root)
         .map_err(|e| IoError::InvalidFormat(format!("{FORMAT}: {e}")))?;
     Ok(tree)

@@ -232,11 +232,13 @@ fn decode_checked(packet: &AspPacket, allow_unpinned: bool) -> Result<Checked<Sd
         clippy::disallowed_methods,
         reason = "stored form checked: the identifier in the first 32 coefficient entries went through sdf_load_verdict above"
     )]
-    let decoded = alice_serial::bincode1::from_slice_with_depth(
-        &bytes[offset..],
-        ASP_BINCODE_LIMIT,
-        crate::io::ASDF_MAX_DEPTH,
-    );
+    let decoded = crate::primitives::bent_section_stack::opening(|| {
+        alice_serial::bincode1::from_slice_with_depth(
+            &bytes[offset..],
+            ASP_BINCODE_LIMIT,
+            crate::io::ASDF_MAX_DEPTH,
+        )
+    });
     let tree: SdfTree = decoded.map_err(|e| format!("ASDF decode failed: {}", e))?;
     crate::modifiers::check_repeat_cells_tree(&tree.root)
         .map_err(|e| format!("ASP I-packet: {e}"))?;

@@ -353,9 +353,10 @@ fn load_asdf_checked(
         clippy::disallowed_methods,
         reason = "stored form checked: the header identifier went through sdf_load_verdict before this decode"
     )]
-    let tree: SdfTree =
+    let tree: SdfTree = crate::primitives::bent_section_stack::opening(|| {
         alice_serial::bincode1::from_slice_with_depth(&body, ASDF_BINCODE_LIMIT, ASDF_MAX_DEPTH)
-            .map_err(|e| IoError::Serialization(e.to_string()))?;
+    })
+    .map_err(|e| IoError::Serialization(e.to_string()))?;
     crate::modifiers::check_repeat_cells_tree(&tree.root)
         .map_err(|e| IoError::InvalidFormat(format!("ASDF: {e}")))?;
     Ok(Checked::new(tree, semantics))
