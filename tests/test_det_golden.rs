@@ -379,6 +379,89 @@ fn bar_join_turn_scenes() -> Vec<(&'static str, SdfNode, Vec<SdfNode>)> {
     ]
 }
 
+/// The soft form of a bent stack far from its skin, and the round bottom of a fading join, each beside the same tree
+/// with one thing changed that the row is about
+fn soft_and_round_scenes() -> Vec<(&'static str, SdfNode, Vec<SdfNode>)> {
+    use alice_sdf::operations::{Fade, FadeOf, JoinAroundData, RoundBottom, SmoothKernel};
+    use alice_sdf::primitives::{BentLine, BentSectionStackData, SectionRow, SoftFar};
+    let column = |radius: Option<f32>| {
+        SdfNode::bent_section_stack(BentSectionStackData {
+            rows: vec![
+                SectionRow {
+                    half_width: 0.5,
+                    front: 0.5,
+                    back: -0.5,
+                    middle: 0.0,
+                };
+                5
+            ],
+            first: -1.0,
+            spacing: 0.5,
+            exponent: 2.0,
+            line: BentLine {
+                start: 0.5,
+                length: 1.0,
+                angle: 0.375,
+                ease: 0.0,
+                depth: 0.0,
+            },
+            lowest: -1.0,
+            highest: 1.0,
+            end_join: 0.125,
+            reach: [0.75; 2],
+            inward: 0.0,
+            rest: [0.0; 2],
+            soft: radius.map(|radius| SoftFar {
+                width: 0.023_437_5,
+                from: 0.093_75,
+                full: 0.281_25,
+                spacing: 0.093_75,
+                radius,
+            }),
+        })
+        .expect("a stack in range")
+    };
+    let join = |round: Option<(f32, f32)>| {
+        let ball = |x: f32| SdfNode::sphere(0.75).translate(x, 0.0, 0.0);
+        ball(-0.625)
+            .join_around(
+                ball(0.625),
+                JoinAroundData {
+                    width: 0.5,
+                    extra: 0.0,
+                    kernel: SmoothKernel::Cubic,
+                    fade: Fade {
+                        of: FadeOf::Distance {
+                            point: Vec3::new(0.0, 0.25, 0.0),
+                        },
+                        from: 1.0,
+                        to: 0.25,
+                    },
+                    least: None,
+                    round: round.map(|(radius, half_angle)| RoundBottom { radius, half_angle }),
+                    swell: None,
+                },
+            )
+            .expect("a join in range")
+    };
+    vec![
+        (
+            "bent_section_stack_soft_far",
+            column(Some(0.4375)),
+            vec![column(None), column(Some(0.468_75))],
+        ),
+        (
+            "join_around_round_bottom",
+            join(Some((0.125, 0.593_75))),
+            vec![
+                join(None),
+                join(Some((0.1875, 0.593_75))),
+                join(Some((0.125, 0.656_25))),
+            ],
+        ),
+    ]
+}
+
 /// Half the grid's size, and every second place close to the plane between the join's two balls
 fn near_grid() -> Vec<Vec3> {
     grid()
@@ -398,7 +481,10 @@ fn the_bar_join_and_turn_rows_show_what_they_are_about() {
     let pts = near_grid();
     let bits = |n: &SdfNode| -> Vec<u32> { pts.iter().map(|&p| eval(n, p).to_bits()).collect() };
     let mut read = 0;
-    for (name, node, changed) in bar_join_turn_scenes() {
+    for (name, node, changed) in bar_join_turn_scenes()
+        .into_iter()
+        .chain(soft_and_round_scenes())
+    {
         let own = bits(&node);
         for (i, other) in changed.iter().enumerate() {
             let told = own
@@ -413,7 +499,7 @@ fn the_bar_join_and_turn_rows_show_what_they_are_about() {
             assert_eq!(own, bits(&SdfNode::box3d(1.0, 2.5, 0.5)), "{name}");
         }
     }
-    assert_eq!(read, 10);
+    assert_eq!(read, 15);
 }
 
 fn far_hashes() -> Vec<(&'static str, String)> {
@@ -423,6 +509,7 @@ fn far_hashes() -> Vec<(&'static str, String)> {
         .chain(
             bar_join_turn_scenes()
                 .into_iter()
+                .chain(soft_and_round_scenes())
                 .map(|(name, node, _)| (name, node, near_grid())),
         )
         .map(|(name, node, pts)| (name, hash_node(&node, &pts)))
