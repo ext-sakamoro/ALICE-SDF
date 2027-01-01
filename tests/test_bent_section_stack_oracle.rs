@@ -1512,14 +1512,14 @@ fn through_a_ball(s: f64, radius: f64) -> f64 {
     }
     let (mut lo, mut hi) = (0.0, 50.0);
     for _ in 0..80 {
-        let m = 0.5 * (lo + hi);
+        let m = f64::midpoint(lo, hi);
         if h(m) < s {
-            lo = m
+            lo = m;
         } else {
-            hi = m
+            hi = m;
         }
     }
-    0.5 * (lo + hi)
+    f64::midpoint(lo, hi)
 }
 
 fn softened(d: f64, v: f64) -> f64 {
@@ -2068,8 +2068,14 @@ fn a_stored_soft_form_is_read_back_and_checked_again() {
         eval_lipschitz(&back.root).to_bits(),
         eval_lipschitz(&tree.root).to_bits()
     );
-    let broken = text.replace("\"radius\": 0.373", "\"radius\": 0.5");
-    assert_ne!(broken, text, "the radius is in the text");
+    // the number as the text holds it: the stored 32-bit one written out
+    let held = format!("\"radius\": {}", f64::from(SOFT.radius));
+    assert_eq!(
+        text.matches(&held).count(),
+        1,
+        "one place holds {held}: {text}"
+    );
+    let broken = text.replace(&held, "\"radius\": 1.0");
     let said = from_json_string(&broken).expect_err("refused").to_string();
     assert!(said.contains("curving allows up to"), "{said}");
 }
@@ -2111,7 +2117,7 @@ const TALL: SoftFar = SoftFar {
     radius: 11.0,
 };
 
-fn stated(radius: f64) -> SoftFar {
+const fn stated(radius: f64) -> SoftFar {
     SoftFar {
         radius: radius as f32,
         ..TALL
@@ -2156,7 +2162,8 @@ fn ridge() -> Body {
 
 /// A bend of radius 40 with a swelling on the hollow side of either leg, one the other's mirror image: between them
 /// the plane through the bend's centre has skin equally near on both sides, 11.906 away at the nearest:
-/// `40 cos b + 5.5 sin b - cos² b / (2 (12/256) sin b)` with `b` = 1.4. The curving allows 40 - 24 = 16
+/// `40 cos b + 5.5 sin b - cos² b / (2 (12/256) sin b)` with `b` = 1.4. The curving allows 40 - 24 = 16. How long the
+/// legs are changes none of these: they are as long as the ends' planes ask, see [`two_legs_height`]
 fn two_legs() -> Body {
     let front = |j: i32| match j.abs() {
         6 => 36.0,
@@ -2164,8 +2171,8 @@ fn two_legs() -> Body {
         _ => 24.0,
     };
     Body {
-        rows: (-10..=10).map(|j| [24.0, front(j), -24.0, 0.0]).collect(),
-        first: -160.0,
+        rows: (-13..=13).map(|j| [24.0, front(j), -24.0, 0.0]).collect(),
+        first: -208.0,
         spacing: 16.0,
         line: BentLine {
             start: 56.0,
@@ -2173,12 +2180,21 @@ fn two_legs() -> Body {
             angle: 2.8,
             ..tube(0.0).line
         },
-        lowest: -136.0,
-        highest: 136.0,
+        lowest: -184.0,
+        highest: 184.0,
         end_join: 8.0,
         reach: [18.0; 2],
         ..tube(0.0)
     }
+}
+
+/// The height left under the plane that closes the other leg, at the end of a leg `leg` long: the line comes out of the
+/// bend `80 sin b cos b` under its start and rises by `-cos 2b` a unit, and the largest front, 36, leans by `sin 2b`.
+/// It grows with the leg by .0578 a unit: 5.962 for 80, and the 8 of the end join from 115.3 on
+fn two_legs_height(leg: f64) -> f64 {
+    let (s, c) = 1.4f64.sin_cos();
+    let (s2, c2) = 2.8f64.sin_cos();
+    80.0 * s * c + leg * (1.0 + c2) - 36.0 * s2
 }
 
 fn two_legs_apart() -> f64 {
@@ -2201,7 +2217,7 @@ fn a_radius_over_the_tightest_curving_is_refused_with_what_it_allows() {
             assert_eq!(s.to_bits(), (radius as f32).to_bits(), "{name}");
             let allows = f64::from(allows);
             assert!(
-                allows <= 16.0 * (1.0 - 0.5 * SHARE) && allows >= 16.0 * LEAST,
+                (16.0 * LEAST..=16.0 * (1.0 - 0.5 * SHARE)).contains(&allows),
                 "{name}, {radius}: {allows}"
             );
         }
@@ -2236,12 +2252,20 @@ fn two_legs_nearer_than_the_curving_are_refused_by_their_own_name() {
     let apart = two_legs_apart();
     assert!((apart - 11.906).abs() < 1e-3, "{apart}");
     assert!(f64::from(TALL.full) < apart);
+    // the older rule of the ends, before the soft form's: the scene has to be a stack at all
+    let (height, need) = (
+        two_legs_height(f64::from(b.highest - b.line.start)),
+        f64::from(b.end_join),
+    );
+    assert!((height - 8.7355).abs() < 1e-3, "{height}");
+    assert!(height > need, "{height} under the plane, {need} needed");
+    assert!(b.build().is_ok(), "{:?}", b.build().err());
     let said = soften(&b, stated(17.0)).map(|_| "accepted");
     let Err(E::Curving { allows, .. }) = said else {
         panic!("17: {said:?}");
     };
     let allows = f64::from(allows);
-    assert!(allows <= 16.0 && allows >= 16.0 * LEAST, "{allows}");
+    assert!((16.0 * LEAST..=16.0).contains(&allows), "{allows}");
     for radius in [allows, 12.0] {
         let said = soften(&b, stated(radius)).map(|_| "accepted");
         let Err(E::Apart { stated: s, nearest }) = said else {
@@ -2330,14 +2354,14 @@ fn back_through(s: f64, k: f64, radius: f64) -> f64 {
     let h = |d: f64| d - k * (1.0 + d / k).ln() + k * (1.0 + d / radius).ln();
     let (mut lo, mut hi) = (0.0, 200.0);
     for _ in 0..80 {
-        let m = 0.5 * (lo + hi);
+        let m = f64::midpoint(lo, hi);
         if h(m) < s {
             lo = m;
         } else {
             hi = m;
         }
     }
-    0.5 * (lo + hi)
+    f64::midpoint(lo, hi)
 }
 
 /// The stated radius is the law's, not the one the check finds: with two stated radii on one body each value is that
@@ -2483,13 +2507,22 @@ fn the_soft_form_has_to_be_full_before_the_centre_of_a_groove() {
 }
 
 /// Past the centre the hard distance has a corner between two heights, the soft form a curve: the turn of the
-/// direction at a quarter of the step is the same, or a quarter as large
+/// direction at a quarter of the step is the same, or about a quarter as large.
+///
+/// 20 out from the groove's bottom the nearest places lie on its two straight walls, `x = 3/8 y - 9/8` above and
+/// `x = -5/8 y - 25/8` below it. So the corner turns by `atan 3/8 + atan 5/8` = .91737, at every step alike, and it
+/// stands where both walls are equally near, .193 over the bottom. The heights read lie half a step to either side of
+/// it, so that no stencil of .05 reaches across. What is left is the rounding of the places and of the values, over
+/// a stencil .1 wide: 8e-5 a direction
 #[test]
 fn past_the_centre_of_a_groove_no_corner_is_left() {
     let b = groove();
     let soft = SdfNode::BentSectionStack(Box::new(soften(&b, stated(15.5)).expect("a soft form")));
     let hard = b.node();
-    let c = groove_centre() + DVec3::new(4.0, 0.0, 0.0);
+    let (up, down) = (1.0f64.hypot(0.375), 1.0f64.hypot(0.625));
+    let corner = (21.125 / up - 23.125 / down) / (0.375 / up + 0.625 / down);
+    assert!((corner - 0.193).abs() < 1e-3, "{corner}");
+    let c = groove_centre() + DVec3::new(4.0, corner, 0.0);
     let turn = |node: &SdfNode, step: f64| {
         let at = |y: f64| {
             let p = c + DVec3::new(0.0, y, 0.0);
@@ -2501,32 +2534,39 @@ fn past_the_centre_of_a_groove_no_corner_is_left() {
         };
         let n = (6.0 / step) as i32;
         (-n..n)
-            .map(|i| at(f64::from(i) * step).angle_between(at(f64::from(i + 1) * step)))
+            .map(|i| {
+                let low = (f64::from(i) - 0.5) * step;
+                at(low).angle_between(at(low + step))
+            })
             .fold(0.0, f64::max)
     };
     let (h, h4) = (turn(&hard, 0.8), turn(&hard, 0.2));
-    assert!(
-        h > 0.1 && h4 > 0.7 * h,
-        "the plant has no corner: {h}, {h4}"
-    );
+    let whole = 0.375f64.atan() + 0.625f64.atan();
+    for turned in [h, h4] {
+        assert!(
+            (turned - whole).abs() < 2e-4,
+            "the plant's corner turns by {whole}, read {h}, {h4}"
+        );
+    }
     let (s, s4) = (turn(&soft, 0.8), turn(&soft, 0.2));
     assert!(s4 < 0.4 * s, "a corner is left: {s}, then {s4}");
 }
 
-/// A round column of half width 150 up to the height 1500, with the end join, the run-on and the soft form of a
-/// large body
+/// A round column of half width 150 up to the height 700, with the end join, the run-on and the soft form of a
+/// large body. Of two rules for the run-on the larger one decides: the stack's own asks for .99292 of the end join,
+/// 89.363, whatever the height. The soft form's falls as the body grows, and at 1500 it asks for less than that
 fn tall(reach: f32) -> Body {
     Body {
         rows: vec![[150.0, 150.0, -150.0, 0.0]; 15],
-        first: 800.0,
+        first: 0.0,
         spacing: 50.0,
         line: BentLine {
-            start: 1200.0,
+            start: 400.0,
             length: 50.0,
             ..tube(0.0).line
         },
-        lowest: 900.0,
-        highest: 1500.0,
+        lowest: 100.0,
+        highest: 700.0,
         end_join: 90.0,
         reach: [100.0, reach],
         ..tube(0.0)
@@ -2557,7 +2597,7 @@ fn rim_step(reach: f64, up: f64) -> f64 {
 
 /// A run-on shorter than the end join and 18 widths is taken as long as the step it leaves is under the last place of
 /// the body's largest number, and the step is no larger than named. Without the soft form's own part the bound
-/// would be .0000026, and without the rows' share .0000652: the values pass the first
+/// would be .0000013, and without the rows' share .0000528: the values pass the first
 #[test]
 fn a_short_run_on_leaves_no_more_than_the_named_step() {
     use BentSectionStackError as E;
@@ -2566,28 +2606,50 @@ fn a_short_run_on_leaves_no_more_than_the_named_step() {
             .map(|i| rim_step(r, 0.1 * f64::from(i)))
             .fold(0.0, f64::max)
     };
-    let last = 1500.0 * 2f64.powi(-23);
-    assert!((most(89.5) - 9.21e-5).abs() < 1e-6, "{}", most(89.5));
+    let last = 700.0 * 2f64.powi(-23);
+    assert!((most(89.6) - 7.63e-5).abs() < 1e-6, "{}", most(89.6));
     // the shortest one taken, by the closed form
-    let (mut short, mut enough) = (88.0, 89.5);
+    let (mut short, mut enough) = (88.0, 89.6);
     for _ in 0..40 {
-        let r = 0.5 * (short + enough);
+        let r = f64::midpoint(short, enough);
         if most(r) > last {
             short = r;
         } else {
             enough = r;
         }
     }
+    // the stack's own rule: `J (1 - q)³ / 6` no more than half a last place of the run-on `q J`
+    let (mut own, mut over) = (0.9, 1.0);
+    for _ in 0..40 {
+        let q = f64::midpoint(own, over);
+        if (1.0f64 - q).powi(3) / 6.0 > q * 2f64.powi(-24) {
+            own = q;
+        } else {
+            over = q;
+        }
+    }
+    let own = 90.0 * over;
+    assert!((own - 89.363).abs() < 1e-3, "{own}");
+    assert!(
+        short - 0.02 > own + 0.02,
+        "the soft form's rule has to be the larger: {short} and {own}"
+    );
     let with = |r: f64| soften(&tall(r as f32), LARGE);
     assert!(with(enough + 0.02).is_ok(), "{enough}");
+    // long enough for the stack alone, so the refusal is the soft form's, and it names the soft form's number
+    assert!(tall((short - 0.02) as f32).build().is_ok());
     let said = with(short - 0.02).map(|_| "accepted");
+    let Err(E::Reach { end: 1, least }) = said else {
+        panic!("{short}: {said:?}");
+    };
+    let least = f64::from(least);
     assert!(
-        matches!(said, Err(E::Reach { end: 1, .. })),
-        "{short}: {said:?}"
+        (least - enough).abs() < 0.02 && least > own,
+        "{least} named, {enough} by the closed form, {own} by the stack alone"
     );
 
-    let b = tall(89.5);
-    let node = SdfNode::BentSectionStack(Box::new(with(89.5).expect("taken")));
+    let b = tall(89.6);
+    let node = SdfNode::BentSectionStack(Box::new(with(89.6).expect("taken")));
     let rim = f64::from(b.highest + b.reach[1]);
     // the value there is under 128: two of its last places
     let ulp = 2.0 * 128.0 * 2f64.powi(-24);
@@ -2599,9 +2661,9 @@ fn a_short_run_on_leaves_no_more_than_the_named_step() {
         let [v, w] = [149.9999f32, 150.0001].map(|x| eval(&node, Vec3::new(x, y, 0.0)));
         let step = f64::from((v - w).abs());
         assert!(
-            step <= rim_step(89.5, up) + ulp,
+            step <= rim_step(89.6, up) + ulp,
             "{up}: {step} for {}",
-            rim_step(89.5, up)
+            rim_step(89.6, up)
         );
         seen = seen.max(step);
         read += 1;
@@ -2615,7 +2677,7 @@ fn a_short_run_on_leaves_no_more_than_the_named_step() {
         );
     }
     assert_eq!(read, 170);
-    assert!(seen > most(89.5) / 3.0, "the largest step seen is {seen}");
+    assert!(seen > most(89.6) / 3.0, "the largest step seen is {seen}");
 }
 
 /// By hand: with `h' = 1 - k (R - k)/((V + k)(V + R))` and the change-over `B`, the largest
@@ -2677,7 +2739,7 @@ fn named_near_a_rim(s: &SoftFar, join: f64, reach: f64) -> f64 {
         let sum = v - k * (1.0 + v / k).ln() + k * (1.0 + v / radius).ln();
         let (mut lo, mut hi) = (v, v + 60.0 * k);
         for _ in 0..60 {
-            let d = 0.5 * (lo + hi);
+            let d = f64::midpoint(lo, hi);
             if far(d) < sum {
                 lo = d;
             } else {

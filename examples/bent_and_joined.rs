@@ -121,7 +121,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ..tube.line
         },
         reach: [0.6; 2],
-        ..tube.clone()
+        ..tube
     };
     let soft = BentSectionStackData {
         soft: Some(SoftFar {

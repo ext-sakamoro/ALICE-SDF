@@ -93,10 +93,12 @@ pub const DET_MATH_FUNCTIONS: &[&str] = &[
     "cos",
     "cos64",
     "exp",
+    "exp64",
     "hypot",
     "hypot64",
     "lerp",
     "ln",
+    "ln64",
     "log10_64",
     "log2",
     "max",
@@ -172,6 +174,10 @@ pub const DET_MATH_PINS: &[(&str, [u8; 32])] = &[
         hex32("606918f2d637f46f9a792a29b3ee31a991ef3196064456caa7b3a7ca81700a63"),
     ),
     (
+        "exp64",
+        hex32("f87502b37c757ae5ea59a3cc991d02c3fe19ff3c75c9edd294216055372bf2a8"),
+    ),
+    (
         "hypot",
         hex32("c97aba4deb475308ea0c63c46ad778172c0cbd8fe0844fb23546d5df854f99b6"),
     ),
@@ -186,6 +192,10 @@ pub const DET_MATH_PINS: &[(&str, [u8; 32])] = &[
     (
         "ln",
         hex32("6fe18bc0fba8b7e3e871c4cbe555ddb40a460be7b3c7690303ee30accdcb7291"),
+    ),
+    (
+        "ln64",
+        hex32("51c11488d360bb972761d2cecf192c173249f846f8127ef950e580b99a590cdc"),
     ),
     (
         "log10_64",

@@ -989,8 +989,9 @@ mod tests {
         // in a program: copies of one stack
         let stack = BentSectionStack::from_data(column(Some(FITS))).expect("a stack");
         let copies = since(&CHECKS, || {
-            let all: Vec<_> = (0..18).map(|_| stack.clone()).collect();
-            assert_eq!(all.len(), 18);
+            for _ in 0..18 {
+                drop(std::hint::black_box(stack.clone()));
+            }
         });
         assert_eq!(copies, 0);
     }
@@ -1285,14 +1286,12 @@ mod tests {
     /// Half the width at the tip: a spline of a parabola's values lies `spacing² · curving / 8` off it
     const TIP: f64 = 1.0 - 0.01 * 5.0 / 8.0;
 
-    /// The largest step of `value − distance` straight out from the tip, at a stride
-    fn largest_step(stack: &BentSectionStack, soft: &Soft, stride: f64) -> f64 {
+    /// The largest step of `value − distance` straight out from the tip, over `steps` equal strides
+    fn largest_step(stack: &BentSectionStack, soft: &Soft, steps: u32) -> f64 {
         let past = |d: f64| soft.value(&stack.built.skin, [TIP + d, 1.0, 0.0], d) - d;
         let (mut last, mut most) = (past(0.08), 0.0f64);
-        let mut d = 0.08;
-        while d < 0.105 {
-            d += stride;
-            let now = past(d);
+        for i in 1..=steps {
+            let now = past(0.08 + 0.025 * f64::from(i) / f64::from(steps));
             most = most.max((now - last).abs());
             last = now;
         }
@@ -1313,13 +1312,13 @@ mod tests {
         assert!((right.found - 0.2).abs() < 1e-3, "{}", right.found);
         (right.width, right.from, right.full) = (0.02, 0.1, 0.11);
         right.cut = cut(right.width, right.from, right.radius).expect("a cut");
-        let step = largest_step(&stack, &right, 2.5e-5);
+        let step = largest_step(&stack, &right, 1000);
         assert!(step < STEP, "a step of {step}");
-        let mut wrong = right.clone();
+        let mut wrong = right;
         wrong.radius = 1.1;
         wrong.cut = cut(wrong.width, wrong.from, wrong.radius).expect("a cut");
         assert!(wrong.cut < 0.098, "{}", wrong.cut);
-        let step = largest_step(&stack, &wrong, 2.5e-5);
+        let step = largest_step(&stack, &wrong, 1000);
         assert!(step > STEP, "a radius too large leaves {step} only");
         // between the cut and `from` the distance alone isn't the value
         let d = 0.0995;
