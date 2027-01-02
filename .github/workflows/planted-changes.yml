@@ -58,17 +58,23 @@ jobs:
     name: Planted (${{ matrix.part }})
     strategy:
       fail-fast: false
-      max-parallel: 4
+      max-parallel: 5
       matrix:
         include:
-          - part: "the search for two near parts of the skin"
-            entries: "sheet_ends_left_out search_not_narrowed"
+          - part: "the stated radius of the soft form"
+            entries: "found_radius_in_the_sum curving_unchecked curving_without_the_share curving_outward_left_out"
             seconds: "1500"
-          - part: "the soft form itself"
-            entries: "box_no_soft"
+          - part: "the stated radius of the soft form"
+            entries: "summits_not_narrowed slope_of_the_listed_skins slope_from_the_found_radius turned_share_unchecked"
             seconds: "1500"
-          - part: "the curving inward"
-            entries: "curving_inward_left_out"
+          - part: "the soft form near a rim"
+            entries: "rim_slope_left_out rim_seen_by_the_widths_alone share_of_the_smaller_only turned_part_near_a_rim_read_at_full turned_part_near_a_rim_left_out"
+            seconds: "1500"
+          - part: "the soft form near a rim"
+            entries: "start_without_the_rows_share changing_rows_near_a_rim_taken rows_share_past_a_rim_left_out passing_of_a_ball_left_out"
+            seconds: "1500"
+          - part: "one document, one check"
+            entries: "copies_checked_again shared_by_the_rows_alone cut_of_a_ball_past_a_rim binary_document_not_opened json_document_not_opened long_search_first"
             seconds: "1500"
     runs-on: ubuntu-latest
     timeout-minutes: 180
