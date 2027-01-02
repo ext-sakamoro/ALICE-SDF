@@ -2283,6 +2283,122 @@ fn two_legs_nearer_than_the_curving_are_refused_by_their_own_name() {
     }
 }
 
+/// A bend of radius 60 with swellings on the hollow side of either leg, one leg the other's mirror image, rows 32
+/// apart; `fronts` from the bend's middle on. Each pair of swellings faces itself across the plane through the bend's
+/// centre
+fn facing_pairs(fronts: &[f32]) -> Body {
+    let last = fronts.len() as i32 - 1;
+    let out = 32.0 * (last - 1) as f32;
+    Body {
+        rows: (-last..=last)
+            .map(|j| [36.0, fronts[j.unsigned_abs() as usize], -36.0, 0.0])
+            .collect(),
+        first: -32.0 * last as f32,
+        spacing: 32.0,
+        line: BentLine {
+            start: 84.0,
+            length: 168.0,
+            angle: 2.8,
+            ..tube(0.0).line
+        },
+        lowest: -out,
+        highest: out,
+        end_join: 8.0,
+        reach: [18.0; 2],
+        ..tube(0.0)
+    }
+}
+
+/// Where a front edge is nearest to the plane through the bend's centre between two heights of the upper leg: the
+/// distance and the foot on the plane. That leg is straight, the centre 60 before its line at height 84, and the
+/// plane leans by half the bend: `(y - 84) cos 1.4 + (60 - front) sin 1.4`
+fn facing(b: &Body, heights: [f64; 2]) -> (f64, DVec3) {
+    let (s, c) = 1.4f64.sin_cos();
+    let n = 20_000;
+    (0..=n)
+        .map(|i| heights[0] + (heights[1] - heights[0]) * f64::from(i) / f64::from(n))
+        .map(|y| {
+            let front = row_at(b, y)[1];
+            let way = (y - 84.0) * c + (60.0 - front) * s;
+            (way, DVec3::new(0.0, y - way * c, front + way * s))
+        })
+        .fold(
+            (f64::INFINITY, DVec3::ZERO),
+            |m, w| if w.0 < m.0 { w } else { m },
+        )
+}
+
+/// Between two legs the nearest places with skin equally near on both sides aren't centres of any curving. The
+/// search narrows at each of them, not only at the one the net reads as the nearest: here that's the first pair, whose
+/// tops lie on a height of the net. The tops of the tightest lie between two heights, with three pairs also in the
+/// last quarter of a piece, and the net reads them farther than they are. The distances and the soft value are the
+/// test's own, from the rows
+#[test]
+fn every_near_pair_between_two_legs_is_narrowed() {
+    use BentSectionStackError as E;
+    let two = [
+        30.0, 30.0, 30.0, 30.0, 40.0, 65.6875, 51.0625, 75.5, 69.6875, 56.0, 50.0, 48.0, 48.0, 48.0,
+    ];
+    let three = [
+        30.0, 30.0, 30.0, 30.0, 40.0, 66.25, 51.0625, 75.8125, 69.8125, 56.0, 90.75, 92.125, 70.0,
+        62.0, 58.0, 58.0, 58.0,
+    ];
+    // where each pair is looked for, the tightest last
+    let cases: [(&[f32], &[[f64; 2]], &[f64]); 2] = [
+        (&two, &[[140.0, 180.0], [200.0, 250.0]], &[12.2786, 12.0129]),
+        (
+            &three,
+            &[[140.0, 180.0], [200.0, 250.0], [300.0, 350.0]],
+            &[11.8628, 11.7627, 11.5982],
+        ),
+    ];
+    for (fronts, heights, expected) in cases {
+        let b = facing_pairs(fronts);
+        let pairs = heights.len();
+        assert!(b.build().is_ok(), "{pairs}: {:?}", b.build().err());
+        let found: Vec<_> = heights.iter().map(|h| facing(&b, *h)).collect();
+        for (f, e) in found.iter().zip(expected) {
+            assert!((f.0 - e).abs() < 1e-3, "{pairs}: {} for {e}", f.0);
+        }
+        assert!(found.windows(2).all(|w| w[1].0 < w[0].0 * 0.995));
+        let (apart, place) = found[pairs - 1];
+        let (k, radius) = (f64::from(TALL.width), f64::from(TALL.radius));
+        let value = |cells| back_through(sum_over_all(&b, k, cells, place, apart), k, radius);
+        let (v, finer) = (value([2400, 600]), value([3200, 800]));
+        assert!((v - finer).abs() < 1e-3, "{pairs}: {v}, {finer}");
+        assert!(v > 10.0 && v < apart, "{pairs}: {v}");
+        let with = |full: f64| {
+            soften(
+                &b,
+                SoftFar {
+                    full: full as f32,
+                    ..TALL
+                },
+            )
+        };
+        let under = with(v * 0.99);
+        assert!(under.is_ok(), "{pairs}, {v}: {:?}", under.err());
+        let over = with(v * 1.01).map(|_| "accepted");
+        let Err(E::Sheet { distance, value }) = over else {
+            panic!("{pairs}, {v}: {over:?}");
+        };
+        assert!((f64::from(distance) - apart).abs() < 0.01, "{distance}");
+        assert!((f64::from(value) - v).abs() < 0.01 * v, "{value} for {v}");
+        // and the radius: the same distance decides
+        let said = soften(&b, stated(apart * 1.01)).map(|_| "accepted");
+        let Err(E::Apart { nearest, .. }) = said else {
+            panic!("{pairs}, {apart}: {said:?}");
+        };
+        let nearest = f64::from(nearest);
+        assert!(
+            nearest <= apart && nearest >= apart * (LEAST - 5e-5),
+            "{pairs}: {nearest} for {apart}"
+        );
+        let again = soften(&b, stated(nearest));
+        assert!(again.is_ok(), "{pairs}, {nearest}: {:?}", again.err());
+    }
+}
+
 /// No radius in the stored form: refused, and the refusal names the field
 #[test]
 fn a_stored_soft_form_without_its_radius_is_refused() {
@@ -2503,6 +2619,60 @@ fn the_soft_form_has_to_be_full_before_the_centre_of_a_groove() {
         panic!("{v}: {over:?}");
     };
     assert!((f64::from(distance) - 16.0).abs() < 0.1, "{distance}");
+    assert!((f64::from(value) - v).abs() < 0.01 * v, "{value} for {v}");
+}
+
+/// Two grooves, rows 32 apart. The tighter one, of radius 1024/65.5 = 15.634, has its bottom 4 past the row of height
+/// 96: an eighth of a piece, between the places the search starts from, which read 16.139 there. The other, of radius
+/// 16, has its bottom on such a place and reads less, so the search narrows there alone. All else curves with 32 or
+/// more
+fn two_grooves() -> Body {
+    let widths = [
+        110.0, 110.0, 89.53125, 48.59375, 73.15625, 73.15625, 41.15625, 73.15625, 73.15625,
+        73.15625,
+    ];
+    Body {
+        rows: widths.iter().map(|w| [*w, *w, -*w, 0.0]).collect(),
+        spacing: 32.0,
+        highest: 256.0,
+        ..groove()
+    }
+}
+
+/// With one groove the narrowed search ends beside its centre, and the soft value there is a quarter of a percent
+/// over the centre's. With two it may narrow at the other one: here the least soft value it finds is 2.7 % over the
+/// one at the tighter groove's centre, so a form that is full in between is refused by what is read at the centres
+/// alone. The soft value there by the test's own sum
+#[test]
+fn the_centre_of_a_groove_counts_though_another_is_narrowed() {
+    use BentSectionStackError as E;
+    let b = two_grooves();
+    let (k, radius, tight) = (f64::from(TALL.width), 15.5, 1024.0 / 65.5);
+    // at the bottom the column is 56.26953125 wide
+    let centre = DVec3::new(56.269_531_25 + tight, 100.0, 0.0);
+    let value = |cells| back_through(sum_over_all(&b, k, cells, centre, tight), k, radius);
+    let (v, finer) = (value([800, 400]), value([1200, 600]));
+    assert!(
+        (v - finer).abs() < 1e-3,
+        "the sum isn't settled: {v}, {finer}"
+    );
+    assert!(v > 10.0 && v < tight, "{v}");
+    let with = |full: f64| {
+        soften(
+            &b,
+            SoftFar {
+                full: full as f32,
+                ..stated(radius)
+            },
+        )
+    };
+    let under = with(v * 0.99);
+    assert!(under.is_ok(), "{v}: {:?}", under.err());
+    let over = with(v * 1.01).map(|_| "accepted");
+    let Err(E::Sheet { distance, value }) = over else {
+        panic!("{v}: {over:?}");
+    };
+    assert!((f64::from(distance) - tight).abs() < 0.1, "{distance}");
     assert!((f64::from(value) - v).abs() < 0.01 * v, "{value} for {v}");
 }
 

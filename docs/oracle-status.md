@@ -6,12 +6,12 @@ _Generated from `tests/*.rs` (no timestamp: the file changes only when its conte
 
 | Category | Count |
 |----------|-------|
-| 🟢 Not ignored | 1797 |
+| 🟢 Not ignored | 1801 |
 | 🔴 Red by design | 7 |
 | ⏱ Gated (runtime / diagnostic / manual) | 10 |
 | ⚪ Pending (bare `#[ignore]`) | 0 |
 | 🟠 Known defect in one arm (the test runs) | 2 |
-| **Total** | **1814** |
+| **Total** | **1818** |
 
 `Not ignored` means only that the test carries no `#[ignore]`: this report does not run it.
 CI's `cargo test` is what says whether it passes.
@@ -55,13 +55,13 @@ Run them with `python3 scripts/run_ignored.py` or `cargo test --release -- --ign
 - `this_crate_writes_what_the_alembic_library_writes_for_the_same_mesh` (test_alembic_oracle.rs) — needs the Alembic library programs of tests/oracle (the alembic-oracle CI job)
 - `write_bincode1_fixtures` (test_bincode1_fixtures.rs) — writes tests/fixtures/bincode1; run only to capture
 
-## 🟢 Not ignored (1797)
+## 🟢 Not ignored (1801)
 
 Per-file counts (the test names are in `tests/`):
 
 | File | Tests |
 |------|-------|
-| `test_bent_section_stack_oracle.rs` | 54 |
+| `test_bent_section_stack_oracle.rs` | 56 |
 | `test_provenance.rs` | 53 |
 | `test_coplanar_faces.rs` | 38 |
 | `test_terrain_destruction_oracle.rs` | 28 |
@@ -80,8 +80,8 @@ Per-file counts (the test names are in `tests/`):
 | `test_smooth_blend_oracle.rs` | 18 |
 | `test_validity_gap.rs` | 18 |
 | `test_validity_verdict.rs` | 18 |
+| `sdf_semantics_id.rs` | 17 |
 | `test_shader_text_provenance.rs` | 17 |
-| `sdf_semantics_id.rs` | 16 |
 | `test_mesh_winding.rs` | 16 |
 | `test_compiled_bytecode_oracle.rs` | 15 |
 | `test_gpu_law_parity.rs` | 15 |
@@ -130,6 +130,7 @@ Per-file counts (the test names are in `tests/`):
 | `sdf2d_filled_outline_oracle.rs` | 8 |
 | `test_batch_operations.rs` | 8 |
 | `test_bell_pull_oracle.rs` | 8 |
+| `test_binary_refusal.rs` | 8 |
 | `test_destruction_api_oracle.rs` | 8 |
 | `test_dual_contouring_manifold.rs` | 8 |
 | `test_g8_tree_text.rs` | 8 |
@@ -146,7 +147,6 @@ Per-file counts (the test names are in `tests/`):
 | `test_volume_api_oracle.rs` | 8 |
 | `deep_tree_drop.rs` | 7 |
 | `test_animation_oracle.rs` | 7 |
-| `test_binary_refusal.rs` | 7 |
 | `test_field_fidelity_oracle.rs` | 7 |
 | `test_g8_meaning_id.rs` | 7 |
 | `test_g8_mesh_import.rs` | 7 |
