@@ -26,8 +26,6 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: trial-tests
@@ -39,14 +37,22 @@ jobs:
             cargo test --test test_bent_section_stack_oracle "$name" -- --exact --nocapture 2>&1 | tee one.log
             grep -q "test result: ok. 1 passed" one.log
           done
-      - name: Format and lint (default build, all targets)
-        if: ${{ !cancelled() }}
-        env:
-          RUSTFLAGS: "-Dwarnings"
-        run: cargo fmt --all --check && cargo clippy --keep-going --all-targets
       - name: The whole suite of the node
         if: ${{ !cancelled() }}
         run: cargo test --test test_bent_section_stack_oracle
+  lint:
+    name: Format and lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - name: Default build, all targets
+        env:
+          RUSTFLAGS: "-Dwarnings"
+        run: cargo fmt --all --check && cargo clippy --keep-going --all-targets
   check:
     needs: first
     name: Planted (${{ matrix.part }})
@@ -86,8 +92,6 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: trial-tests
