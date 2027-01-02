@@ -19,7 +19,36 @@ env:
   CARGO_HTTP_MULTIPLEXING: "false"
 
 jobs:
+  first:
+    name: The untouched source
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: trial-tests
+      - name: The two tests of near parts of the skin
+        shell: bash
+        run: |
+          set -euo pipefail
+          for name in every_near_pair_between_two_legs_is_narrowed the_centre_of_a_groove_counts_though_another_is_narrowed; do
+            cargo test --test test_bent_section_stack_oracle "$name" -- --exact --nocapture 2>&1 | tee one.log
+            grep -q "test result: ok. 1 passed" one.log
+          done
+      - name: Format and lint (default build, all targets)
+        if: ${{ !cancelled() }}
+        env:
+          RUSTFLAGS: "-Dwarnings"
+        run: cargo fmt --all --check && cargo clippy --keep-going --all-targets
+      - name: The whole suite of the node
+        if: ${{ !cancelled() }}
+        run: cargo test --test test_bent_section_stack_oracle
   check:
+    needs: first
     name: Planted (${{ matrix.part }})
     strategy:
       fail-fast: false
@@ -45,3 +74,64 @@ jobs:
         run: |
           rustc -vV
           python3 scripts/planted_changes.py "$PART"
+  tests:
+    needs: first
+    name: Tests and golden rows (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: trial-tests
+      # as in ci.yml: an offline `cargo metadata` in one macOS test resolves every platform's crates
+      - name: Fetch every platform's locked crates
+        run: cargo fetch --locked
+      - name: Bent stacks and joins (library tests)
+        if: ${{ !cancelled() }}
+        run: cargo test --no-fail-fast --lib
+      - name: Golden rows, all 200 recorded ones compared
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          ALICE_SDF_PRINT_DET_GOLDEN: "1"
+        run: |
+          set -euo pipefail
+          cargo test --release --test test_det_golden tree_evaluator_bits_match_recorded_hashes -- --exact --nocapture > rows.log
+          python3 - <<'EOF'
+          import re
+          row = re.compile(r'\(\s*"([a-z0-9_]+)",\s*"([0-9a-f]{64})",?\s*\)')
+          text = open("tests/test_det_golden.rs", encoding="utf-8").read()
+          at = text.index("const GOLDEN: &[(&str, &str)] = &[")
+          kept = dict(row.findall(text[at:text.index("\n];", at)]))
+          got = dict(row.findall(open("rows.log", encoding="utf-8").read()))
+          new = sorted(set(got) - set(kept))
+          moved = sorted(n for n in kept if got.get(n) != kept[n])
+          print(f"recorded {len(kept)}, of them compared {len(set(kept) & set(got))}, moved {len(moved)}: {moved}")
+          for name in new:
+              print(f'NEW ("{name}", "{got[name]}")')
+          assert len(kept) == 200 and len(set(kept) & set(got)) == 200 and not moved, (len(kept), moved)
+          assert not new, new
+          EOF
+      - name: The two nodes' own tests, with their times
+        if: ${{ !cancelled() }}
+        run: cargo test --no-fail-fast --test test_bent_section_stack_oracle --test test_round_bottom_oracle --test test_join_around_oracle -- --nocapture
+      - name: Every integration test
+        if: ${{ !cancelled() }}
+        run: cargo test --no-fail-fast --tests
+      - name: Doc tests
+        if: ${{ !cancelled() }}
+        run: cargo test --doc
+      - name: The example
+        if: ${{ !cancelled() }}
+        run: cargo run --example bent_and_joined
+      - name: Node and backend table, with its features
+        if: ${{ !cancelled() }}
+        run: cargo test --no-fail-fast --features jit,msl,rust,glsl,hlsl,ffi,volume --test test_node_backend_matrix
