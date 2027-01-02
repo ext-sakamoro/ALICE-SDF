@@ -83,4 +83,5 @@ jobs:
           CASE_MEMORY_GB: "12"
         run: |
           rustc -vV
-          python3 scripts/planted_changes.py "$PART" $ENTRIES
+          read -r -a names <<< "$ENTRIES"
+          python3 scripts/planted_changes.py "$PART" "${names[@]}"
