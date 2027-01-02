@@ -1,6 +1,6 @@
 """Changes one piece of the source at a time and checks that a test named for it fails.
 
-    python3 scripts/planted_changes.py <part>
+    python3 scripts/planted_changes.py <part> [<entry> ...]
 
 The table is scripts/planted_changes.json. First the part's tests run on the untouched source and must all
 pass. Then each entry is put in, the same tests run, and the source is put back. An entry is CAUGHT when every
@@ -12,7 +12,9 @@ machine runs out of memory and the later entries are never reached.
 
 A part with a "filter" runs the tests inside the library whose path holds that text; its only target is "lib".
 A part with "features" builds with them too: a source behind a feature is not compiled without it.
-Only there may tests be filtered out, and the number of those that ran is checked all the same.
+A part with "only" runs just the tests named there, of one target: for a change that sends other tests on a way
+without end. Only in these two may tests be filtered out, and the number of those that ran is checked all the same.
+Entries named after the part are the only ones put in; a name the part doesn't have is an error.
 """
 
 from __future__ import annotations
@@ -52,6 +54,8 @@ def cargo(part: dict, log: pathlib.Path) -> int | None:
     else:
         for name in part["targets"]:
             words += ["--test", name]
+    if "only" in part:
+        words += ["--", "--exact", *part["only"]]
     with log.open("wb") as out:
         run = subprocess.Popen(words, stdout=out, stderr=subprocess.STDOUT, start_new_session=True, preexec_fn=limited)
         try:
@@ -87,6 +91,10 @@ def main() -> int:
     if part is None or not part["cases"]:
         print("::error::no such part, or an empty one")
         return 1
+    cases = [c for c in part["cases"] if len(sys.argv) == 2 or c["name"] in sys.argv[2:]]
+    if len(sys.argv) > 2 and sorted(c["name"] for c in cases) != sorted(sys.argv[2:]):
+        print("::error::the part doesn't have every entry named")
+        return 1
     print("commit", git("rev-parse", "HEAD"))
     for folder in ("src", "tests"):
         found = git("rev-parse", f"HEAD:{folder}")
@@ -98,9 +106,12 @@ def main() -> int:
         print("::error::the checkout is not clean")
         return 1
     counts = sorted(part["targets"].values())
-    filtered = "filter" in part
-    if filtered != ("lib" in part["targets"]) or (filtered and len(counts) != 1):
+    filtered = "filter" in part or "only" in part
+    if ("filter" in part) != ("lib" in part["targets"]) or (filtered and len(counts) != 1):
         print("::error::a filter and the library go together, and alone")
+        return 1
+    if "only" in part and ("filter" in part or len(set(part["only"])) != counts[0]):
+        print("::error::the tests named are as many as the target's count, without a filter")
         return 1
     log = pathlib.Path(os.environ.get("RUNNER_TEMP", "/tmp")) / "planted.log"
     start = time.monotonic()
@@ -113,7 +124,7 @@ def main() -> int:
         print("::error::the untouched source must pass every test")
         return 1
     caught = 0
-    for case in part["cases"]:
+    for case in cases:
         path = pathlib.Path(case["file"])
         before = path.read_bytes()
         text = before.decode("utf-8")
@@ -156,8 +167,8 @@ def main() -> int:
             print("::error::the source was not put back", left)
             return 1
         caught += word == "CAUGHT"
-    print(f"TOTAL {caught} caught of {len(part['cases'])}")
-    return 0 if caught == len(part["cases"]) else 1
+    print(f"TOTAL {caught} caught of {len(cases)}, the part has {len(part['cases'])}")
+    return 0 if caught == len(cases) else 1
 
 
 if __name__ == "__main__":

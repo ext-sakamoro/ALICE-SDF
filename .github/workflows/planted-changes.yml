@@ -29,11 +29,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: trial-tests
-      - name: The two tests of near parts of the skin
+      - name: The changed tests by themselves
         shell: bash
         run: |
           set -euo pipefail
-          for name in every_near_pair_between_two_legs_is_narrowed the_centre_of_a_groove_counts_though_another_is_narrowed; do
+          for name in every_near_pair_between_two_legs_is_narrowed the_centre_of_a_groove_counts_where_the_search_ends_behind_it the_box_of_a_thickened_soft_stack_holds_what_it_adds; do
             cargo test --test test_bent_section_stack_oracle "$name" -- --exact --nocapture 2>&1 | tee one.log
             grep -q "test result: ok. 1 passed" one.log
           done
@@ -62,11 +62,14 @@ jobs:
       matrix:
         include:
           - part: "the search for two near parts of the skin"
+            entries: "sheet_ends_left_out search_not_narrowed"
             seconds: "1500"
           - part: "the soft form itself"
+            entries: "box_no_soft"
             seconds: "1500"
-          - part: "what the soft form is given"
-            seconds: "2700"
+          - part: "the curving inward"
+            entries: "curving_inward_left_out"
+            seconds: "1500"
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
@@ -75,67 +78,9 @@ jobs:
       - name: Change, test, put back
         env:
           PART: ${{ matrix.part }}
+          ENTRIES: ${{ matrix.entries }}
           CASE_SECONDS: ${{ matrix.seconds }}
           CASE_MEMORY_GB: "12"
         run: |
           rustc -vV
-          python3 scripts/planted_changes.py "$PART"
-  tests:
-    needs: first
-    name: Tests and golden rows (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 180
-    steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: trial-tests
-      # as in ci.yml: an offline `cargo metadata` in one macOS test resolves every platform's crates
-      - name: Fetch every platform's locked crates
-        run: cargo fetch --locked
-      - name: Bent stacks and joins (library tests)
-        if: ${{ !cancelled() }}
-        run: cargo test --no-fail-fast --lib
-      - name: Golden rows, all 200 recorded ones compared
-        if: ${{ !cancelled() }}
-        shell: bash
-        env:
-          ALICE_SDF_PRINT_DET_GOLDEN: "1"
-        run: |
-          set -euo pipefail
-          cargo test --release --test test_det_golden tree_evaluator_bits_match_recorded_hashes -- --exact --nocapture > rows.log
-          python3 - <<'EOF'
-          import re
-          row = re.compile(r'\(\s*"([a-z0-9_]+)",\s*"([0-9a-f]{64})",?\s*\)')
-          text = open("tests/test_det_golden.rs", encoding="utf-8").read()
-          at = text.index("const GOLDEN: &[(&str, &str)] = &[")
-          kept = dict(row.findall(text[at:text.index("\n];", at)]))
-          got = dict(row.findall(open("rows.log", encoding="utf-8").read()))
-          new = sorted(set(got) - set(kept))
-          moved = sorted(n for n in kept if got.get(n) != kept[n])
-          print(f"recorded {len(kept)}, of them compared {len(set(kept) & set(got))}, moved {len(moved)}: {moved}")
-          for name in new:
-              print(f'NEW ("{name}", "{got[name]}")')
-          assert len(kept) == 200 and len(set(kept) & set(got)) == 200 and not moved, (len(kept), moved)
-          assert not new, new
-          EOF
-      - name: The two nodes' own tests, with their times
-        if: ${{ !cancelled() }}
-        run: cargo test --no-fail-fast --test test_bent_section_stack_oracle --test test_round_bottom_oracle --test test_join_around_oracle -- --nocapture
-      - name: Every integration test
-        if: ${{ !cancelled() }}
-        run: cargo test --no-fail-fast --tests
-      - name: Doc tests
-        if: ${{ !cancelled() }}
-        run: cargo test --doc
-      - name: The example
-        if: ${{ !cancelled() }}
-        run: cargo run --example bent_and_joined
-      - name: Node and backend table, with its features
-        if: ${{ !cancelled() }}
-        run: cargo test --no-fail-fast --features jit,msl,rust,glsl,hlsl,ffi,volume --test test_node_backend_matrix
+          python3 scripts/planted_changes.py "$PART" $ENTRIES

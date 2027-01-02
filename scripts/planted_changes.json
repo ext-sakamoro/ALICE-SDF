@@ -1,6 +1,6 @@
 {
  "src": "e3af7e204fa30cded35011c11c87f4122a040feb",
- "tests": "88b3092d02da5e1f2b7fc0a593d8410d3c57ed4a",
+ "tests": "d3e3c41cebeaca453a1bab8a2980154a03b0a988",
  "parts": [
   {
    "name": "the search for two near parts of the skin",
@@ -23,7 +23,7 @@
      "old": "        for (curving, foot) in bends {",
      "new": "        for (curving, foot) in bends.iter().take(0) {",
      "expect": [
-      "the_centre_of_a_groove_counts_though_another_is_narrowed"
+      "the_centre_of_a_groove_counts_where_the_search_ends_behind_it"
      ]
     },
     {
@@ -50,7 +50,7 @@
      "old": "for _ in 0..12 {",
      "new": "for _ in 0..0 {",
      "expect": [
-      "a_neck_between_the_search_s_heights_is_refused_too"
+      "every_near_pair_between_two_legs_is_narrowed"
      ]
     },
     {
@@ -158,7 +158,21 @@
      "expect": [
       "a_stored_soft_form_without_its_radius_is_refused"
      ]
-    },
+    }
+   ]
+  },
+  {
+   "name": "the curving inward",
+   "targets": {
+    "test_bent_section_stack_oracle": 4
+   },
+   "only": [
+    "a_radius_over_the_tightest_curving_is_refused_with_what_it_allows",
+    "no_step_where_the_law_takes_over_at_a_sharp_tip",
+    "the_law_takes_the_stated_radius",
+    "the_radius_a_refusal_names_passes_when_it_is_stated"
+   ],
+   "cases": [
     {
      "name": "curving_inward_left_out",
      "file": "src/primitives/bent_section_stack/soft.rs",
