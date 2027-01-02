@@ -2283,43 +2283,46 @@ fn two_legs_nearer_than_the_curving_are_refused_by_their_own_name() {
     }
 }
 
-/// A bend of radius 60 with swellings on the hollow side of either leg, one leg the other's mirror image, rows 32
-/// apart; `fronts` from the bend's middle on. Each pair of swellings faces itself across the plane through the bend's
-/// centre
-fn facing_pairs(fronts: &[f32]) -> Body {
-    let last = fronts.len() as i32 - 1;
-    let out = 32.0 * (last - 1) as f32;
+/// A bend with two swellings on the hollow side of either leg, one leg the other's mirror image, rows 16 apart. Each
+/// pair of swellings faces itself across the plane through the bend's centre. Every front stays under the bend's
+/// radius, `112 / 2.97 = 37.71`, and the ends are as far from the other leg as the joining of the end asks. No
+/// hollow and no top curves more tightly than 13.9, so the pairs decide and no centre of a curving
+fn facing_pairs() -> Body {
+    let mut fronts = [20.0; 19];
+    fronts[5..12].copy_from_slice(&[22.0, 30.8125, 24.75, 20.0, 19.0, 35.4375, 35.0]);
     Body {
-        rows: (-last..=last)
-            .map(|j| [36.0, fronts[j.unsigned_abs() as usize], -36.0, 0.0])
+        rows: (-18i32..=18)
+            .map(|j| [24.0, fronts[j.unsigned_abs() as usize], -24.0, 0.0])
             .collect(),
-        first: -32.0 * last as f32,
-        spacing: 32.0,
+        first: -288.0,
+        spacing: 16.0,
         line: BentLine {
-            start: 84.0,
-            length: 168.0,
-            angle: 2.8,
+            start: 56.0,
+            length: 112.0,
+            angle: 2.97,
             ..tube(0.0).line
         },
-        lowest: -out,
-        highest: out,
-        end_join: 8.0,
+        lowest: -272.0,
+        highest: 272.0,
+        end_join: 3.0,
         reach: [18.0; 2],
         ..tube(0.0)
     }
 }
 
 /// Where a front edge is nearest to the plane through the bend's centre between two heights of the upper leg: the
-/// distance and the foot on the plane. That leg is straight, the centre 60 before its line at height 84, and the
-/// plane leans by half the bend: `(y - 84) cos 1.4 + (60 - front) sin 1.4`
+/// distance and the foot on the plane. That leg is straight, the centre `r` before its line at the height `start`, and
+/// the plane leans by half the bend, `a`: `(y - start) cos a + (r - front) sin a`
 fn facing(b: &Body, heights: [f64; 2]) -> (f64, DVec3) {
-    let (s, c) = 1.4f64.sin_cos();
+    let (start, angle) = (f64::from(b.line.start), f64::from(b.line.angle));
+    let r = f64::from(b.line.length) / angle;
+    let (s, c) = (angle / 2.0).sin_cos();
     let n = 20_000;
     (0..=n)
         .map(|i| heights[0] + (heights[1] - heights[0]) * f64::from(i) / f64::from(n))
         .map(|y| {
             let front = row_at(b, y)[1];
-            let way = (y - 84.0) * c + (60.0 - front) * s;
+            let way = (y - start) * c + (r - front) * s;
             (way, DVec3::new(0.0, y - way * c, front + way * s))
         })
         .fold(
@@ -2330,73 +2333,62 @@ fn facing(b: &Body, heights: [f64; 2]) -> (f64, DVec3) {
 
 /// Between two legs the nearest places with skin equally near on both sides aren't centres of any curving. The
 /// search narrows at each of them, not only at the one the net reads as the nearest: here that's the first pair, whose
-/// tops lie on a height of the net. The tops of the tightest lie between two heights, with three pairs also in the
-/// last quarter of a piece, and the net reads them farther than they are. The distances and the soft value are the
-/// test's own, from the rows
+/// tops lie on a height of the net. The tops of the tighter pair lie between two heights in the last quarter of a
+/// piece, and the net reads them farther than they are. The distances and the soft value are the test's own, from the
+/// rows.
+///
+/// The margins: the first pair lies 1.2 % over the tighter one's soft value and 1.4 % over its distance, and what the
+/// net reads of the tighter one without narrowing lies over both. So .6 % and .5 % to either side decide. The test's
+/// own sum is settled to .01 %, and the check takes .1 % off what it finds
 #[test]
 fn every_near_pair_between_two_legs_is_narrowed() {
     use BentSectionStackError as E;
-    let two = [
-        30.0, 30.0, 30.0, 30.0, 40.0, 65.6875, 51.0625, 75.5, 69.6875, 56.0, 50.0, 48.0, 48.0, 48.0,
-    ];
-    let three = [
-        30.0, 30.0, 30.0, 30.0, 40.0, 66.25, 51.0625, 75.8125, 69.8125, 56.0, 90.75, 92.125, 70.0,
-        62.0, 58.0, 58.0, 58.0,
-    ];
-    // where each pair is looked for, the tightest last
-    let cases: [(&[f32], &[[f64; 2]], &[f64]); 2] = [
-        (&two, &[[140.0, 180.0], [200.0, 250.0]], &[12.2786, 12.0129]),
-        (
-            &three,
-            &[[140.0, 180.0], [200.0, 250.0], [300.0, 350.0]],
-            &[11.8628, 11.7627, 11.5982],
-        ),
-    ];
-    for (fronts, heights, expected) in cases {
-        let b = facing_pairs(fronts);
-        let pairs = heights.len();
-        assert!(b.build().is_ok(), "{pairs}: {:?}", b.build().err());
-        let found: Vec<_> = heights.iter().map(|h| facing(&b, *h)).collect();
-        for (f, e) in found.iter().zip(expected) {
-            assert!((f.0 - e).abs() < 1e-3, "{pairs}: {} for {e}", f.0);
-        }
-        assert!(found.windows(2).all(|w| w[1].0 < w[0].0 * 0.995));
-        let (apart, place) = found[pairs - 1];
-        let (k, radius) = (f64::from(TALL.width), f64::from(TALL.radius));
-        let value = |cells| back_through(sum_over_all(&b, k, cells, place, apart), k, radius);
-        let (v, finer) = (value([2400, 600]), value([3200, 800]));
-        assert!((v - finer).abs() < 1e-3, "{pairs}: {v}, {finer}");
-        assert!(v > 10.0 && v < apart, "{pairs}: {v}");
-        let with = |full: f64| {
-            soften(
-                &b,
-                SoftFar {
-                    full: full as f32,
-                    ..TALL
-                },
-            )
-        };
-        let under = with(v * 0.99);
-        assert!(under.is_ok(), "{pairs}, {v}: {:?}", under.err());
-        let over = with(v * 1.01).map(|_| "accepted");
-        let Err(E::Sheet { distance, value }) = over else {
-            panic!("{pairs}, {v}: {over:?}");
-        };
-        assert!((f64::from(distance) - apart).abs() < 0.01, "{distance}");
-        assert!((f64::from(value) - v).abs() < 0.01 * v, "{value} for {v}");
-        // and the radius: the same distance decides
-        let said = soften(&b, stated(apart * 1.01)).map(|_| "accepted");
-        let Err(E::Apart { nearest, .. }) = said else {
-            panic!("{pairs}, {apart}: {said:?}");
-        };
-        let nearest = f64::from(nearest);
-        assert!(
-            nearest <= apart && nearest >= apart * (LEAST - 5e-5),
-            "{pairs}: {nearest} for {apart}"
-        );
-        let again = soften(&b, stated(nearest));
-        assert!(again.is_ok(), "{pairs}, {nearest}: {:?}", again.err());
-    }
+    let b = facing_pairs();
+    assert!(b.build().is_ok(), "{:?}", b.build().err());
+    let (first, (apart, place)) = (facing(&b, [80.0, 120.0]), facing(&b, [145.0, 190.0]));
+    assert!((first.0 - 12.1528).abs() < 1e-3, "{}", first.0);
+    assert!((apart - 11.9829).abs() < 1e-3, "{apart}");
+    let (k, radius) = (f64::from(TALL.width), f64::from(TALL.radius));
+    let value =
+        |cells, at: (f64, DVec3)| back_through(sum_over_all(&b, k, cells, at.1, at.0), k, radius);
+    let (v, finer) = (
+        value([2400, 600], (apart, place)),
+        value([3200, 800], (apart, place)),
+    );
+    assert!((v - finer).abs() < 1e-3, "{v}, {finer}");
+    assert!((v - 11.5365).abs() < 3e-3, "{v}");
+    // the first pair's value wouldn't do for the refusal below
+    let other = value([2400, 600], first);
+    assert!(other > v * 1.011, "{other} beside {v}");
+    let with = |full: f64| {
+        soften(
+            &b,
+            SoftFar {
+                full: full as f32,
+                ..TALL
+            },
+        )
+    };
+    let under = with(v * 0.994);
+    assert!(under.is_ok(), "{v}: {:?}", under.err());
+    let over = with(v * 1.006).map(|_| "accepted");
+    let Err(E::Sheet { distance, value }) = over else {
+        panic!("{v}: {over:?}");
+    };
+    assert!((f64::from(distance) - apart).abs() < 0.01, "{distance}");
+    assert!((f64::from(value) - v).abs() < 0.003 * v, "{value} for {v}");
+    // and the radius: the same distance decides
+    let said = soften(&b, stated(apart * 1.005)).map(|_| "accepted");
+    let Err(E::Apart { nearest, .. }) = said else {
+        panic!("{apart}: {said:?}");
+    };
+    let nearest = f64::from(nearest);
+    assert!(
+        nearest <= apart && nearest >= apart * (LEAST - 5e-5),
+        "{nearest} for {apart}"
+    );
+    let again = soften(&b, stated(nearest));
+    assert!(again.is_ok(), "{nearest}: {:?}", again.err());
 }
 
 /// No radius in the stored form: refused, and the refusal names the field

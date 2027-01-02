@@ -107,9 +107,10 @@
 //! equally near are looked for along the skin's normals from the same net, narrowed round every one that is nearer than
 //! the four beside it; the ends of such sheets are centres of curving, where there is no second part, so those are
 //! looked at by themselves. Two such places less than a step of the net apart, with no farther one of the net between
-//! them, are narrowed as one and the nearer may be missed, and so can be a place that shows only between the net's. An
-//! accepted shape isn't a proven one. A search on places finds a radius too large, never too small, so what it finds
-//! counts less a thousandth ([`SHARE`]).
+//! them, are narrowed as one and the nearer may be missed, and so can be a place that shows only between the net's. The
+//! search narrows by the distance, while `full` is compared with the soft value: where that is least beside the nearest
+//! place, it is read only at the net's places and on the way of the narrowing. An accepted shape isn't a proven one. A
+//! search on places finds a radius too large, never too small, so what it finds counts less a thousandth ([`SHARE`]).
 //!
 //! Author: Moroya Sakamoto
 
