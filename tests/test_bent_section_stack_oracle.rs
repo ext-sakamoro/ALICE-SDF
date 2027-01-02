@@ -2000,6 +2000,10 @@ fn a_soft_form_that_is_full_behind_a_sheet_is_refused() {
 /// The narrowest place moved in small steps between two of the search's heights, a quarter of a piece apart: the
 /// middle line is as far from the skin there as the section is wide, so a `full` just over it is refused at
 /// every step, by the right distance. The width is read from the rows by the test's own spline
+///
+/// The section is round, so the middle line is also the centre of its curving: the centres and the search for two near
+/// parts both find the place, each alone is enough. What the search alone finds is asked in
+/// `every_near_pair_between_two_legs_is_narrowed`
 #[test]
 fn a_neck_between_the_search_s_heights_is_refused_too() {
     use BentSectionStackError as E;
@@ -2099,6 +2103,25 @@ fn the_box_of_a_thickened_soft_stack_holds_what_it_adds() {
         }
     }
     assert!(inside > 2_000 && out > 2_000, "{inside} and {out} places");
+    // The law gives the distance itself where a ball of the stated radius fits the skin. A flatter skin has more places
+    // as near, so the soft value is under the distance: beside a round tube of radius `a` by
+    // `k ln(1 + d/R) - k/2 ln(1 + d/a)` over the law's rate, which is .013 at .5. So the level .5 lies .513 from the
+    // skin, and a box grown by the level alone ends before it
+    let node = SdfNode::BentSectionStack(Box::new(soft_node(&long(tube(0.0))))).round(0.5);
+    let o = compute_tight_aabb(&node);
+    let mut past = 0;
+    for (i, j) in (0..8_u8).flat_map(|i| (0..9_u8).map(move |j| (i, j))) {
+        let (s, c) = (f32::from(i) * std::f32::consts::FRAC_PI_4).sin_cos();
+        for d in [0.504, 0.508, 0.511] {
+            let p = Vec3::new(s * (1.0 + d), 1.5 + 0.25 * f32::from(j), c * (1.0 + d));
+            let told = eval(&node, p);
+            assert!(told <= 0.0, "{told} at {p}");
+            let held = p.cmpge(o.min).all() && p.cmple(o.max).all();
+            assert!(held, "{p} outside {o:?}");
+            past += usize::from(p.x.abs() > 1.5 || p.z.abs() > 1.5);
+        }
+    }
+    assert_eq!(past, 4 * 9 * 3, "places past the level alone");
 }
 
 // ---- the stated radius ----
@@ -2614,41 +2637,40 @@ fn the_soft_form_has_to_be_full_before_the_centre_of_a_groove() {
     assert!((f64::from(value) - v).abs() < 0.01 * v, "{value} for {v}");
 }
 
-/// Two grooves, rows 32 apart. The tighter one, of radius 1024/65.5 = 15.634, has its bottom 4 past the row of height
-/// 96: an eighth of a piece, between the places the search starts from, which read 16.139 there. The other, of radius
-/// 16, has its bottom on such a place and reads less, so the search narrows there alone. All else curves with 32 or
-/// more
-fn two_grooves() -> Body {
-    let widths = [
-        110.0, 110.0, 89.53125, 48.59375, 73.15625, 73.15625, 41.15625, 73.15625, 73.15625,
-        73.15625,
-    ];
-    Body {
-        rows: widths.iter().map(|w| [*w, *w, -*w, 0.0]).collect(),
-        spacing: 32.0,
-        highest: 256.0,
-        ..groove()
-    }
+/// Its tightest place is the lower edge of the piece from 56 to 72, where the slope is 1/2 and the width 56.5: radius
+/// `(1 + 1/4)^(3/2) · 16 / (2 - 1/2)` = 14.907. Above it the curving falls off at once, under it the next piece curves
+/// less. All else curves with 19 or more
+fn edged_groove() -> Body {
+    column([60.0, 60.0, 57.5, 52.5, 60.5, 92.5, 103.0, 103.0, 103.0])
 }
 
-/// With one groove the narrowed search ends beside its centre, and the soft value there is a quarter of a percent
-/// over the centre's. With two it may narrow at the other one: here the least soft value it finds is 2.7 % over the
-/// one at the tighter groove's centre, so a form that is full in between is refused by what is read at the centres
-/// alone. The soft value there by the test's own sum
+/// The search for two near parts of the skin takes a place for free until another part is nearer by more than its
+/// slack, so it ends behind a centre of curving and never at it. How far depends on how the curving falls off beside
+/// its summit: .04 in the groove of radius 16, .52 here, where the soft value is 3.4 % over the centre's. So a form
+/// that is full in between is refused by what is read at the centres alone. Both values by the test's own sum
 #[test]
-fn the_centre_of_a_groove_counts_though_another_is_narrowed() {
+fn the_centre_of_a_groove_counts_where_the_search_ends_behind_it() {
     use BentSectionStackError as E;
-    let b = two_grooves();
-    let (k, radius, tight) = (f64::from(TALL.width), 15.5, 1024.0 / 65.5);
-    // at the bottom the column is 56.26953125 wide
-    let centre = DVec3::new(56.269_531_25 + tight, 100.0, 0.0);
-    let value = |cells| back_through(sum_over_all(&b, k, cells, centre, tight), k, radius);
-    let (v, finer) = (value([800, 400]), value([1200, 600]));
+    let b = edged_groove();
+    let (k, radius) = (f64::from(TALL.width), 14.5);
+    let tight = 1.25f64.powf(1.5) * 16.0 / 1.5;
+    let [wide, ..] = row_at(&b, 56.0);
+    assert!((wide - 56.5).abs() < 1e-9, "{wide}");
+    // out along the normal of the place
+    let out = DVec3::new(1.0, -0.5, 0.0).normalize();
+    let value = |cells, d: f64| {
+        let at = DVec3::new(wide, 56.0, 0.0) + out * d;
+        back_through(sum_over_all(&b, k, cells, at, d), k, radius)
+    };
+    let (v, finer) = (value([800, 400], tight), value([1200, 600], tight));
     assert!(
         (v - finer).abs() < 1e-3,
         "the sum isn't settled: {v}, {finer}"
     );
-    assert!(v > 10.0 && v < tight, "{v}");
+    assert!((v - 14.2848).abs() < 2e-3, "{v}");
+    // where the search ends
+    let behind = value([800, 400], tight + 0.5186);
+    assert!(behind > 1.03 * v, "{behind} beside {v}");
     let with = |full: f64| {
         soften(
             &b,
