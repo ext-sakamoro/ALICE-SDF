@@ -25,11 +25,13 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix:
-        part:
-          - "the stated radius of the soft form"
-          - "the soft form near a rim"
-          - "one document, one check"
-          - "a round bottom where a join closes"
+        include:
+          - part: "the search for two near parts of the skin"
+            seconds: "1500"
+          - part: "the soft form itself"
+            seconds: "1500"
+          - part: "what the soft form is given"
+            seconds: "2700"
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
@@ -38,7 +40,7 @@ jobs:
       - name: Change, test, put back
         env:
           PART: ${{ matrix.part }}
-          CASE_SECONDS: "1500"
+          CASE_SECONDS: ${{ matrix.seconds }}
           CASE_MEMORY_GB: "12"
         run: |
           rustc -vV

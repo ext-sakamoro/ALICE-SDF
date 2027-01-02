@@ -1,11 +1,179 @@
 {
- "src": "10e71960c307b55e2ba3e86e684a922b6bdbf643",
- "tests": "5a649d3e9221b6563c83fb917198b713584d6b59",
+ "src": "77767e1b80550527d4516f958401c0e83652b631",
+ "tests": "e49ae14b8d2b5e7cbff51bcc9f7b023a806efb03",
  "parts": [
+  {
+   "name": "the search for two near parts of the skin",
+   "targets": {
+    "test_bent_section_stack_oracle": 56
+   },
+   "cases": [
+    {
+     "name": "nearest_pair_narrowed_alone",
+     "file": "src/primitives/bent_section_stack/soft.rs",
+     "old": "if !lowest {",
+     "new": "if !lowest || ways.iter().any(|w| *w < least) {",
+     "expect": [
+      "every_near_pair_between_two_legs_is_narrowed"
+     ]
+    },
+    {
+     "name": "sheet_ends_left_out",
+     "file": "src/primitives/bent_section_stack/soft.rs",
+     "old": "        for (curving, foot) in bends {",
+     "new": "        for (curving, foot) in bends.iter().take(0) {",
+     "expect": [
+      "the_centre_of_a_groove_counts_though_another_is_narrowed"
+     ]
+    },
+    {
+     "name": "ends_of_a_piece_not_narrowed",
+     "file": "src/primitives/bent_section_stack/soft.rs",
+     "old": "                let lowest = least < f64::INFINITY\n",
+     "new": "                let lowest = least < f64::INFINITY\n                    && h > 0\n                    && h + 1 < up\n",
+     "expect": [
+      "every_near_pair_between_two_legs_is_narrowed"
+     ]
+    },
+    {
+     "name": "poles_not_narrowed",
+     "file": "src/primitives/bent_section_stack/soft.rs",
+     "old": "                let lowest = least < f64::INFINITY\n",
+     "new": "                let lowest = least < f64::INFINITY\n                    && j > 0\n                    && j + 1 < round\n",
+     "expect": [
+      "every_near_pair_between_two_legs_is_narrowed"
+     ]
+    },
+    {
+     "name": "search_not_narrowed",
+     "file": "src/primitives/bent_section_stack/soft.rs",
+     "old": "for _ in 0..12 {",
+     "new": "for _ in 0..0 {",
+     "expect": [
+      "a_neck_between_the_search_s_heights_is_refused_too"
+     ]
+    },
+    {
+     "name": "double_places_only_to_full",
+     "file": "src/primitives/bent_section_stack/soft.rs",
+     "old": "let look = law.lag(full).law_max(found);",
+     "new": "let look = full;",
+     "expect": [
+      "two_legs_nearer_than_the_curving_are_refused_by_their_own_name"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "the soft form itself",
+   "targets": {
+    "test_bent_section_stack_oracle": 56
+   },
+   "cases": [
+    {
+     "name": "double_places_unchecked",
+     "file": "src/primitives/bent_section_stack/soft.rs",
+     "old": "if radius > nearest {",
+     "new": "if false && radius > nearest {",
+     "expect": [
+      "two_legs_nearer_than_the_curving_are_refused_by_their_own_name"
+     ]
+    },
+    {
+     "name": "full_unchecked",
+     "file": "src/primitives/bent_section_stack/soft.rs",
+     "old": "if value <= full => Err",
+     "new": "if false && value <= full => Err",
+     "expect": [
+      "the_soft_form_has_to_be_full_before_the_centre_of_a_groove"
+     ]
+    },
+    {
+     "name": "soft_off",
+     "file": "src/primitives/bent_section_stack/mod.rs",
+     "old": ".map_or(d, |s| s.value(skin, p, d))",
+     "new": ".map_or(d, |_| d)",
+     "expect": [
+      "the_soft_form_is_the_sum_over_all_places"
+     ]
+    },
+    {
+     "name": "change_by_hard",
+     "file": "src/primitives/bent_section_stack/soft.rs",
+     "old": "let v = self.over_all(skin, p, far);\n        let s = ((v - self.from)",
+     "new": "let v = self.over_all(skin, p, far);\n        let s = ((far - self.from)",
+     "expect": [
+      "the_soft_form_is_the_sum_over_all_places"
+     ]
+    },
+    {
+     "name": "box_no_soft",
+     "file": "src/primitives/bent_section_stack/mod.rs",
+     "old": "most + 2.0 * soft::REACH * f64::from(s.width) + f64::from(s.full)",
+     "new": "most + 0.0 * (2.0 * soft::REACH * f64::from(s.width) + f64::from(s.full))",
+     "expect": [
+      "the_box_of_a_thickened_soft_stack_holds_what_it_adds"
+     ]
+    },
+    {
+     "name": "step_without_what_the_form_adds",
+     "file": "src/primitives/bent_section_stack/soft.rs",
+     "old": "let apart = reach - extra;",
+     "new": "let apart = reach;",
+     "expect": [
+      "a_short_run_on_leaves_no_more_than_the_named_step"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "what the soft form is given",
+   "targets": {
+    "test_bent_section_stack_oracle": 56
+   },
+   "cases": [
+    {
+     "name": "step_unchecked",
+     "file": "src/primitives/bent_section_stack/soft.rs",
+     "old": "if reach < still || *step > last {",
+     "new": "if reach < still {",
+     "expect": [
+      "a_short_run_on_leaves_no_more_than_the_named_step"
+     ]
+    },
+    {
+     "name": "stated_radius_under_two_widths",
+     "file": "src/primitives/bent_section_stack/mod.rs",
+     "old": "if f64::from(radius) < 2.0 * f64::from(width) {",
+     "new": "if false && f64::from(radius) < 2.0 * f64::from(width) {",
+     "expect": [
+      "a_stated_radius_that_is_no_length_is_refused_by_name"
+     ]
+    },
+    {
+     "name": "a_missing_radius_is_nought",
+     "file": "src/primitives/bent_section_stack/mod.rs",
+     "old": "    pub radius: f32,",
+     "new": "    #[serde(default)]\n    pub radius: f32,",
+     "expect": [
+      "a_stored_soft_form_without_its_radius_is_refused"
+     ]
+    },
+    {
+     "name": "curving_inward_left_out",
+     "file": "src/primitives/bent_section_stack/soft.rs",
+     "old": "if most <= 0.0 || !summit {",
+     "new": "if way == 1 || most <= 0.0 || !summit {",
+     "expect": [
+      "a_radius_over_the_tightest_curving_is_refused_with_what_it_allows"
+     ]
+    }
+   ]
+  },
   {
    "name": "the stated radius of the soft form",
    "targets": {
-    "test_bent_section_stack_oracle": 54
+    "test_bent_section_stack_oracle": 56
    },
    "cases": [
     {
@@ -46,57 +214,12 @@
      ]
     },
     {
-     "name": "curving_inward_left_out",
-     "file": "src/primitives/bent_section_stack/soft.rs",
-     "old": "if most <= 0.0 || !summit {",
-     "new": "if way == 1 || most <= 0.0 || !summit {",
-     "expect": [
-      "a_radius_over_the_tightest_curving_is_refused_with_what_it_allows"
-     ]
-    },
-    {
      "name": "summits_not_narrowed",
      "file": "src/primitives/bent_section_stack/soft.rs",
      "old": "            for _ in 0..24 {\n                for (a, b) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {\n                    let next = at.moved",
      "new": "            for _ in 0..0 {\n                for (a, b) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {\n                    let next = at.moved",
      "expect": [
       "a_radius_over_the_tightest_curving_is_refused_with_what_it_allows"
-     ]
-    },
-    {
-     "name": "double_places_only_to_full",
-     "file": "src/primitives/bent_section_stack/soft.rs",
-     "old": "let look = law.lag(full).law_max(found);",
-     "new": "let look = full;",
-     "expect": [
-      "two_legs_nearer_than_the_curving_are_refused_by_their_own_name"
-     ]
-    },
-    {
-     "name": "double_places_unchecked",
-     "file": "src/primitives/bent_section_stack/soft.rs",
-     "old": "if radius > nearest {",
-     "new": "if false && radius > nearest {",
-     "expect": [
-      "two_legs_nearer_than_the_curving_are_refused_by_their_own_name"
-     ]
-    },
-    {
-     "name": "sheet_ends_left_out",
-     "file": "src/primitives/bent_section_stack/soft.rs",
-     "old": "        for (curving, foot) in bends {",
-     "new": "        for (curving, foot) in bends.iter().take(0) {",
-     "expect": [
-      "the_soft_form_has_to_be_full_before_the_centre_of_a_groove"
-     ]
-    },
-    {
-     "name": "full_unchecked",
-     "file": "src/primitives/bent_section_stack/soft.rs",
-     "old": "if value <= full => Err",
-     "new": "if false && value <= full => Err",
-     "expect": [
-      "the_soft_form_has_to_be_full_before_the_centre_of_a_groove"
      ]
     },
     {
@@ -126,49 +249,13 @@
      "expect": [
       "a_radius_too_near_the_start_is_refused_by_name"
      ]
-    },
-    {
-     "name": "step_without_what_the_form_adds",
-     "file": "src/primitives/bent_section_stack/soft.rs",
-     "old": "let apart = reach - extra;",
-     "new": "let apart = reach;",
-     "expect": [
-      "a_short_run_on_leaves_no_more_than_the_named_step"
-     ]
-    },
-    {
-     "name": "step_unchecked",
-     "file": "src/primitives/bent_section_stack/soft.rs",
-     "old": "if reach < still || *step > last {",
-     "new": "if reach < still {",
-     "expect": [
-      "a_short_run_on_leaves_no_more_than_the_named_step"
-     ]
-    },
-    {
-     "name": "stated_radius_under_two_widths",
-     "file": "src/primitives/bent_section_stack/mod.rs",
-     "old": "if f64::from(radius) < 2.0 * f64::from(width) {",
-     "new": "if false && f64::from(radius) < 2.0 * f64::from(width) {",
-     "expect": [
-      "a_stated_radius_that_is_no_length_is_refused_by_name"
-     ]
-    },
-    {
-     "name": "a_missing_radius_is_nought",
-     "file": "src/primitives/bent_section_stack/mod.rs",
-     "old": "    pub radius: f32,",
-     "new": "    #[serde(default)]\n    pub radius: f32,",
-     "expect": [
-      "a_stored_soft_form_without_its_radius_is_refused"
-     ]
     }
    ]
   },
   {
    "name": "the soft form near a rim",
    "targets": {
-    "test_bent_section_stack_oracle": 54
+    "test_bent_section_stack_oracle": 56
    },
    "cases": [
     {
