@@ -270,7 +270,9 @@ fn stays_above(p: Profile, size: f64) -> bool {
 /// The largest `|r'(t)| + |bow · B'(t)|` for `t` in `[0, 1]`
 ///
 /// The larger of `|r' + w B'|` and `|r' − w B'|`: two polynomials of degree 4, searched on 512 cells and
-/// refined in each cell beside a largest grid value, then raised by 1e-9 of itself
+/// refined in each cell beside a largest grid value, then raised by 1e-9 of itself. A second summit inside one
+/// cell, between two places of the grid, could stay unseen. It would be higher than the grid's values by at most
+/// `(1/512)²/8` of the largest second derivative by `t`, about 5e-7 of it
 fn steepest(p: Profile, bow: f64) -> f64 {
     const CELLS: u32 = 512;
     let [_, l, d, c, e] = p;

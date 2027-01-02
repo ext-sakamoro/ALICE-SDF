@@ -17,10 +17,14 @@
 //! `k (1 − r/k)³/6`. It is allowed up to `r 2⁻²⁴`, which is between half and one last place of the value there
 //! at any scale: `r` from about `0.99292 k` on. A shorter one is refused.
 //!
+//! With [`SoftFar`] what that form adds counts against the reach, and the step is allowed up to one last place of
+//! the body's largest height `M`, at most `M 2⁻²³`. Near the rim that can be many last places of the value.
+//!
 //! The estimate over a box adds the step. The value stays below the distance to the body: just past the rim
 //! the rounded edge lies more than `0.1 k` farther away than `p`, and the step is under `10⁻⁷ k`. Farther out that
 //! margin shrinks as `k²/2p`; it stays over the step up to a `p` of some million `k`, where one last place of the
-//! value is itself about `k`.
+//! value is itself about `k`. With [`SoftFar`] the step is at most `M 2⁻²³`, and the margin stays over it up to a `p`
+//! of `k² 2²²/M`.
 //!
 //! One section is `|x/w|^P + |(z − c)/H|^P = 1`, `H` the way from the middle `c` to the front or the back. Between
 //! the rows the four numbers follow a uniform quadratic B-spline. The line lies in the plane `x = 0`, runs
@@ -152,7 +156,9 @@ pub struct BentSectionStackData {
     /// Width of the cubic join between the sections and an end plane
     pub end_join: f32,
     /// How far the sections run on past the lower and the upper plane. Each is at least `end_join`, or so little
-    /// under it (about 0.7 percent) that the step left in the value past the rim is at most one last place of it
+    /// under it (about 0.7 percent) that the step left in the value past the rim is at most one last place of it.
+    /// With `soft` what that form adds counts against the reach, and the step can be up to one last place of the
+    /// body's largest height
     pub reach: [f32; 2],
     /// How far later operations may take the skin inward
     pub inward: f32,
@@ -560,6 +566,9 @@ fn same_bits(a: &BentSectionStackData, b: &BentSectionStackData) -> bool {
 impl BentSectionStack {
     /// Checks the parameters and works out what the value needs
     ///
+    /// With `soft` the check is that of [`Self::soften_far`]: it can take seconds, a refusal most of all. Make the
+    /// stack once and copy it; this isn't for calling in every frame.
+    ///
     /// # Errors
     ///
     /// [`BentSectionStackError`] names the first condition that fails
@@ -722,7 +731,8 @@ impl BentSectionStack {
 
     /// The bound on the value's slope, apart from the steps past the rims
     ///
-    /// A step is at most one last place of the value there. See [`BentSectionStackData::reach`]
+    /// A step is at most one last place of the value there, with a soft form up to one of the body's largest
+    /// height. See [`BentSectionStackData::reach`]
     #[must_use]
     pub fn slope(&self) -> f32 {
         self.soft.as_ref().map_or(1.0, |s| s.slope)

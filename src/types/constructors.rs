@@ -50,6 +50,9 @@ impl SdfNode {
 
     /// Flat sections along a line that is straight, bends once and is straight again, closed at both ends
     ///
+    /// With `soft` the check can take seconds, a refusal most of all. Make the node once and copy it; this isn't for
+    /// calling in every frame.
+    ///
     /// # Errors
     ///
     /// [`crate::primitives::BentSectionStackError`] when a parameter is out of range
