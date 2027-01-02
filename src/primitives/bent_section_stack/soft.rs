@@ -104,10 +104,12 @@
 //! Whether the skin fits `R`. The curving is read on a net over the whole skin: every piece's two ends and three
 //! heights between them, so a quarter of a piece apart, and 25 angles in each quarter turn, 3.75° apart. From each of
 //! the net's own summits the search narrows to the summit beside it. The nearest places with two parts of the skin
-//! equally near are looked for along the skin's normals from the same net, narrowed round the nearest one; the ends of
-//! such sheets are centres of curving, where there is no second part, so those are looked at by themselves. A place
-//! that shows only between the net's can be missed, and an accepted shape isn't a proven one. A search on places finds
-//! a radius too large, never too small, so what it finds counts less a thousandth ([`SHARE`]).
+//! equally near are looked for along the skin's normals from the same net, narrowed round every one that is nearer than
+//! the four beside it; the ends of such sheets are centres of curving, where there is no second part, so those are
+//! looked at by themselves. Two such places less than a step of the net apart, with no farther one of the net between
+//! them, are narrowed as one and the nearer may be missed, and so can be a place that shows only between the net's. An
+//! accepted shape isn't a proven one. A search on places finds a radius too large, never too small, so what it finds
+//! counts less a thousandth ([`SHARE`]).
 //!
 //! Author: Moroya Sakamoto
 
@@ -388,12 +390,16 @@ impl Soft {
             let v = self.over_all(skin, q, t);
             first = Some(first.map_or((t, v), |f| (f.0.law_min(t), f.1.law_min(v))));
         };
-        // the way along a normal to where another part of the skin is nearer, and the place there
-        let sheet = |foot: &Look, side: f64| -> Option<(f64, V3)> {
+        // the place at `t` along the normal of a foot
+        let along_normal = |foot: &Look, side: f64| {
             let s = foot.spot(skin);
             let n = Skin::outward(&s, foot.half);
             let n = n.map(|v| side * v / length(n));
-            let at = |t: f64| mirrored(along(s.at, n, t));
+            move |t: f64| mirrored(along(s.at, n, t))
+        };
+        // the way along a normal to where another part of the skin is nearer, and the place there
+        let sheet = |foot: &Look, side: f64| -> Option<(f64, V3)> {
+            let at = along_normal(foot, side);
             if near(at(look)) >= look - slack {
                 return None;
             }
@@ -409,32 +415,52 @@ impl Soft {
             let q = at(free);
             read(q, free).then_some((free, q))
         };
-        let mut nearest: Option<(f64, Look, f64)> = None;
-        for foot in looks(skin) {
-            for side in [1.0, -1.0] {
-                let Some((t, q)) = sheet(&foot, side) else {
-                    continue;
-                };
-                add(q, t);
-                if nearest.is_none_or(|n| t < n.0) {
-                    nearest = Some((t, foot, side));
-                }
+        let net: Vec<Look> = looks(skin).collect();
+        let (up, round) = (LOOK.0 as usize + 1, LOOK.1 as usize + 1);
+        let mut nearest: Option<f64> = None;
+        for side in [1.0, -1.0] {
+            let mut ways = Vec::with_capacity(net.len());
+            for foot in &net {
+                ways.push(sheet(foot, side).map_or(f64::INFINITY, |(t, q)| {
+                    add(q, t);
+                    t
+                }));
             }
-        }
-        // narrow the nearest one
-        if let Some((t, foot, side)) = nearest.as_mut() {
-            let mut size = 1.0;
-            for _ in 0..12 {
-                for (a, b) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
-                    let next = foot.moved(skin, a * size, b * size);
-                    if let Some((w, q)) = sheet(&next, *side) {
-                        add(q, w);
-                        if w < *t {
-                            (*t, *foot) = (w, next);
+            for (i, start) in net.iter().enumerate() {
+                // nearer than the four beside it, of equal ones the last; the net's order is the one in `bends`. At an
+                // edge a side is missing and asks nothing, so what is least there is always taken: the ends of a piece
+                // and the poles are in the net once for each piece and half that meets there, and the front and the
+                // back pole have their own mirror image beyond
+                let least = ways[i];
+                let (j, h) = (i % round, (i / (2 * round)) % up);
+                let before = |ok: bool, k: usize| !ok || least <= ways[i - k];
+                let after = |ok: bool, k: usize| !ok || least < ways[i + k];
+                let lowest = least < f64::INFINITY
+                    && before(j > 0, 1)
+                    && after(j + 1 < round, 1)
+                    && before(h > 0, 2 * round)
+                    && after(h + 1 < up, 2 * round);
+                if !lowest {
+                    continue;
+                }
+                let (mut t, mut foot, mut size) = (least, *start, 1.0);
+                for _ in 0..12 {
+                    for (a, b) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+                        let next = foot.moved(skin, a * size, b * size);
+                        // one look settles whether its place is nearer: then other skin is, already at `t`
+                        if near(along_normal(&next, side)(t)) >= t - slack {
+                            continue;
+                        }
+                        if let Some((w, q)) = sheet(&next, side) {
+                            add(q, w);
+                            if w < t {
+                                (t, foot) = (w, next);
+                            }
                         }
                     }
+                    size *= 0.5;
                 }
-                size *= 0.5;
+                nearest = Some(nearest.map_or(t, |n| n.law_min(t)));
             }
         }
         // the sheets' ends: the centre of a summit of the curving, where no other skin is nearer
@@ -452,7 +478,7 @@ impl Soft {
             }
         }
         Sheets {
-            double: nearest.map(|n| n.0),
+            double: nearest,
             first,
         }
     }
